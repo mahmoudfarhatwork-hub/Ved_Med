@@ -59,7 +59,6 @@
 .clinic-settings-panel{max-width:980px}.clinic-settings-form{max-width:760px}.clinic-settings-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:8px}.print-clinic-contact,.invoice-clinic-contact{display:flex;flex-wrap:wrap;gap:6px 16px;color:#61777a;font-size:9px;margin:5px 0 10px;direction:rtl}.invoice-clinic-contact{padding:8px 0;border-bottom:1px solid #e8eeee}.clinic-settings-footer .primary{white-space:nowrap}
 @media(max-width:650px){.clinic-settings-footer{align-items:stretch;flex-direction:column}.clinic-settings-footer .primary{width:100%}}
 
- .backup-config-notice{display:grid;gap:8px}.backup-config-notice p{margin:0}.backup-config-notice pre{direction:ltr;text-align:left;white-space:pre-wrap;background:#f4f6f5;border:1px solid #e0e8e5;border-radius:8px;padding:10px;color:#294b4c;font-size:11px}.backup-destination{display:grid;gap:7px}.backup-destination code,.backup-hash{display:block;direction:ltr;text-align:left;overflow-wrap:anywhere;white-space:normal;background:#f6f8f7;border:1px solid #e4ebe8;border-radius:8px;padding:10px;color:#355a55;font-size:10px}.backup-create-panel{border-color:#cfdfd9}.backup-form{max-width:560px}.backup-restore-guidance ol{margin:0;padding:0 22px 0 0;display:grid;gap:10px;color:#587174;font-size:11px;line-height:1.8}.backup-restore-guidance li{padding-right:3px}.backup-restore-guidance code{direction:ltr;unicode-bidi:embed;background:#f1f5f3;border-radius:4px;padding:2px 5px;color:#355b54;font-size:10px}.backup-restore-guidance .notice{margin-top:14px}
 .notice.warning{background:#fff8e9;color:#805b20;border:1px solid #f2dfb9}
 .form-stack select:disabled{opacity:.7;cursor:not-allowed;background:#f1f4f3}
 
@@ -154,26 +153,3 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 .invoice-draft-summary b{color:#355b55}
 .invoice-draft-summary .invoice-draft-total{padding-top:8px;margin-top:3px;border-top:1px solid #dce8e2;align-items:center}
 .invoice-draft-total strong{font-size:17px;color:#1d6557;direction:ltr}
-
-.inventory-summary{grid-template-columns:repeat(5,minmax(0,1fr));margin-top:0}
-.inventory-heading{align-items:flex-end}
-.inventory-search input{width:min(290px,100%);height:35px;border:1px solid #dce7e6;border-radius:8px;padding:0 10px;background:#fbfdfc;font-size:10px;color:#23424b}
-.inventory-alert-list{display:grid;gap:8px}
-.inventory-alert-row{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid #edf1f1;padding:10px 4px}
-.inventory-alert-row b,.inventory-alert-row small{display:block}
-.inventory-alert-row b{font-size:11px;color:#31515a}
-.inventory-alert-row small{font-size:9px;color:#8da0a2;margin-top:3px}
-.inventory-alert-row strong{font-size:12px;color:#a34d46;white-space:nowrap}
-.inventory-modal{width:min(620px,100%)}
-.inventory-checkbox{display:flex!important;grid-template-columns:auto 1fr;align-items:center;gap:9px!important}
-.inventory-checkbox input{width:16px!important;height:16px}
-@media(max-width:1100px){.inventory-summary{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(max-width:650px){.inventory-summary{grid-template-columns:1fr}.inventory-heading .heading-actions{width:100%}.inventory-search{width:100%}.inventory-search input{width:100%}.inventory-alert-row{align-items:flex-start;flex-direction:column}.inventory-modal .form-row{grid-template-columns:1fr}}
-
-
-/* In-app medical attachment preview (raster images and PDF only). */
-.attachment-preview{width:min(900px,100%);min-height:220px;max-height:76vh;display:grid;place-items:center;overflow:auto;background:#f3f6f5;border:1px solid #e2e9e6;border-radius:10px;padding:10px}
-.attachment-preview img{display:block;max-width:100%;max-height:72vh;object-fit:contain}
-.attachment-preview iframe{display:block;width:min(860px,100%);height:72vh;border:0;background:#fff;border-radius:6px}
-
-.modal.attachment-preview-modal{width:min(940px,100%);max-height:92vh}

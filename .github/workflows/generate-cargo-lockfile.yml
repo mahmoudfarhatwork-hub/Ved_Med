@@ -2,6 +2,13 @@ name: Generate desktop Rust lockfile
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+      - phase-8/supplier-credit-settlement
+    paths:
+      - '.github/workflows/generate-cargo-lockfile.yml'
+      - 'apps/desktop/src-tauri/Cargo.toml'
 
 permissions:
   contents: write

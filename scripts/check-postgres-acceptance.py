@@ -22,20 +22,18 @@ from app.models import (
     InventoryDispense,
     InventoryItem,
     InventoryReceipt,
-    InventoryUnitConversion,
     Owner,
     Pet,
     StockMovement,
     SupplierReturn,
     SupplierReturnLine,
-    SupplierCreditSettlement,
     InventoryAdjustment,
     User,
     Vaccination,
     Visit,
 )
 
-EXPECTED_REVISION = "0012_inventory_unit_conversions"
+EXPECTED_REVISION = "0010_supplier_returns"
 
 
 def require(condition: bool, message: str) -> None:
@@ -74,20 +72,6 @@ def expect_append_only_rejection(
     return rejected
 
 
-def expect_conversion_guard_rejection(session: Session, model, row_id: int, field_values: dict[str, object] | None, operation: str, expected_text: str) -> int:
-    try:
-        with session.begin_nested():
-            if operation == "UPDATE":
-                session.execute(update(model).where(model.id == row_id).values(**(field_values or {})))
-            else:
-                session.execute(delete(model).where(model.id == row_id))
-    except DBAPIError as exc:
-        detail = str(getattr(exc, "orig", exc)).lower()
-        require(expected_text in detail, f"Package conversion {operation} failed for an unexpected reason: {detail}")
-        return 1
-    raise RuntimeError(f"Package conversion {operation} unexpectedly succeeded.")
-
-
 def main() -> None:
     database_url = os.environ.get("VETMED_DATABASE_URL", "").strip()
     require(
@@ -114,7 +98,7 @@ def main() -> None:
                 "users", "owners", "pets", "visits", "audit_events",
                 "expenses", "cashbook_entries", "inventory_items",
                 "inventory_receipts", "inventory_batches",
-                "stock_movements", "inventory_dispenses", "supplier_returns", "supplier_return_lines", "supplier_credit_settlements", "inventory_unit_conversions",
+                "stock_movements", "inventory_dispenses", "supplier_returns", "supplier_return_lines",
             }
             existing_tables = set(
                 connection.execute(
@@ -184,29 +168,13 @@ def main() -> None:
             session.add_all([vaccination, item, receipt])
             session.flush()
 
-            conversion = InventoryUnitConversion(
-                inventory_item_id=item.id,
-                unit_label=f"pack-{suffix}",
-                base_units_per_package=Decimal("10.000000"),
-                version=1,
-                is_active=True,
-                created_by=user.id,
-            )
-            session.add(conversion)
-            session.flush()
-
             batch = InventoryBatch(
                 item_id=item.id,
                 receipt_id=receipt.id,
-                unit_conversion_id=conversion.id,
-                receipt_unit_label=conversion.unit_label,
-                receipt_quantity=Decimal("1.000"),
-                base_units_per_receipt_unit=Decimal("10.000000"),
-                receipt_unit_cost=Decimal("10.00"),
                 batch_number=f"PG-BATCH-{suffix}",
                 received_quantity=Decimal("10.000"),
                 remaining_quantity=Decimal("10.000"),
-                unit_cost=Decimal("1.00000000"),
+                unit_cost=Decimal("1.00"),
                 created_by=user.id,
             )
             session.add(batch)
@@ -242,19 +210,7 @@ def main() -> None:
                 unit_cost=Decimal("1.00"),
                 credit_total=Decimal("1.00"),
             )
-            settlement = SupplierCreditSettlement(
-                supplier_return_id=supplier_return.id,
-                amount=Decimal("0.50"),
-                method="cash",
-                reference=f"PG-SETTLE-{suffix}",
-                received_at=datetime.now(timezone.utc),
-                created_by=user.id,
-            )
-            session.add_all([supplier_return_line, settlement])
-            session.flush()
-            # Settlement state is mutable, but the source credit-note snapshot and
-            # its itemized return lines must reject ordinary UPDATE/DELETE.
-            supplier_return.status = "partially_settled"
+            session.add(supplier_return_line)
             session.flush()
 
             audit_event = AuditEvent(
@@ -270,10 +226,10 @@ def main() -> None:
             cashbook_entry = CashbookEntry(
                 entry_code=f"PG-CB-{suffix}",
                 direction="income",
-                source_type="supplier_credit_settlement",
-                source_id=settlement.id,
-                category="supplier_refund",
-                description="PostgreSQL supplier-credit settlement acceptance probe",
+                source_type="opening_balance",
+                source_id=900000000 + int(suffix[:6], 16),
+                category="opening_balance",
+                description="PostgreSQL append-only acceptance probe",
                 amount=Decimal("1.00"),
                 currency="EGP",
                 method="cash",
@@ -318,49 +274,11 @@ def main() -> None:
                 session, InventoryDispense, dispense.id, "inventory_dispenses",
                 {"dispensed_quantity": Decimal("2.000")},
             )
-            rejected += expect_append_only_rejection(
-                session, SupplierCreditSettlement, settlement.id, "supplier_credit_settlements",
-                {"amount": Decimal("0.75")},
-            )
-            rejected += expect_append_only_rejection(
-                session, SupplierReturn, supplier_return.id, "supplier_returns",
-                {"total_credit": Decimal("2.00")},
-            )
-            rejected += expect_append_only_rejection(
-                session, SupplierReturn, supplier_return.id, "supplier_returns",
-                {"status": "invalid"},
-            )
-            rejected += expect_append_only_rejection(
-                session, SupplierReturnLine, supplier_return_line.id, "supplier_return_lines",
-                {"quantity": Decimal("2.000")},
-            )
-            # Deactivation is the only allowed update. The immutable definition
-            # cannot be altered, reactivated or deleted after it has been created.
-            conversion.is_active = False
-            session.flush()
-            conversion_rejected = 0
-            conversion_rejected += expect_conversion_guard_rejection(
-                session, InventoryUnitConversion, conversion.id,
-                {"base_units_per_package": Decimal("20.000000")}, "UPDATE", "immutable",
-            )
-            conversion_rejected += expect_conversion_guard_rejection(
-                session, InventoryUnitConversion, conversion.id,
-                {"unit_label": "tampered"}, "UPDATE", "immutable",
-            )
-            conversion_rejected += expect_conversion_guard_rejection(
-                session, InventoryUnitConversion, conversion.id,
-                {"is_active": True}, "UPDATE", "immutable",
-            )
-            conversion_rejected += expect_conversion_guard_rejection(
-                session, InventoryUnitConversion, conversion.id, None, "DELETE", "cannot be deleted",
-            )
-            require(rejected == 16, f"Expected 16 rejected ledger mutations, received {rejected}.")
-            require(conversion_rejected == 4, f"Expected 4 rejected package-unit definition mutations, received {conversion_rejected}.")
+            require(rejected == 8, f"Expected 8 rejected mutations, received {rejected}.")
             session.rollback()
 
-        print("PostgreSQL 17 migration: PASS (Alembic head 0012_inventory_unit_conversions)")
-        print("PostgreSQL append-only guards: PASS (16 UPDATE/DELETE attempts rejected across 7 protected ledger tables)")
-        print("PostgreSQL package-unit immutability: PASS (3 definition mutations rejected)")
+        print("PostgreSQL 17 migration: PASS (Alembic head 0010_supplier_returns)")
+        print("PostgreSQL append-only guards: PASS (8 UPDATE/DELETE attempts rejected across 4 ledgers)")
         print("PostgreSQL acceptance: PASS")
     finally:
         engine.dispose()

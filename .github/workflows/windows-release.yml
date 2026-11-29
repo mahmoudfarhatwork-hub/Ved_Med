@@ -2,6 +2,11 @@ name: Vet med — Windows release
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master, phase-3/postgres-17-acceptance]
 
 permissions:
   contents: read
@@ -237,17 +242,6 @@ jobs:
           $installer = Get-ChildItem $bundle -Filter '*_x64-setup.exe' -File | Select-Object -First 1
           if (-not $installer) { throw "NSIS installer not found in $bundle." }
           ./scripts/test-installer-smoke.ps1 -InstallerPath $installer.FullName
-
-      - name: Upload Windows installer artifact for manual runs
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
-        with:
-          name: Vet-med-Windows-${{ github.ref_name }}-${{ github.run_number }}
-          path: |
-            apps/desktop/src-tauri/target/release/bundle/nsis/*_x64-setup.exe
-            apps/desktop/src-tauri/target/release/bundle/nsis/Vet-med-release-manifest.txt
-          if-no-files-found: error
-          retention-days: 7
 
       - name: Publish pull request installer as a draft release
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository

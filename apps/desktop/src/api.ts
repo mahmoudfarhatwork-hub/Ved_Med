@@ -1,4 +1,4 @@
-import type { ClinicProfile, Invoice, InvoiceDetail, Owner, Pet, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryUnitConversion, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement } from './types';
+import type { ClinicProfile, Invoice, InvoiceDetail, Owner, Pet, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement } from './types';
 
 const TOKEN_KEY = 'vetmed.access_token';
 const DEVICE_KEY = 'vetmed.device_id';
@@ -78,9 +78,6 @@ export const api = {
   invoices: () => request<Invoice[]>('/api/finance/invoices'),
   cashbook: () => request<CashbookSnapshot>('/api/finance/cashbook'),
   inventoryItems: (q = '', includeInactive = false) => request<InventoryItem[]>(`/api/inventory/items?q=${encodeURIComponent(q)}&include_inactive=${includeInactive}`),
-  inventoryUnitConversions: (itemId:number, includeInactive = false) => request<InventoryUnitConversion[]>(`/api/inventory/items/${itemId}/unit-conversions?include_inactive=${includeInactive}`),
-  createInventoryUnitConversion: (itemId:number,body:{unit_label:string;base_units_per_package:string}) => request<InventoryUnitConversion>(`/api/inventory/items/${itemId}/unit-conversions`,{method:'POST',body:JSON.stringify(body)}),
-  deactivateInventoryUnitConversion: (id:number) => request<InventoryUnitConversion>(`/api/inventory/unit-conversions/${id}/deactivate`,{method:'POST'}),
   inventoryBatches: (itemId?:number, includeDepleted = false) => request<InventoryBatch[]>(`/api/inventory/batches?${itemId ? `item_id=${itemId}&` : ''}include_depleted=${includeDepleted}`),
   inventoryReceipts: () => request<InventoryReceipt[]>('/api/inventory/receipts'),
   supplierReturns: () => request<SupplierReturnDocument[]>('/api/inventory/supplier-returns'),
@@ -95,7 +92,7 @@ export const api = {
     request<InventoryItem>('/api/inventory/items',{method:'POST',body:JSON.stringify(body)}),
   updateInventoryItem: (id:number, body:{sku:string;name:string;category:string;active_ingredient?:string;dosage_form?:string;stock_unit:string;reorder_level:string;default_sale_price?:string;is_active:boolean}) =>
     request<{id:number;sku:string;name:string;category:string;is_active:boolean}>(`/api/inventory/items/${id}`,{method:'PUT',body:JSON.stringify(body)}),
-  createInventoryReceipt: (body: {supplier:string;reference?:string;paid:boolean;payment_method?:string;items:Array<{inventory_item_id:number;unit_conversion_id?:number;batch_number:string;expiry_date?:string;quantity:string;unit_cost:string}>}) =>
+  createInventoryReceipt: (body: {supplier:string;reference?:string;paid:boolean;payment_method?:string;items:Array<{inventory_item_id:number;batch_number:string;expiry_date?:string;quantity:string;unit_cost:string}>}) =>
     request<{id:number;receipt_code:string;status:string;total_cost:string;expense_code?:string|null;cashbook_entry_code?:string|null;batches:Array<{batch_id:number;item_id:number;batch_number:string;quantity:string}>}>('/api/inventory/receipts',{method:'POST',body:JSON.stringify(body)}),
   payInventoryReceipt: (id:number,payment_method:string,reference?:string) =>
     request<{ok:boolean;receipt_id:number;status:string;expense_code:string;cashbook_entry_code:string}>(`/api/inventory/receipts/${id}/pay`,{method:'POST',body:JSON.stringify({payment_method,reference})}),
@@ -166,60 +163,6 @@ export const api = {
   deleteFollowUp: (id:number) => request<{ok:boolean}>(`/api/followups/${id}`, {method:'DELETE'}),
   uploadAttachment: (petId:number, file:File, visitId?:number) => { const form = new FormData(); form.append('file',file); if (visitId) form.append('visit_id',String(visitId)); return request<{id:number;original_name:string;size_bytes:number;sha256:string}>(`/api/pets/${petId}/attachments`,{method:'POST',body:form}); },
   audit: () => request<Array<Record<string, unknown>>>('/api/audit/events?limit=100'),
-  auditSince: (afterId:number) => request<Array<Record<string, unknown>>>(`/api/audit/events?after_id=${encodeURIComponent(String(afterId))}&limit=100`),
-  watchAudit: async (
-    afterId: number,
-    onEvent: (event: Record<string, unknown>) => void,
-    signal: AbortSignal,
-    onConnected?: () => void,
-  ) => {
-    const headers = new Headers({ Accept: 'text/event-stream' });
-    headers.set('X-Device-ID', deviceId());
-    const token = getToken();
-    if (token) headers.set('Authorization', `Bearer ${token}`);
-    const response = await fetch(
-      `${apiBase}/api/audit/stream?after_id=${encodeURIComponent(String(afterId))}`,
-      { headers, signal },
-    );
-    if (response.status === 401) clearToken();
-    if (!response.ok) {
-      let message = `Activity stream failed (${response.status})`;
-      try {
-        const body = await response.json();
-        message = body.detail || message;
-      } catch { /* retain status */ }
-      throw new Error(message);
-    }
-    if (!response.body) throw new Error('Activity stream is not supported by this client');
-    onConnected?.();
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) return;
-        buffer += decoder.decode(value, { stream: true });
-        let boundary = buffer.indexOf('\n\n');
-        while (boundary >= 0) {
-          const frame = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          const data = frame.split(/\r?\n/)
-            .filter(line => line.startsWith('data:'))
-            .map(line => line.slice(5).trim())
-            .join('\n');
-          if (data) {
-            try { onEvent(JSON.parse(data) as Record<string, unknown>); }
-            catch { /* ignore malformed frames and keep the stream alive */ }
-          }
-          boundary = buffer.indexOf('\n\n');
-        }
-      }
-    } finally {
-      reader.releaseLock();
-    }
-  },
   verifyAudit: () => request<{valid:boolean;first_invalid_event_id:number|null}>('/api/audit/verify'),
   backups: () => request<BackupsSnapshot>('/api/backups'),
   createBackup: (passphrase:string) => request<{filename:string;size_bytes:number;sha256:string;modified_at:string}>('/api/backups',{method:'POST',body:JSON.stringify({passphrase})}),

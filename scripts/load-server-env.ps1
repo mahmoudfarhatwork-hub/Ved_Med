@@ -13,10 +13,7 @@ Get-Content $EnvPath | ForEach-Object {
     [Environment]::SetEnvironmentVariable($name, $value, 'Process')
   }
 }
-$ServerRoot = Join-Path $Root 'apps\server'
-if ($env:VETMED_DATA_DIR -and ![IO.Path]::IsPathRooted($env:VETMED_DATA_DIR)) {
+if ($env:VETMED_DATA_DIR -and !$env:VETMED_DATA_DIR.StartsWith('\') -and !$env:VETMED_DATA_DIR.Contains(':')) {
+  $ServerRoot = Join-Path $Root 'apps\server'
   $env:VETMED_DATA_DIR = Join-Path $ServerRoot $env:VETMED_DATA_DIR
-}
-if ($env:VETMED_BACKUP_DIR -and ![IO.Path]::IsPathRooted($env:VETMED_BACKUP_DIR)) {
-  $env:VETMED_BACKUP_DIR = Join-Path $ServerRoot $env:VETMED_BACKUP_DIR
 }

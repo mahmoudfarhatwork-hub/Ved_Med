@@ -1,17 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { api, clearToken, getToken, setToken } from './api';
-import type { ClinicProfile, MedicalAttachment, Owner, Pet, User, Visit, PetMedicalReport } from './types';
+import type { ClinicProfile, Owner, Pet, User, Visit, PetMedicalReport } from './types';
 import UsersPage from './UsersPage';
 import FinancePage from './FinancePage';
-import InventoryPage from './InventoryPage';
-import BackupPage from './BackupPage';
 import ClinicalEntryPanel from './ClinicalEntryPanel';
 import ClinicalRecordsPanel from './ClinicalRecordsPanel';
 import ClinicSettingsPage from './ClinicSettingsPage';
 import PatientTimeline from './PatientTimeline';
 
-type Section = 'overview' | 'owners' | 'cases' | 'audit' | 'users' | 'finance' | 'inventory' | 'backups' | 'settings';
+type Section = 'overview' | 'owners' | 'cases' | 'audit' | 'users' | 'finance' | 'settings';
 
 function ErrorNotice({ children }: {children: ReactNode}) {
   return <div className="notice error" role="alert">{children}</div>;
@@ -36,19 +34,8 @@ export default function App() {
   const [ownerPets, setOwnerPets] = useState<Pet[]>([]);
   const [visits, setVisits] = useState<Visit[]>([]);
   const [medicalReport, setMedicalReport] = useState<PetMedicalReport | null>(null);
-  const [attachmentPreview, setAttachmentPreview] = useState<{url:string;name:string;contentType:string}|null>(null);
-  const [attachmentPreviewLoading, setAttachmentPreviewLoading] = useState<number|null>(null);
-  const attachmentPreviewRequestId = useRef(0);
-  const attachmentPreviewContext = useRef<{petId:number|null;userId:number|null}>({
-    petId:selectedPet?.id ?? null,
-    userId:user?.id ?? null,
-  });
-  attachmentPreviewContext.current = {petId:selectedPet?.id ?? null,userId:user?.id ?? null};
   const [reportLoading, setReportLoading] = useState(false);
   const [auditRows, setAuditRows] = useState<Array<Record<string, unknown>>>([]);
-  const [auditLoaded, setAuditLoaded] = useState(false);
-  const [auditLiveConnected, setAuditLiveConnected] = useState(false);
-  const auditLastId = useRef(0);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditVerification, setAuditVerification] = useState<{valid:boolean;first_invalid_event_id:number|null}|null>(null);
   const [showOwnerForm, setShowOwnerForm] = useState(false);
@@ -65,18 +52,6 @@ export default function App() {
 
   useEffect(() => { api.publicClinic().then(value => setClinicProfile(current => ({...current, ...value}))).catch(() => undefined); }, []);
   useEffect(() => { if (!user) return; api.clinic().then(setClinicProfile).catch(() => undefined); }, [user?.id]);
-
-  useEffect(() => {
-    attachmentPreviewRequestId.current += 1;
-    setAttachmentPreview(null);
-    setAttachmentPreviewLoading(null);
-  }, [selectedPet?.id, user?.id]);
-
-  useEffect(() => {
-    const url = attachmentPreview?.url;
-    if (!url) return;
-    return () => URL.revokeObjectURL(url);
-  }, [attachmentPreview?.url]);
 
   useEffect(() => {
     let cancelled = false;
@@ -157,74 +132,14 @@ export default function App() {
     return () => { active = false; };
   }, [user, section, query, permissions, permissionsReady]);
 
-  useEffect(() => {
-    if (!user?.is_admin || section !== 'audit' || !auditLoaded) {
-      setAuditLiveConnected(false);
-      return;
-    }
-    const controller = new AbortController();
-    let active = true;
-    let retryTimer: number | undefined;
-
-    const connect = async () => {
-      try {
-        await api.watchAudit(
-          auditLastId.current,
-          row => {
-            if (!active) return;
-            const id = Number(row.id) || 0;
-            if (id <= auditLastId.current) return;
-            auditLastId.current = id;
-            setAuditRows(current => {
-              const byId = new Map<string, Record<string, unknown>>();
-              for (const item of [...current, row]) byId.set(String(item.id), item);
-              return [...byId.values()]
-                .sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0))
-                .slice(0, 200);
-            });
-          },
-          controller.signal,
-          () => { if (active) setAuditLiveConnected(true); },
-        );
-      } catch {
-        if (active && !controller.signal.aborted) setAuditLiveConnected(false);
-      }
-      if (active && !controller.signal.aborted) {
-        retryTimer = window.setTimeout(() => { void connect(); }, 1500);
-      }
-    };
-
-    void connect();
-    return () => {
-      active = false;
-      controller.abort();
-      setAuditLiveConnected(false);
-      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
-    };
-  }, [user?.id, user?.is_admin, section, auditLoaded]);
-
   const stats = useMemo(() => ({ owners: owners.length }), [owners]);
   const can = (key: string) => !!user?.is_admin || permissions.includes(key);
 
   function navigate(target: Section) { setSection(target); setMobileNavOpen(false); }
 
   async function loadAudit() {
-    setAuditLoading(true); setAuditLoaded(false); setError(''); setAuditVerification(null);
-    try {
-      const rows = await api.audit();
-      auditLastId.current = Math.max(
-        auditLastId.current,
-        ...rows.map(row => Number(row.id) || 0),
-      );
-      setAuditRows(current => {
-        const byId = new Map<string, Record<string, unknown>>();
-        for (const row of [...current, ...rows]) byId.set(String(row.id), row);
-        return [...byId.values()]
-          .sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0))
-          .slice(0, 200);
-      });
-      setAuditLoaded(true);
-    }
+    setAuditLoading(true); setError(''); setAuditVerification(null);
+    try { setAuditRows(await api.audit()); }
     catch (e) { setError((e as Error).message); }
     finally { setAuditLoading(false); }
   }
@@ -430,37 +345,6 @@ export default function App() {
     finally { setBusy(false); }
   }
 
-  async function previewMedicalAttachment(attachment:MedicalAttachment) {
-    const type = attachment.content_type.toLowerCase().split(';')[0].trim();
-    const previewableImage = ['image/jpeg','image/png','image/webp','image/gif'].includes(type);
-    if (!previewableImage && type !== 'application/pdf') return;
-
-    const petId = selectedPet?.id ?? null;
-    const userId = user?.id ?? null;
-    if (petId === null || userId === null) return;
-    const requestId = ++attachmentPreviewRequestId.current;
-    const isCurrentRequest = () =>
-      attachmentPreviewRequestId.current === requestId &&
-      attachmentPreviewContext.current.petId === petId &&
-      attachmentPreviewContext.current.userId === userId;
-
-    setAttachmentPreviewLoading(attachment.id);
-    setError('');
-    try {
-      const blob = await api.downloadAttachment(attachment.id);
-      // A user may switch patients or accounts while the protected download is in flight.
-      // Never display a previous patient's attachment in the newly selected record.
-      if (!isCurrentRequest()) return;
-      const previewBlob = blob.type ? blob : new Blob([blob], {type});
-      const url = URL.createObjectURL(previewBlob);
-      setAttachmentPreview({url,name:attachment.original_name,contentType:type});
-    } catch (e) {
-      if (isCurrentRequest()) setError((e as Error).message);
-    } finally {
-      if (isCurrentRequest()) setAttachmentPreviewLoading(null);
-    }
-  }
-
   async function downloadMedicalAttachment(id:number, fileName:string) {
     setError('');
     try {
@@ -536,15 +420,13 @@ export default function App() {
         {can('audit.view') && <button type="button" className={section === 'audit' ? 'nav active' : 'nav'} onClick={() => navigate('audit')}><span>◷</span> سجل التدقيق</button>}
         {can('users.view') && <button type="button" className={section === 'users' ? 'nav active' : 'nav'} onClick={() => navigate('users')}><span>♙</span> المستخدمون والصلاحيات</button>}
         {can('finance.view') && <button type="button" className={section === 'finance' ? 'nav active' : 'nav'} onClick={() => navigate('finance')}><span>💰</span> المالية</button>}
-        {can('inventory.view') && <button type="button" className={section === 'inventory' ? 'nav active' : 'nav'} onClick={() => navigate('inventory')}><span>💊</span> المخزون والأدوية</button>}
-        {can('backups.view') && <button type="button" className={section === 'backups' ? 'nav active' : 'nav'} onClick={() => navigate('backups')}><span>▣</span> النسخ الاحتياطي</button>}
         {can('clinic.manage') && <button type="button" className={section === 'settings' ? 'nav active' : 'nav'} onClick={() => navigate('settings')}><span>⚙</span> إعدادات العيادة</button>}
       </nav>
       <div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{user.full_name.slice(0,1)}</div><div className="user-info"><b>{user.full_name}</b><span>{user.is_admin ? 'مدير النظام' : 'مستخدم'}</span></div></div><button type="button" className="logout" onClick={logout}>تسجيل الخروج ↗</button></div>
     </aside>
     {mobileNavOpen && <button type="button" className="mobile-nav-backdrop" aria-label="إغلاق القائمة" onClick={() => setMobileNavOpen(false)} />}
     <main className="main-area">
-      <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label={mobileNavOpen ? "إغلاق القائمة" : "فتح القائمة"} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(v => !v)}><span aria-hidden="true">{mobileNavOpen ? '×' : '☰'}</span></button><div><span className="crumb">Vet med / </span><b>{section === 'overview' ? 'نظرة عامة' : section === 'owners' ? 'أصحاب الحيوانات' : section === 'cases' ? 'الملفات الطبية' : section === 'audit' ? 'سجل التدقيق' : section === 'users' ? 'المستخدمون والصلاحيات' : section === 'inventory' ? 'المخزون والأدوية' : section === 'backups' ? 'النسخ الاحتياطي والاستعادة' : section === 'settings' ? 'إعدادات العيادة' : 'المالية'}</b></div><div className="top-meta"><span className={serverOnline ? "status-dot" : "status-dot offline"}></span> {serverOnline ? "متصل بالخادم المحلي" : "الخادم المحلي غير متصل"} <span className="top-divider"></span><span>{new Date().toLocaleDateString('ar-EG')}</span></div></header>
+      <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label={mobileNavOpen ? "إغلاق القائمة" : "فتح القائمة"} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(v => !v)}><span aria-hidden="true">{mobileNavOpen ? '×' : '☰'}</span></button><div><span className="crumb">Vet med / </span><b>{section === 'overview' ? 'نظرة عامة' : section === 'owners' ? 'أصحاب الحيوانات' : section === 'cases' ? 'الملفات الطبية' : section === 'audit' ? 'سجل التدقيق' : section === 'users' ? 'المستخدمون والصلاحيات' : section === 'settings' ? 'إعدادات العيادة' : 'المالية'}</b></div><div className="top-meta"><span className={serverOnline ? "status-dot" : "status-dot offline"}></span> {serverOnline ? "متصل بالخادم المحلي" : "الخادم المحلي غير متصل"} <span className="top-divider"></span><span>{new Date().toLocaleDateString('ar-EG')}</span></div></header>
       <div className="content">
         {error && <ErrorNotice>{error}</ErrorNotice>}
         <div className="page-transition" key={section}>
@@ -578,10 +460,7 @@ export default function App() {
             {medicalReport?.vaccinations && <DataSection title="سجل التطعيمات" subtitle={`${medicalReport.vaccinations.length} تطعيم`}><RecordRows rows={medicalReport.vaccinations.map(x => `${x.vaccine_name} · ${new Date(x.administered_at).toLocaleDateString('ar-EG')} · الجرعة: ${x.dose_value ?? '—'} ${x.dose_unit || ''} · الحجم: ${x.volume_ml ?? '—'} ml · الجرعة التالية: ${x.booster_at ? new Date(x.booster_at).toLocaleDateString('ar-EG') : 'غير محدد'}`)}/></DataSection>}
             {medicalReport?.hospitalizations && <DataSection title="الإقامة بالمستشفى" subtitle={`${medicalReport.hospitalizations.length} سجل`}><div className="record-rows">{medicalReport.hospitalizations.length ? medicalReport.hospitalizations.map(x => <div className="record-action-row" key={x.id}><p>{x.reason} · {x.status} · دخول {new Date(x.admitted_at).toLocaleString('ar-EG')}{x.discharged_at ? ` · خروج ${new Date(x.discharged_at).toLocaleString('ar-EG')}` : ''}{x.ward_or_cage ? ` · ${x.ward_or_cage}` : ''}</p>{x.status === 'admitted' && can('hospitalization.edit') && <button type="button" className="text-button" disabled={busy} onClick={() => void dischargeHospitalization(x.id)}>تسجيل الخروج</button>}</div>) : <small>لا توجد سجلات.</small>}</div></DataSection>}
             {medicalReport?.followups && <DataSection title="المتابعات" subtitle={`${medicalReport.followups.length} متابعة`}><RecordRows rows={medicalReport.followups.map(x => `${x.description} · ${new Date(x.due_at).toLocaleString('ar-EG')} · ${x.status}`)}/></DataSection>}
-            {medicalReport?.attachments && <DataSection title="المرفقات الطبية" subtitle={`${medicalReport.attachments.length} ملف`}><div className="record-rows">{medicalReport.attachments.length ? medicalReport.attachments.map(x => {
-              const previewable = ['image/jpeg','image/png','image/webp','image/gif','application/pdf'].includes(x.content_type.toLowerCase().split(';')[0].trim());
-              return <div className="record-action-row" key={x.id}><p>{x.original_name} · {x.content_type} · {(x.size_bytes/1024).toFixed(1)} KB · {new Date(x.uploaded_at).toLocaleDateString('ar-EG')}</p><div className="heading-actions">{can('attachments.view') && previewable && <button type="button" className="text-button" onClick={() => void previewMedicalAttachment(x)} disabled={attachmentPreviewLoading === x.id}>{attachmentPreviewLoading === x.id ? 'جارٍ التحميل…' : 'معاينة'}</button>}<button type="button" className="text-button" onClick={() => void downloadMedicalAttachment(x.id,x.original_name)}>تحميل الملف ↧</button>{can('attachments.delete') && <button type="button" className="text-button danger-text" onClick={() => void deleteMedicalAttachment(x.id)} disabled={busy}>حذف المرفق</button>}</div></div>;
-            }) : <small>لا توجد مرفقات.</small>}</div></DataSection>}
+            {medicalReport?.attachments && <DataSection title="المرفقات الطبية" subtitle={`${medicalReport.attachments.length} ملف`}><div className="record-rows">{medicalReport.attachments.length ? medicalReport.attachments.map(x => <div className="record-action-row" key={x.id}><p>{x.original_name} · {x.content_type} · {(x.size_bytes/1024).toFixed(1)} KB · {new Date(x.uploaded_at).toLocaleDateString('ar-EG')}</p><div className="heading-actions"><button type="button" className="text-button" onClick={() => void downloadMedicalAttachment(x.id,x.original_name)}>تحميل الملف ↧</button>{can('attachments.delete') && <button type="button" className="text-button danger-text" onClick={() => void deleteMedicalAttachment(x.id)} disabled={busy}>حذف المرفق</button>}</div></div>) : <small>لا توجد مرفقات.</small>}</div></DataSection>}
             {!medicalReport && visits.length > 0 && <DataSection title="الزيارات الطبية"><RecordRows rows={visits.map(v => `${v.chief_complaint} · ${new Date(v.visited_at).toLocaleString('ar-EG')}`)}/></DataSection>}
           </>}
           {medicalReport && <ClinicalRecordsPanel report={medicalReport} permissions={permissions} isAdmin={user.is_admin} onChanged={async () => { const report = await api.petMedicalReport(selectedPet.id); setMedicalReport(report); setVisits(report.visits || []); setTimelineRefresh(v => v + 1); }}/>} 
@@ -589,13 +468,11 @@ export default function App() {
           </> : <EmptyState label="اختر حيوانًا من القائمة لعرض تاريخه الطبي."/>}</section></div>}
         </>}
         {section === 'users' && <><div className="page-heading"><div><p className="eyebrow">TEAM & PERMISSIONS</p><h1>المستخدمون والصلاحيات</h1><p className="muted">تحكم في كل صلاحية بصورة مستقلة لكل مستخدم.</p></div></div><UsersPage isAdmin={user.is_admin} canViewPermissions={user.is_admin || permissions.includes('permissions.view')}/></>}
-        {section === 'finance' && <><div className="page-heading"><div><p className="eyebrow">FINANCIAL CONTROL</p><h1>المالية</h1><p className="muted">الفواتير والمدفوعات والمصروفات ودفتر حركة الخزينة.</p></div></div><FinancePage canCreate={can('finance.create')} canPay={can('finance.create')} canRefund={can('finance.manage')} canPrint={can('finance.print')} canCreateExpense={can('expenses.create')} canSetOpeningBalance={can('finance.manage')} canViewInventory={can('inventory.view')} clinicProfile={clinicProfile}/></>}
-        {section === 'inventory' && <InventoryPage canCreate={can('inventory.create')} canManage={can('inventory.manage')} canPay={can('finance.create')} canViewFinance={can('finance.view')}/>}
-        {section === 'backups' && <BackupPage canCreate={can('backups.create')} canVerify={can('backups.verify')}/>}
+        {section === 'finance' && <><div className="page-heading"><div><p className="eyebrow">FINANCIAL CONTROL</p><h1>المالية</h1><p className="muted">الفواتير، المدفوعات، والمبالغ المستحقة.</p></div></div><FinancePage canCreate={can('finance.create')} canPay={can('finance.create')} canRefund={can('finance.manage')} canPrint={can('finance.print')} clinicProfile={clinicProfile}/></>}
         {section === 'settings' && <><div className="page-heading"><div><p className="eyebrow">CLINIC CONFIGURATION</p><h1>إعدادات العيادة</h1><p className="muted">بيانات الهوية التي تظهر في التقارير والإيصالات.</p></div></div><ClinicSettingsPage onSaved={setClinicProfile}/></>}
         {section === 'audit' && <>
           <div className="page-heading">
-            <div><p className="eyebrow">SECURITY & TRACEABILITY</p><h1>سجل التدقيق</h1><p className="muted">{user.is_admin ? (auditLiveConnected ? 'اتصال مباشر: تظهر أنشطة الموظفين فور تسجيلها.' : 'جارٍ الاتصال بسجل نشاط الموظفين المباشر…') : 'أحداث الدخول والتغييرات المسجلة، مع فحص سلامة سلسلة التدقيق.'}</p></div>
+            <div><p className="eyebrow">SECURITY & TRACEABILITY</p><h1>سجل التدقيق</h1><p className="muted">أحداث الدخول والتغييرات التي تم تسجيلها، مع فحص سلامة سلسلة التدقيق.</p></div>
             <div className="heading-actions">
               <button type="button" className="secondary" onClick={() => void loadAudit()} disabled={auditLoading}>{auditLoading ? 'جارٍ التحديث…' : 'تحديث السجل ↻'}</button>
               <button type="button" className="primary" onClick={() => void verifyAudit()} disabled={auditLoading}>{auditLoading ? 'جارٍ الفحص…' : 'التحقق من سلامة السجل'}</button>
@@ -605,9 +482,9 @@ export default function App() {
             {auditVerification.valid ? 'سلسلة التدقيق سليمة — لم يتم اكتشاف تعديل أو حذف غير موثق.' : `تحذير: فشل التحقق من سلسلة التدقيق. أول حدث غير سليم: #${auditVerification.first_invalid_event_id ?? 'غير محدد'}.`}
           </div>}
           <section className="panel">
-            <div className="panel-heading"><div><h2>{user.is_admin ? 'نشاط الموظفين المباشر' : 'الأحداث المسجلة'}</h2><p className="muted">{auditRows.length} حدثًا في آخر سجل محمّل{user.is_admin ? (auditLiveConnected ? ' · متصل مباشر' : ' · يعيد الاتصال…') : ''}</p></div></div>
+            <div className="panel-heading"><div><h2>الأحداث المسجلة</h2><p className="muted">{auditRows.length} حدثًا في آخر سجل محمّل</p></div></div>
             {auditLoading ? <div className="timeline-loading" role="status"><span className="loading-spinner"/> جاري تحميل سجل التدقيق…</div>
-              : auditRows.length ? <div className="audit-list">{auditRows.map((row, i) => <div className="audit-row" key={String(row.id || i)}><div className="audit-icon">◷</div><div><b>{String(row.actor_name || row.actor_username || (row.actor_user_id ? `مستخدم #${String(row.actor_user_id)}` : 'النظام'))} · {String(row.action)} · {String(row.entity_type)} #{String(row.entity_id || '-')}</b><p>{String(row.field_name || 'حدث نظام')}</p>{(row.old_value !== null || row.new_value !== null) && <div className="audit-diff"><span>قديم: {formatAuditValue(row.old_value)}</span><span>جديد: {formatAuditValue(row.new_value)}</span></div>}<small>{new Date(String(row.occurred_at)).toLocaleString('ar-EG')} · {String(row.device_id)} · {String(row.ip_address)}</small></div></div>)}</div>
+              : auditRows.length ? <div className="audit-list">{auditRows.map((row, i) => <div className="audit-row" key={String(row.id || i)}><div className="audit-icon">◷</div><div><b>{String(row.action)} · {String(row.entity_type)} #{String(row.entity_id || '-')}</b><p>{String(row.field_name || 'حدث نظام')}</p>{(row.old_value !== null || row.new_value !== null) && <div className="audit-diff"><span>قديم: {formatAuditValue(row.old_value)}</span><span>جديد: {formatAuditValue(row.new_value)}</span></div>}<small>{String(row.occurred_at)} · {String(row.device_id)} · {String(row.ip_address)}</small></div></div>)}</div>
               : <div className="empty-state compact"><div className="empty-icon">◷</div><p>لا توجد أحداث تدقيق متاحة لهذا الحساب.</p></div>}
           </section>
         </>}
@@ -618,7 +495,6 @@ export default function App() {
     {showOwnerEdit && selectedOwner && <Modal title={`تعديل بيانات المالك — ${selectedOwner.owner_code}`} onClose={() => setShowOwnerEdit(false)}><form className="form-stack" onSubmit={editOwner}><label>اسم المالك<input name="full_name" required minLength={2} defaultValue={selectedOwner.full_name}/></label><label>رقم الهاتف<input name="phone" required minLength={5} defaultValue={selectedOwner.phone}/></label><label>البريد الإلكتروني<input name="email" type="email" defaultValue={selectedOwner.email || ''}/></label><label>العنوان<textarea name="address" rows={2} defaultValue={selectedOwner.address || ''}/></label><label>ملاحظات<textarea name="notes" rows={2} defaultValue={selectedOwner.notes || ''}/></label><button className="primary full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ التعديلات'}</button></form></Modal>}
     {showPetForm && <Modal title="إضافة حيوان" onClose={() => setShowPetForm(false)}><form className="form-stack" onSubmit={addPet}><label>اسم الحيوان<input name="name" required/></label><label>النوع / Species<input name="species" required minLength={2} placeholder="Dog / Cat / Bird / Horse…"/></label><label>السلالة<input name="breed"/></label><label>الجنس<select name="sex"><option value="">غير محدد</option><option value="Male">ذكر</option><option value="Female">أنثى</option><option value="Unknown">غير معروف</option></select></label><label>تاريخ الميلاد<input name="date_of_birth" type="date"/></label><label>اللون<input name="color"/></label><label>العلامات المميزة<textarea name="distinguishing_marks" rows={2}/></label><label>رقم الشريحة الإلكترونية<input name="microchip_id"/></label><label>الحالة التناسلية<input name="reproductive_status" placeholder="سليم / مخصي / معقم / غير معروف"/></label><button className="primary full" disabled={busy}>حفظ الحيوان</button></form></Modal>}
     {showPetEdit && selectedPet && <Modal title={`تعديل ملف الحيوان — ${selectedPet.pet_code}`} onClose={() => setShowPetEdit(false)}><form className="form-stack" onSubmit={editPet}><label>اسم الحيوان<input name="name" required defaultValue={selectedPet.name}/></label><label>النوع / Species<input name="species" required minLength={2} defaultValue={selectedPet.species}/></label><label>السلالة<input name="breed" defaultValue={selectedPet.breed || ''}/></label><label>الجنس<select name="sex" defaultValue={selectedPet.sex || ''}><option value="">غير محدد</option><option value="Male">ذكر</option><option value="Female">أنثى</option><option value="Unknown">غير معروف</option></select></label><label>تاريخ الميلاد<input name="date_of_birth" type="date" defaultValue={selectedPet.date_of_birth || ''}/></label><label>اللون<input name="color" defaultValue={selectedPet.color || ''}/></label><label>العلامات المميزة<textarea name="distinguishing_marks" rows={2} defaultValue={selectedPet.distinguishing_marks || ''}/></label><label>رقم الشريحة الإلكترونية<input name="microchip_id" defaultValue={selectedPet.microchip_id || ''}/></label><label>الحالة التناسلية<input name="reproductive_status" defaultValue={selectedPet.reproductive_status || ''} placeholder="سليم / مخصي / معقم / غير معروف"/></label><button className="primary full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ التعديلات'}</button></form></Modal>}
-    {attachmentPreview && <Modal title={`معاينة المرفق — ${attachmentPreview.name}`} className="attachment-preview-modal" onClose={() => setAttachmentPreview(null)}><div className="attachment-preview">{attachmentPreview.contentType === 'application/pdf' ? <iframe src={attachmentPreview.url} title={`معاينة ${attachmentPreview.name}`} /> : <img src={attachmentPreview.url} alt={attachmentPreview.name}/>}</div></Modal>}
     {showVisitForm && <Modal title={`زيارة جديدة — ${selectedPet?.name || ''}`} onClose={() => setShowVisitForm(false)}><form className="form-stack" onSubmit={addVisit}><label>الشكوى الرئيسية<input name="chief_complaint" required autoFocus/></label><label>التاريخ المرضي<textarea name="history" rows={3}/></label><label>Subjective — التاريخ من وجهة نظر المالك<textarea name="subjective" rows={2}/></label><label>Objective — الملاحظات والفحص الموضوعي<textarea name="objective" rows={2}/></label><label>Assessment — التقييم السريري<textarea name="assessment" rows={2}/></label><label>Plan — الخطة<textarea name="plan" rows={2}/></label><button className="primary full" disabled={busy}>{busy ? 'جارٍ حفظ الزيارة…' : 'حفظ الزيارة'}</button></form></Modal>}
   </div>;
 }
@@ -650,11 +526,11 @@ function DataSection({ title, subtitle, children }: {title:string; subtitle?:str
 function RecordRows({ title, rows }: {title?:string; rows:string[]}) { return <div className="record-rows">{title && <b>{title}</b>}{rows.length ? rows.map((row,i) => <p key={i}>• {row}</p>) : <small>لا توجد سجلات.</small>}</div>; }
 function EmptyState({ label }: {label: string}) { return <div className="empty-state compact"><div className="empty-icon">⌕</div><p>{label}</p></div>; }
 function Fact({ label, value }: {label: string; value: string}) { return <div className="fact"><span>{label}</span><b>{value}</b></div>; }
-function Modal({ title, onClose, children, className = '' }: {title: string; onClose: () => void; children: ReactNode; className?:string}) {
+function Modal({ title, onClose, children }: {title: string; onClose: () => void; children: ReactNode}) {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
     window.addEventListener('keydown',handleKeyDown);
     return () => window.removeEventListener('keydown',handleKeyDown);
   },[onClose]);
-  return <div className="modal-backdrop" onMouseDown={e => {if (e.target === e.currentTarget) onClose();}}><section className={`modal ${className}`} role="dialog" aria-modal="true" aria-label={title}><div className="modal-heading"><h2>{title}</h2><button type="button" onClick={onClose} aria-label="إغلاق">×</button></div>{children}</section></div>;
+  return <div className="modal-backdrop" onMouseDown={e => {if (e.target === e.currentTarget) onClose();}}><section className="modal" role="dialog" aria-modal="true" aria-label={title}><div className="modal-heading"><h2>{title}</h2><button type="button" onClick={onClose} aria-label="إغلاق">×</button></div>{children}</section></div>;
 }

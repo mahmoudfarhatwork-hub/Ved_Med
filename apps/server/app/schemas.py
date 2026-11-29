@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 import re
 from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -9,17 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-
-
-class BackupPassphraseIn(BaseModel):
-    passphrase: str = Field(min_length=16, max_length=256)
-
-    @field_validator("passphrase")
-    @classmethod
-    def reject_blank_backup_passphrase(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Backup passphrase cannot be blank")
-        return value
 
 
 class BootstrapIn(BaseModel):
@@ -461,8 +449,6 @@ class PrescriptionIn(BaseModel):
     frequency: str = Field(min_length=1, max_length=100)
     duration: str = Field(min_length=1, max_length=100)
     instructions: str | None = Field(default=None, max_length=10000)
-    inventory_item_id: int | None = Field(default=None, ge=1)
-    dispense_quantity: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=3)
 
     @field_validator("medication_name", "dose", "route", "frequency", "duration", mode="before")
     @classmethod
@@ -472,14 +458,6 @@ class PrescriptionIn(BaseModel):
             if not value:
                 raise ValueError("Required prescription fields cannot be blank")
         return value
-
-    @model_validator(mode="after")
-    def inventory_dispense_fields_match(self):
-        if self.inventory_item_id is None and self.dispense_quantity is not None:
-            raise ValueError("dispense_quantity requires inventory_item_id")
-        if self.inventory_item_id is not None and self.dispense_quantity is None:
-            raise ValueError("dispense_quantity is required when inventory_item_id is selected")
-        return self
 
 
 class VaccinationIn(BaseModel):
@@ -498,8 +476,6 @@ class VaccinationIn(BaseModel):
     booster_at: datetime | None = None
     administered_by: str | None = Field(default=None, max_length=160)
     notes: str | None = Field(default=None, max_length=20000)
-    inventory_item_id: int | None = Field(default=None, ge=1)
-    dispense_quantity: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=3)
 
     @field_validator("vaccine_name")
     @classmethod
@@ -523,10 +499,6 @@ class VaccinationIn(BaseModel):
             raise ValueError("Vaccine batch must not be expired on the administration date")
         if self.booster_at is not None and self.booster_at <= self.administered_at:
             raise ValueError("Booster date must be later than the administration date")
-        if self.inventory_item_id is None and self.dispense_quantity is not None:
-            raise ValueError("dispense_quantity requires inventory_item_id")
-        if self.inventory_item_id is not None and self.dispense_quantity is None:
-            raise ValueError("dispense_quantity is required when inventory_item_id is selected")
         return self
 
 
@@ -567,317 +539,6 @@ class RefundIn(BaseModel):
         value = value.strip().lower()
         if value not in {"cash", "card", "bank_transfer", "wallet"}:
             raise ValueError("Unsupported refund method")
-        return value
-
-
-EXPENSE_CATEGORIES = {
-    "rent", "utilities", "salaries", "medicines", "equipment",
-    "maintenance", "marketing", "transport", "taxes", "other",
-}
-PAYMENT_METHODS = {"cash", "card", "bank_transfer", "wallet"}
-
-
-class ExpenseCreate(BaseModel):
-    category: str = Field(min_length=1, max_length=60)
-    description: str = Field(min_length=2, max_length=240)
-    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
-    method: str = Field(default="cash", min_length=1, max_length=30)
-    reference: str | None = Field(default=None, max_length=120)
-    vendor: str | None = Field(default=None, max_length=160)
-    occurred_at: datetime | None = None
-    notes: str | None = Field(default=None, max_length=5000)
-
-    @field_validator("category")
-    @classmethod
-    def valid_expense_category(cls, value: str) -> str:
-        value = value.strip().lower()
-        if value not in EXPENSE_CATEGORIES:
-            raise ValueError("Unsupported expense category")
-        return value
-
-    @field_validator("description", "vendor", "reference", "notes", mode="before")
-    @classmethod
-    def strip_optional_expense_text(cls, value):
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("description")
-    @classmethod
-    def expense_description_not_blank(cls, value: str) -> str:
-        if not value:
-            raise ValueError("Expense description cannot be blank")
-        return value
-
-    @field_validator("method")
-    @classmethod
-    def valid_expense_method(cls, value: str) -> str:
-        value = value.strip().lower()
-        if value not in PAYMENT_METHODS:
-            raise ValueError("Unsupported payment method")
-        return value
-
-    @field_validator("occurred_at")
-    @classmethod
-    def expense_timestamp_timezone_aware(cls, value: datetime | None) -> datetime | None:
-        if value is not None and value.tzinfo is None:
-            raise ValueError("occurred_at must include a timezone")
-        return value
-
-
-class OpeningBalanceCreate(BaseModel):
-    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
-    direction: str = "income"
-
-    @field_validator("direction")
-    @classmethod
-    def valid_opening_direction(cls, value: str) -> str:
-        if value not in {"income", "expense"}:
-            raise ValueError("Opening balance direction must be income or expense")
-        return value
-
-
-INVENTORY_CATEGORIES = {"medication", "vaccine", "consumable", "equipment"}
-
-
-class InventoryItemCreate(BaseModel):
-    sku: str = Field(min_length=2, max_length=48)
-    name: str = Field(min_length=2, max_length=180)
-    category: str = "medication"
-    active_ingredient: str | None = Field(default=None, max_length=180)
-    dosage_form: str | None = Field(default=None, max_length=100)
-    stock_unit: str = Field(min_length=1, max_length=40)
-    reorder_level: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=3)
-    default_sale_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
-
-    @field_validator("sku")
-    @classmethod
-    def normalize_sku(cls, value: str) -> str:
-        value = value.strip().upper()
-        if not re.fullmatch(r"[A-Z0-9][A-Z0-9._/-]{0,47}", value):
-            raise ValueError("SKU may contain only letters, numbers, dot, underscore, slash and hyphen")
-        return value
-
-    @field_validator("name", "stock_unit", "active_ingredient", "dosage_form", mode="before")
-    @classmethod
-    def trim_inventory_text(cls, value):
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("name", "stock_unit")
-    @classmethod
-    def required_inventory_text(cls, value: str) -> str:
-        if not value:
-            raise ValueError("This inventory field cannot be blank")
-        return value
-
-    @field_validator("category")
-    @classmethod
-    def valid_inventory_category(cls, value: str) -> str:
-        value = value.strip().lower()
-        if value not in INVENTORY_CATEGORIES:
-            raise ValueError("Unsupported inventory category")
-        return value
-
-
-class InventoryItemUpdate(InventoryItemCreate):
-    is_active: bool = True
-
-
-class InventoryUnitConversionCreate(BaseModel):
-    unit_label: str = Field(min_length=1, max_length=80)
-    base_units_per_package: Decimal = Field(gt=0, max_digits=12, decimal_places=6)
-
-    @field_validator("unit_label")
-    @classmethod
-    def clean_unit_label(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Package unit label cannot be blank")
-        return value
-
-
-class InventoryReceiptLine(BaseModel):
-    inventory_item_id: int = Field(ge=1)
-    unit_conversion_id: int | None = Field(default=None, ge=1)
-    batch_number: str = Field(min_length=1, max_length=100)
-    expiry_date: date | None = None
-    quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
-    unit_cost: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
-
-    @field_validator("batch_number")
-    @classmethod
-    def clean_batch_number(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Batch number cannot be blank")
-        return value
-
-
-class InventoryReceiptCreate(BaseModel):
-    supplier: str = Field(min_length=2, max_length=180)
-    reference: str | None = Field(default=None, max_length=120)
-    received_at: datetime | None = None
-    paid: bool = True
-    payment_method: str | None = None
-    items: list[InventoryReceiptLine] = Field(min_length=1, max_length=100)
-
-    @field_validator("supplier", "reference", mode="before")
-    @classmethod
-    def trim_receipt_text(cls, value):
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("supplier")
-    @classmethod
-    def valid_supplier(cls, value: str) -> str:
-        if not value:
-            raise ValueError("Supplier cannot be blank")
-        return value
-
-    @field_validator("payment_method")
-    @classmethod
-    def valid_receipt_payment_method(cls, value: str | None) -> str | None:
-        if value is None:
-            return value
-        value = value.strip().lower()
-        if value not in PAYMENT_METHODS:
-            raise ValueError("Unsupported payment method")
-        return value
-
-    @field_validator("received_at")
-    @classmethod
-    def receipt_timestamp_timezone_aware(cls, value: datetime | None) -> datetime | None:
-        if value is not None and value.tzinfo is None:
-            raise ValueError("received_at must include a timezone")
-        return value
-
-    @model_validator(mode="after")
-    def receipt_payment_and_lines_are_coherent(self):
-        if self.paid and self.payment_method is None:
-            raise ValueError("payment_method is required for a paid stock receipt")
-        keys = [(line.inventory_item_id, line.batch_number.casefold()) for line in self.items]
-        if len(keys) != len(set(keys)):
-            raise ValueError("A stock receipt cannot contain the same item/batch more than once")
-        received_date = self.received_at.astimezone(ZoneInfo("Africa/Cairo")).date() if self.received_at else utc_today()
-        if any(line.expiry_date and line.expiry_date < received_date for line in self.items):
-            raise ValueError("Cannot receive an already expired batch")
-        if self.paid and sum((line.quantity * line.unit_cost for line in self.items), Decimal("0")) <= 0:
-            raise ValueError("A paid stock receipt must have a purchase value greater than zero")
-        return self
-
-
-def utc_today():
-    return datetime.now(ZoneInfo("Africa/Cairo")).date()
-
-
-class InventoryReceiptPay(BaseModel):
-    payment_method: str
-    reference: str | None = Field(default=None, max_length=120)
-
-    @field_validator("payment_method")
-    @classmethod
-    def valid_receipt_payment(cls, value: str) -> str:
-        value = value.strip().lower()
-        if value not in PAYMENT_METHODS:
-            raise ValueError("Unsupported payment method")
-        return value
-
-
-class InventoryAdjustmentCreate(BaseModel):
-    direction: str
-    quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
-    reason: str = Field(min_length=3, max_length=500)
-
-    @field_validator("direction")
-    @classmethod
-    def valid_adjustment_direction(cls, value: str) -> str:
-        value = value.strip().lower()
-        if value not in {"in", "out"}:
-            raise ValueError("Adjustment direction must be in or out")
-        return value
-
-    @field_validator("reason")
-    @classmethod
-    def clean_adjustment_reason(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Adjustment reason cannot be blank")
-        return value
-
-
-class InventoryStocktake(BaseModel):
-    expected_quantity: Decimal = Field(ge=0, max_digits=12, decimal_places=3)
-    counted_quantity: Decimal = Field(ge=0, max_digits=12, decimal_places=3)
-    reason: str = Field(min_length=3, max_length=480)
-
-    @field_validator("reason")
-    @classmethod
-    def clean_stocktake_reason(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Stocktake reason cannot be blank")
-        return value
-
-
-class SupplierReturnLineIn(BaseModel):
-    batch_id: int = Field(ge=1)
-    quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
-
-
-class SupplierReturnCreate(BaseModel):
-    supplier: str = Field(min_length=2, max_length=180)
-    credit_note_number: str | None = Field(default=None, max_length=120)
-    reason: str = Field(min_length=3, max_length=480)
-    lines: list[SupplierReturnLineIn] = Field(min_length=1, max_length=100)
-
-    @field_validator("supplier", "credit_note_number", "reason", mode="before")
-    @classmethod
-    def trim_supplier_return_text(cls, value):
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("supplier")
-    @classmethod
-    def valid_supplier_return_supplier(cls, value: str) -> str:
-        if not value:
-            raise ValueError("Supplier cannot be blank")
-        return value
-
-    @field_validator("reason")
-    @classmethod
-    def valid_supplier_return_reason(cls, value: str) -> str:
-        if not value:
-            raise ValueError("Supplier return reason cannot be blank")
-        return value
-
-    @model_validator(mode="after")
-    def unique_supplier_return_batches(self):
-        batch_ids = [line.batch_id for line in self.lines]
-        if len(batch_ids) != len(set(batch_ids)):
-            raise ValueError("A supplier return cannot contain the same batch more than once")
-        return self
-
-
-class SupplierCreditSettlementCreate(BaseModel):
-    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
-    method: str = Field(default="cash", min_length=1, max_length=40)
-    reference: str | None = Field(default=None, max_length=120)
-    received_at: datetime | None = None
-
-    @field_validator("method")
-    @classmethod
-    def valid_supplier_credit_method(cls, value: str) -> str:
-        value = value.strip().lower()
-        if value not in PAYMENT_METHODS:
-            raise ValueError("Unsupported payment method")
-        return value
-
-    @field_validator("reference", mode="before")
-    @classmethod
-    def trim_supplier_credit_reference(cls, value):
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("received_at")
-    @classmethod
-    def supplier_credit_timestamp_timezone_aware(cls, value: datetime | None) -> datetime | None:
-        if value is not None and value.tzinfo is None:
-            raise ValueError("received_at must include a timezone")
         return value
 
 

@@ -2,6 +2,13 @@ name: Generate desktop npm lockfile
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+      - phase-8/supplier-credit-settlement
+    paths:
+      - '.github/workflows/generate-desktop-lockfile.yml'
+      - 'apps/desktop/package.json'
 
 permissions:
   contents: write

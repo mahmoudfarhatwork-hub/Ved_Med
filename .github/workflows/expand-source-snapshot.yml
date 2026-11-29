@@ -1,7 +1,9 @@
 name: Expand source snapshot
 
 on:
-  workflow_dispatch:
+  push:
+    paths:
+      - "Vet_med_0.4.11_baseline.tar.xz"
 
 permissions:
   contents: write

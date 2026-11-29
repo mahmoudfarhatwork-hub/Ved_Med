@@ -1,22 +1,21 @@
 # Vet med — Veterinary Clinic Management System
 
-**Source version:** `0.4.21` candidate  
+**Source version:** `0.4.17` candidate  
 **Target:** Windows desktop clients + one local clinic API + one central PostgreSQL database  
 **Network model:** Multi-device LAN; ordinary clinic operation does not require Internet.
 
 Vet med is built around a longitudinal medical record for every animal, linked to its owner. Client PCs connect to the API; only the server connects to PostgreSQL. Do not share a live SQLite file across PCs.
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams and [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions, permission gates and remaining script-led operations.
 
-> **Release status (27 November 2026):** `v0.4.20` is the latest published Windows installer. Source candidate `0.4.21` includes merged PR #14 (inventory catalogue selection in invoice drafts) and PR #15 (permission-checked image/PDF attachment previews). The 0.4.21 release is not published yet. Production acceptance is still pending; use dummy data until the clinic acceptance gates pass.
+> **Release status:** Version 0.4.16 inventory (PR #3) is merged to `main` and passed 68 backend tests, fresh SQLite migration through `0009_inventory_stock`, TypeScript/Vite, Windows NSIS build, and automated install/launch/uninstall smoke testing. Version 0.4.17 is a backup-management candidate on `phase-2/backup-restore`; its new API, SQLite restore drill and Windows installer checks are still pending. The latest published installer remains [GitHub Release v0.4.14](https://github.com/veterinarydev-png/Ved_Med/releases/tag/v0.4.14). This is a development system, not a production-certified clinic deployment. Use dummy data until a PostgreSQL 17 restore drill, real LAN/multi-device operation, backup/recovery and controlled clinic-pilot acceptance gates pass.
 
 ## What is implemented
 
 ### Backend and data
 
 - FastAPI + SQLAlchemy + Alembic; PostgreSQL is mandatory in production mode. SQLite is development/test only.
-- Thirty-six application relational tables covering users, permissions, sessions, owners, pets, visits, vitals, diagnoses, prescriptions, vaccinations, diagnostic tests, procedures, anesthesia records/observations, hospitalization, follow-ups, attachments/photos, clinic identity, invoices/items/payments, expenses, the EGP cashbook, inventory items/receipts/batches/adjustments, supplier returns/lines/credit settlements, stock movements/dispenses and audit events.
-- Authentication is username + password only. There is no public self-registration, phone/email sign-in, phone OTP or Google sign-in. The first administrator is bootstrapped on loopback with a one-time token; the administrator provisions all staff accounts.
+- Thirty-three application relational tables covering users, permissions, sessions, owners, pets, visits, vitals, diagnoses, prescriptions, vaccinations, diagnostic tests, procedures, hospitalization, follow-ups, attachments, clinic identity, invoices (including a currency snapshot), invoice items, payments, expenses, cashbook entries, inventory items, receipts, batches, adjustments, stock movements, dispense records and audit events.
 - Initial administrator bootstrap restricted to loopback and protected by a one-time token.
 - Argon2id password hashing, hashed opaque bearer sessions, session expiry/logout/revocation, login throttling and admin password reset.
 - Per-user `module.action` permissions checked on the API. Finance is a separate protected module. Medical report fields are omitted unless the matching view permission is present.
@@ -25,7 +24,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 - Clinical record update/delete routes (including anesthesia records) with field-level old/new audit entries. Attachments can be uploaded, downloaded and deleted with independent permissions and backup coordination. Search can resolve owners by pet name, patient code or microchip only when the user has pet-view permission. Anesthesia monitoring can be recorded atomically with its parent record. Procedure-to-visit links are validated. Visit deletion is refused while linked clinical items remain. Timeline events and attachment upload/download enforce each module and parent-patient permission separately.
 - Editable singleton clinic identity (name, phone, email, address and license) protected by `clinic.manage`, with per-field old/new audit entries. Financial currency is fixed to Egyptian Pound (EGP / ج.م.) at the API, desktop and database layers. Legacy foreign-currency invoice snapshots are never relabeled; migration `0007_egyptian_pound_only` stops for a documented reconciliation.
 - Invoices, invoice items, discounts, partial payments and refunds with server-side balance checks and PostgreSQL invoice row locking. EGP-only expenses and an append-only cashbook ledger capture payments, refunds, expenses and a one-time opening balance; historical payments/refunds are backfilled by migration 0008. Inventory purchasing uses batch receipts with supplier, lot, expiry, quantity and unit cost; paid receipts create an ordinary medicines expense and cashbook outflow, while unpaid receipts can be settled once later.
-- Inventory tracks medications, vaccines, consumables and equipment by SKU and unit, with batch-level quantity, supplier, cost, lot and expiry. Stock receipts, FEFO issues, adjustments, physical stocktake reconciliation and supplier returns create auditable quantity movements. Items can be edited or deactivated while historical batch units/categories are protected. Supplier credit notes support partial/full collection; each actual instalment posts to the same EGP cashbook, with remaining-credit and overcollection controls. Medication prescriptions and vaccine administrations can optionally dispense from stock; paid purchases post to the existing expense/cashbook ledger.
+- Inventory tracks medications, vaccines, consumables and equipment by SKU and unit, with batch-level quantity, supplier, cost, lot and expiry. Stock receipts, FEFO issues and adjustments create append-only quantity movements. Medication prescriptions and vaccine administrations can optionally dispense from stock; paid purchases post to the existing expense/cashbook ledger.
 - Append-only audit events with hash chaining and application/DB protection against ordinary edits/deletes.
 - Private clinic CA / HTTPS certificate generator, LocalSubnet firewall helper, database-backed readiness probe (`/health/ready`) and Windows Task Scheduler scripts for automatic API startup/restart.
 - Encrypted backup using chunked AES-256-GCM streaming (VMBK02), Scrypt key derivation, SHA-256 manifests, path-safe extraction, verification, PostgreSQL dump/restore support and rollback preparation for failed restores. Older VMBK01 backups remain readable within a size cap. Local file writes coordinate with PostgreSQL backup locking. Version 0.4.17 adds in-app backup listing, encrypted backup creation and integrity verification against an explicit server-configured destination; destructive restore remains an offline operator procedure.
@@ -33,10 +32,9 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 ### Desktop UI
 
 - Tauri 2 + React + TypeScript source for Windows.
-- Invoice composer: users with `inventory.view` can choose an active catalogue item to copy its description into an invoice draft line; the default sale price is copied only when the API exposes it under the user's finance-view permission. Manual entry remains available; selecting an item does not dispense stock or create a stock movement.
 - Arabic-first RTL shell, login and first-admin setup, dashboard, owner directory, pet records, medical report sections, individual-permission editor with staff avatars and admin photo controls, EGP-only finance UI for invoices, payments, refunds, expenses and cashbook; inventory UI for item search, batches, expiry, receipts, movements, adjustments and one-time receipt settlement; backup workspace for encrypted backup creation, listing and verification; audit view and administrator-managed clinic identity settings.
 - Medical report presentation includes history, visits, vitals, diagnoses, prescriptions, diagnostics, procedures, anesthesia records and monitoring observations, vaccinations, hospitalizations, follow-ups and attachment metadata when the current user has the corresponding permissions.
-- Owner/pet edit and archive workflows; expanded pet identity fields; edit/delete controls for visits and clinical child records; follow-up completion state; hospitalization discharge; permission-checked attachment downloads and in-app previews for JPEG, PNG, WebP, GIF and PDF; audit old/new value display; A4-oriented browser print layout.
+- Owner/pet edit and archive workflows; expanded pet identity fields; edit/delete controls for visits and clinical child records; follow-up completion state; hospitalization discharge; protected attachment downloads; audit old/new value display; A4-oriented browser print layout.
 - Clinical entry panel provides forms for medical history, vitals, diagnoses, prescriptions, diagnostics, procedures, anesthesia and an initial monitoring observation, vaccinations, follow-ups, hospitalization and attachments when the user has create/edit permissions. With inventory permissions, medication prescriptions may dispense using FEFO, and vaccine administrations may dispense one complete dose from a single FEFO batch; the actual lot and expiry are copied into the vaccination record. Clinical record management also supports anesthesia record edit/archive deletion under granular permissions.
 - The 0.4.13 desktop interface adds a permission-aware patient timeline, follow-up refresh after clinical writes, add/edit/delete actions for anesthesia monitoring observations, audit refresh and hash-chain verification, and an accessible animated mobile navigation drawer with reduced-motion support.
 - WhatsApp opens a conversation only; the application does not send messages automatically.
@@ -44,16 +42,14 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 
 ## Not finished / not accepted for production
 
-- Latest published Windows installer: `v0.4.20`.
-- PR #12 supplier-credit settlement is merged and included in the published `v0.4.20` release.
-- The project is not production-certified. Windows CI is not a clinic-PC acceptance test.
-- Still required before real clinic data: PostgreSQL staging migration and physical-media restore drill; multi-PC LAN and concurrent-write/restart recovery tests; Windows service account, TLS, firewall and filesystem ACL validation; role-isolation checks with real staff accounts; printer/PDF acceptance; backup retention/off-site copy and clinic-owner approval; code signing and privacy/retention review.
-- Package-unit conversions are being implemented in the unreleased feature branch `feat/inventory-package-units-0.4.21`: versioned package factors, server-side receipt conversion, immutable batch snapshots, base-unit cost precision and cumulative supplier-return rounding. They are not included in the published `v0.4.20` installer and remain subject to PR CI/review.
-- Automatic stock deduction from invoice drafts is a separate phase. Selecting a catalogue item only pre-fills the draft; it must not change inventory until an explicit, atomic and idempotent posting workflow is implemented.
-- Cloud sync and local-to-cloud failover are not implemented. No completed Supabase or Cloudflare R2 integration is present. Encrypted local backup/restore exists; cloud backup, sync, recovery and failover require their own design and acceptance.
-- Google sign-in and phone OTP are intentionally excluded; account access remains username/password provisioned by the clinic administrator. Owner/clinic phone and email fields remain contact information only.
-- Destructive restore remains an offline maintenance operation; in-app backup listing, creation and integrity verification are implemented.
-- Duplicate owner/pet merge, consent/emergency workflows, species-specific clinical decision support, branded PDF/receipt templates and English/LTR localization remain incomplete.
+- The published 0.4.14 Windows NSIS installer passed GitHub-hosted install/launch/uninstall smoke testing; this does not replace a physical clinic-PC first-launch, API-connectivity, upgrade and restart acceptance test. The 0.4.16 candidate still needs its own CI build and installer smoke test.
+- The 0.4.15 baseline passed GitHub Actions TypeScript/Vite, 58 backend tests, SQLite migration through 0008 and Windows installer smoke testing. The 0.4.16 inventory candidate has not yet passed its CI gates. PostgreSQL 17 migration and concurrency remain unverified.
+- No committed `apps/desktop/package-lock.json` exists. Generate it using `scripts/refresh-desktop-lockfile.ps1`, validate with `npm ci`, and commit it.
+- PostgreSQL deployment, TLS, firewall, Windows ACLs, simultaneous multi-device writes and server recovery need real environment testing.
+- A physical encrypted PostgreSQL + attachments backup/restore drill is still required.
+- Inventory item editing/deactivation, supplier returns/credit notes, package/unit conversions, multi-batch vaccine doses, automatic invoice lines from stock sale prices, Google sign-in, phone OTP, cloud sync and in-app backup/restore are not implemented.
+- In-app attachment preview, duplicate owner/pet merge, consent/emergency workflows and species-specific clinical decision support remain incomplete.
+- English/LTR localization, branded PDF/receipt templates, printer acceptance and release signing are pending.
 
 
 ## Repository layout

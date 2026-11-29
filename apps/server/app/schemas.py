@@ -677,26 +677,8 @@ class InventoryItemCreate(BaseModel):
         return value
 
 
-class InventoryItemUpdate(InventoryItemCreate):
-    is_active: bool = True
-
-
-class InventoryUnitConversionCreate(BaseModel):
-    unit_label: str = Field(min_length=1, max_length=80)
-    base_units_per_package: Decimal = Field(gt=0, max_digits=12, decimal_places=6)
-
-    @field_validator("unit_label")
-    @classmethod
-    def clean_unit_label(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Package unit label cannot be blank")
-        return value
-
-
 class InventoryReceiptLine(BaseModel):
     inventory_item_id: int = Field(ge=1)
-    unit_conversion_id: int | None = Field(default=None, ge=1)
     batch_number: str = Field(min_length=1, max_length=100)
     expiry_date: date | None = None
     quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
@@ -799,85 +781,6 @@ class InventoryAdjustmentCreate(BaseModel):
         value = value.strip()
         if not value:
             raise ValueError("Adjustment reason cannot be blank")
-        return value
-
-
-class InventoryStocktake(BaseModel):
-    expected_quantity: Decimal = Field(ge=0, max_digits=12, decimal_places=3)
-    counted_quantity: Decimal = Field(ge=0, max_digits=12, decimal_places=3)
-    reason: str = Field(min_length=3, max_length=480)
-
-    @field_validator("reason")
-    @classmethod
-    def clean_stocktake_reason(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Stocktake reason cannot be blank")
-        return value
-
-
-class SupplierReturnLineIn(BaseModel):
-    batch_id: int = Field(ge=1)
-    quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
-
-
-class SupplierReturnCreate(BaseModel):
-    supplier: str = Field(min_length=2, max_length=180)
-    credit_note_number: str | None = Field(default=None, max_length=120)
-    reason: str = Field(min_length=3, max_length=480)
-    lines: list[SupplierReturnLineIn] = Field(min_length=1, max_length=100)
-
-    @field_validator("supplier", "credit_note_number", "reason", mode="before")
-    @classmethod
-    def trim_supplier_return_text(cls, value):
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("supplier")
-    @classmethod
-    def valid_supplier_return_supplier(cls, value: str) -> str:
-        if not value:
-            raise ValueError("Supplier cannot be blank")
-        return value
-
-    @field_validator("reason")
-    @classmethod
-    def valid_supplier_return_reason(cls, value: str) -> str:
-        if not value:
-            raise ValueError("Supplier return reason cannot be blank")
-        return value
-
-    @model_validator(mode="after")
-    def unique_supplier_return_batches(self):
-        batch_ids = [line.batch_id for line in self.lines]
-        if len(batch_ids) != len(set(batch_ids)):
-            raise ValueError("A supplier return cannot contain the same batch more than once")
-        return self
-
-
-class SupplierCreditSettlementCreate(BaseModel):
-    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
-    method: str = Field(default="cash", min_length=1, max_length=40)
-    reference: str | None = Field(default=None, max_length=120)
-    received_at: datetime | None = None
-
-    @field_validator("method")
-    @classmethod
-    def valid_supplier_credit_method(cls, value: str) -> str:
-        value = value.strip().lower()
-        if value not in PAYMENT_METHODS:
-            raise ValueError("Unsupported payment method")
-        return value
-
-    @field_validator("reference", mode="before")
-    @classmethod
-    def trim_supplier_credit_reference(cls, value):
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("received_at")
-    @classmethod
-    def supplier_credit_timestamp_timezone_aware(cls, value: datetime | None) -> datetime | None:
-        if value is not None and value.tzinfo is None:
-            raise ValueError("received_at must include a timezone")
         return value
 
 

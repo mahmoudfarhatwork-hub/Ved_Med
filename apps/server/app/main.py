@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import secrets
 import hashlib
 import json
@@ -16,7 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import and_, case, func, or_, select, text as sql_text
 from sqlalchemy.exc import IntegrityError
@@ -33,13 +32,13 @@ from .database import Base, engine, get_db
 from .models import (
     AnesthesiaObservation, AnesthesiaRecord, Attachment, AuthSession, AuditEvent, CashbookEntry,
     Diagnosis, DiagnosticTest, Expense, FollowUp, Hospitalization, InventoryAdjustment, InventoryBatch,
-    InventoryItem, InventoryDispense, InventoryReceipt, InventoryUnitConversion, SupplierCreditSettlement, SupplierReturn, SupplierReturnLine, StockMovement, ClinicProfile, Invoice, InvoiceItem, LoginAttempt,
+    InventoryItem, InventoryDispense, InventoryReceipt, StockMovement, ClinicProfile, Invoice, InvoiceItem, LoginAttempt,
     Owner, Payment, Pet, Prescription, ProcedureRecord, ProfilePhoto, User, UserPermission,
     UserProfilePhoto, Vaccination, Visit, VitalSign,
 )
 from .schemas import (
     AnesthesiaObservationIn, AnesthesiaRecordCreateIn, AnesthesiaRecordIn, AnesthesiaRecordOut, BootstrapIn, ClinicProfileUpdate, DiagnosisIn, DiagnosticTestIn, DischargeIn, FollowUpIn, HospitalizationIn,
-    BackupPassphraseIn, ExpenseCreate, InventoryAdjustmentCreate, InventoryItemCreate, InventoryItemUpdate, InventoryUnitConversionCreate, InventoryReceiptCreate, InventoryReceiptPay, InventoryStocktake, SupplierCreditSettlementCreate, SupplierReturnCreate,
+    BackupPassphraseIn, ExpenseCreate, InventoryAdjustmentCreate, InventoryItemCreate, InventoryItemUpdate, InventoryReceiptCreate, InventoryReceiptPay, InventoryStocktake,
     InvoiceCreate, LoginIn, MedicalHistoryIn, OpeningBalanceCreate, OwnerCreate, OwnerOut, PaymentIn, PetCreate,
     PetOut, PermissionIn, PrescriptionIn, ProcedureIn, RefundIn, UserCreate, UserOut,
     VaccinationIn, VisitCreate, VisitOut, VitalIn,
@@ -121,7 +120,7 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(
-    title="Vet med API", version="0.4.21", description="LAN-first veterinary clinic management API", lifespan=lifespan,
+    title="Vet med API", version="0.4.17", description="LAN-first veterinary clinic management API", lifespan=lifespan,
     docs_url=None if APP_ENV == "production" else "/docs",
     redoc_url=None if APP_ENV == "production" else "/redoc",
     openapi_url=None if APP_ENV == "production" else "/openapi.json",
@@ -139,38 +138,17 @@ app.add_middleware(
 async def record_denied_access(request: Request, call_next):
     response = await call_next(request)
     permission = getattr(request.state, "denied_permission", None)
-    actor_id = getattr(request.state, "user_id", None)
-    is_denied = response.status_code == 403 and permission
-    is_untracked_api_action = (
-        actor_id
-        and request.url.path.startswith("/api/")
-        and not request.url.path.startswith("/api/audit/")
-        and not getattr(request.state, "audit_event_written", False)
-    )
-    if is_denied or is_untracked_api_action:
+    if response.status_code == 403 and permission:
         session_factory = getattr(request.app.state, "test_session_factory", SessionLocal)
         db = session_factory()
         try:
+            actor_id = getattr(request.state, "user_id", None)
             actor = db.get(User, actor_id) if actor_id else None
-            if is_denied:
-                device, ip = request_context(request)
-                append_audit(
-                    db, actor=actor, action="ACCESS_DENIED", entity_type="permission",
-                    entity_id=permission,
-                    new_value={"path": request.url.path, "method": request.method},
-                    device_id=device, ip_address=ip,
-                )
-            elif actor:
-                # Detailed business events are written by log_event. This fallback
-                # records authenticated API actions that do not have a route-specific
-                # audit entry, without storing request bodies or sensitive values.
-                log_event(
-                    db, request, actor, "API_REQUEST", "api_request",
-                    request.url.path, field_name=request.method,
-                    new_value={"status_code": response.status_code},
-                )
+            device, ip = request_context(request)
+            append_audit(db, actor=actor, action="ACCESS_DENIED", entity_type="permission", entity_id=permission,
+                         new_value={"path": request.url.path, "method": request.method},
+                         device_id=device, ip_address=ip)
             db.commit()
-            request.state.audit_event_written = True
         except Exception:
             db.rollback()
         finally:
@@ -195,7 +173,6 @@ def log_event(
         entity_id=entity_id, field_name=field_name, old_value=old_value,
         new_value=new_value, device_id=device, ip_address=ip,
     )
-    request.state.audit_event_written = True
 
 
 def next_code(db: Session, model, field: str, prefix: str) -> str:
@@ -251,11 +228,6 @@ def stock_quantity(value: Decimal) -> Decimal:
     return Decimal(value).quantize(Decimal("0.001"))
 
 
-def stock_unit_cost(value: Decimal) -> Decimal:
-    """Keep fractional per-base-unit costs without prematurely rounding to cents."""
-    return Decimal(value).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
-
-
 def _create_stock_movement(
     db: Session, *, item_id: int, batch_id: int, source_type: str,
     source_id: int, direction: str, quantity: Decimal, unit_cost: Decimal,
@@ -264,7 +236,7 @@ def _create_stock_movement(
     movement = StockMovement(
         movement_code=f"SM-{uuid.uuid4().hex[:16].upper()}",
         item_id=item_id, batch_id=batch_id, source_type=source_type, source_id=source_id,
-        direction=direction, quantity=stock_quantity(quantity), unit_cost=stock_unit_cost(unit_cost),
+        direction=direction, quantity=stock_quantity(quantity), unit_cost=money(unit_cost),
         reason=reason[:500], occurred_at=occurred_at or utcnow(), created_by=created_by,
     )
     db.add(movement)
@@ -730,10 +702,6 @@ def owner_detail(owner_id: int, request: Request, user: User = Depends(require_p
 def _has_permission(db: Session, user_id: int, key: str) -> bool:
     row = db.scalar(select(UserPermission).where(UserPermission.user_id == user_id, UserPermission.permission_key == key))
     return bool(row and row.allowed)
-
-
-def _can_view_finance(db: Session, user: User) -> bool:
-    return bool(user.is_admin or _has_permission(db, user.id, "finance.view"))
 
 
 @app.post("/api/owners/{owner_id}/pets", response_model=PetOut)
@@ -1472,20 +1440,16 @@ def list_inventory_items(
         on_hand, available, expired, unverified = by_item.get(
             item.id, (Decimal("0.000"), Decimal("0.000"), Decimal("0.000"), Decimal("0.000"))
         )
-        item_payload = {
+        result.append({
             "id": item.id, "sku": item.sku, "name": item.name, "category": item.category,
             "active_ingredient": item.active_ingredient, "dosage_form": item.dosage_form,
             "stock_unit": item.stock_unit, "reorder_level": str(item.reorder_level),
+            "default_sale_price": str(item.default_sale_price) if item.default_sale_price is not None else None,
             "is_active": item.is_active, "on_hand": str(on_hand),
             "available_quantity": str(available), "expired_quantity": str(expired),
             "unverified_quantity": str(unverified),
             "low_stock": Decimal(item.reorder_level) > 0 and available <= Decimal(item.reorder_level),
-        }
-        if _can_view_finance(db, user):
-            item_payload["default_sale_price"] = (
-                str(money(Decimal(item.default_sale_price))) if item.default_sale_price is not None else None
-            )
-        result.append(item_payload)
+        })
     return result
 
 
@@ -1496,9 +1460,6 @@ def create_inventory_item(
     user: User = Depends(require_permission("inventory.create")),
     db: Session = Depends(get_db),
 ):
-    can_view_finance = _can_view_finance(db, user)
-    if not can_view_finance and payload.default_sale_price is not None:
-        raise HTTPException(403, "Finance view permission is required to set an inventory sale price")
     item = InventoryItem(
         sku=payload.sku, name=payload.name, category=payload.category,
         active_ingredient=payload.active_ingredient, dosage_form=payload.dosage_form,
@@ -1516,19 +1477,15 @@ def create_inventory_item(
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409, "SKU already exists or inventory item conflicts with a database constraint") from exc
-    response = {
+    return {
         "id": item.id, "sku": item.sku, "name": item.name, "category": item.category,
         "active_ingredient": item.active_ingredient, "dosage_form": item.dosage_form,
         "stock_unit": item.stock_unit, "reorder_level": str(stock_quantity(Decimal(item.reorder_level))),
+        "default_sale_price": str(money(Decimal(item.default_sale_price))) if item.default_sale_price is not None else None,
         "is_active": item.is_active, "on_hand": "0.000", "available_quantity": "0.000",
         "expired_quantity": "0.000", "unverified_quantity": "0.000",
         "low_stock": Decimal(item.reorder_level) > 0,
     }
-    if can_view_finance:
-        response["default_sale_price"] = (
-            str(money(Decimal(item.default_sale_price))) if item.default_sale_price is not None else None
-        )
-    return response
 
 
 @app.put("/api/inventory/items/{item_id}")
@@ -1548,27 +1505,18 @@ def update_inventory_item(
     has_batches = bool(db.scalar(
         select(func.count()).select_from(InventoryBatch).where(InventoryBatch.item_id == item.id)
     ) or 0)
-    has_package_units = bool(db.scalar(
-        select(func.count()).select_from(InventoryUnitConversion)
-        .where(InventoryUnitConversion.inventory_item_id == item.id)
-    ) or 0)
     if has_batches and payload.category != item.category:
         raise HTTPException(
             409,
             "An inventory item's category cannot change after batch history exists; create a new SKU instead",
         )
-    if (has_batches or has_package_units) and payload.stock_unit != item.stock_unit:
+    if has_batches and payload.stock_unit != item.stock_unit:
         raise HTTPException(
             409,
-            "An inventory item's base stock unit cannot change after batch history or package-unit definitions exist; create a new SKU and controlled stock migration",
+            "An inventory item's stock unit cannot change after batch history exists; use a new SKU and controlled stock migration",
         )
 
-    can_view_finance = _can_view_finance(db, user)
-    if not can_view_finance and "default_sale_price" in payload.model_fields_set:
-        raise HTTPException(403, "Finance view permission is required to change an inventory sale price")
     changes = payload.model_dump()
-    if not can_view_finance:
-        changes.pop("default_sale_price", None)
     old_value = {
         "sku": item.sku,
         "name": item.name,
@@ -1604,10 +1552,7 @@ def update_inventory_item(
         db.rollback()
         raise HTTPException(409, "SKU already exists or inventory item conflicts with a database constraint") from exc
 
-    response = {"id": item.id, **new_value}
-    if not can_view_finance:
-        response.pop("default_sale_price", None)
-    return response
+    return {"id": item.id, **new_value}
 
 
 @app.get("/api/inventory/receipts")
@@ -1625,163 +1570,15 @@ def list_inventory_receipts(
         .order_by(InventoryReceipt.received_at.desc(), InventoryReceipt.id.desc())
         .limit(limit)
     ).all()
-    can_view_finance = _can_view_finance(db, user)
     log_event(db, request, user, "VIEW_INVENTORY_RECEIPTS", "inventory_receipt")
     db.commit()
-    result = []
-    for receipt, actor_name in rows:
-        receipt_payload = {
-            "id": receipt.id, "receipt_code": receipt.receipt_code,
-            "supplier": receipt.supplier, "reference": receipt.reference,
-            "status": receipt.status, "received_at": receipt.received_at,
-            "created_by_name": actor_name,
-        }
-        if can_view_finance:
-            receipt_payload.update({
-                "total_cost": str(receipt.total_cost),
-                "payment_method": receipt.payment_method,
-                "paid_at": receipt.paid_at,
-            })
-        result.append(receipt_payload)
-    return result
-
-
-@app.get("/api/inventory/items/{item_id}/unit-conversions")
-def list_inventory_unit_conversions(
-    item_id: int,
-    request: Request,
-    include_inactive: bool = False,
-    user: User = Depends(require_permission("inventory.view")),
-    db: Session = Depends(get_db),
-):
-    item = db.get(InventoryItem, item_id)
-    if not item:
-        raise HTTPException(404, "Inventory item not found")
-    if include_inactive and not user.is_admin and not _has_permission(db, user.id, "inventory.manage"):
-        request.state.denied_permission = "inventory.manage"
-        raise HTTPException(403, "Inventory manage permission is required to view inactive package units")
-    filters = [InventoryUnitConversion.inventory_item_id == item_id]
-    if not include_inactive:
-        filters.append(InventoryUnitConversion.is_active.is_(True))
-    rows = db.scalars(
-        select(InventoryUnitConversion).where(*filters)
-        .order_by(InventoryUnitConversion.unit_label.asc(), InventoryUnitConversion.version.desc())
-    ).all()
-    log_event(db, request, user, "VIEW_INVENTORY_UNIT_CONVERSIONS", "inventory_item", item_id)
-    db.commit()
-    return [
-        {
-            "id": row.id,
-            "inventory_item_id": row.inventory_item_id,
-            "unit_label": row.unit_label,
-            "base_units_per_package": str(row.base_units_per_package),
-            "version": row.version,
-            "is_active": row.is_active,
-            "created_at": row.created_at,
-        }
-        for row in rows
-    ]
-
-
-@app.post("/api/inventory/items/{item_id}/unit-conversions")
-def create_inventory_unit_conversion(
-    item_id: int,
-    payload: InventoryUnitConversionCreate,
-    request: Request,
-    user: User = Depends(require_permission("inventory.manage")),
-    db: Session = Depends(get_db),
-):
-    item = db.scalar(
-        select(InventoryItem).where(InventoryItem.id == item_id).with_for_update()
-    )
-    if not item:
-        raise HTTPException(404, "Inventory item not found")
-    if not item.is_active:
-        raise HTTPException(409, "Cannot add a package unit to an inactive inventory item")
-    existing = db.scalars(
-        select(InventoryUnitConversion)
-        .where(InventoryUnitConversion.inventory_item_id == item_id)
-        .order_by(InventoryUnitConversion.id)
-        .with_for_update()
-    ).all()
-    if any(row.is_active and row.unit_label.casefold() == payload.unit_label.casefold() for row in existing):
-        raise HTTPException(409, "An active package unit with this label already exists")
-    version = max(
-        (row.version for row in existing if row.unit_label.casefold() == payload.unit_label.casefold()),
-        default=0,
-    ) + 1
-    conversion = InventoryUnitConversion(
-        inventory_item_id=item_id,
-        unit_label=payload.unit_label,
-        base_units_per_package=payload.base_units_per_package,
-        version=version,
-        is_active=True,
-        created_by=user.id,
-    )
-    db.add(conversion)
-    try:
-        db.flush()
-        log_event(
-            db, request, user, "INVENTORY_UNIT_CONVERSION_CREATE",
-            "inventory_item", item_id,
-            new_value={
-                "conversion_id": conversion.id,
-                "unit_label": conversion.unit_label,
-                "base_units_per_package": str(conversion.base_units_per_package),
-                "version": conversion.version,
-            },
-        )
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(409, "Package unit conflicts with an existing conversion") from exc
-    return {
-        "id": conversion.id,
-        "inventory_item_id": conversion.inventory_item_id,
-        "unit_label": conversion.unit_label,
-        "base_units_per_package": str(conversion.base_units_per_package),
-        "version": conversion.version,
-        "is_active": conversion.is_active,
-        "created_at": conversion.created_at,
-    }
-
-
-@app.post("/api/inventory/unit-conversions/{conversion_id}/deactivate")
-def deactivate_inventory_unit_conversion(
-    conversion_id: int,
-    request: Request,
-    user: User = Depends(require_permission("inventory.manage")),
-    db: Session = Depends(get_db),
-):
-    conversion = db.scalar(
-        select(InventoryUnitConversion)
-        .where(InventoryUnitConversion.id == conversion_id)
-        .with_for_update()
-    )
-    if not conversion:
-        raise HTTPException(404, "Package unit conversion not found")
-    if conversion.is_active:
-        conversion.is_active = False
-        log_event(
-            db, request, user, "INVENTORY_UNIT_CONVERSION_DEACTIVATE",
-            "inventory_item", conversion.inventory_item_id,
-            old_value={
-                "conversion_id": conversion.id,
-                "unit_label": conversion.unit_label,
-                "base_units_per_package": str(conversion.base_units_per_package),
-                "version": conversion.version,
-            },
-            new_value={"is_active": False},
-        )
-        db.commit()
-    return {
-        "id": conversion.id,
-        "inventory_item_id": conversion.inventory_item_id,
-        "unit_label": conversion.unit_label,
-        "base_units_per_package": str(conversion.base_units_per_package),
-        "version": conversion.version,
-        "is_active": conversion.is_active,
-    }
+    return [{
+        "id": receipt.id, "receipt_code": receipt.receipt_code,
+        "supplier": receipt.supplier, "reference": receipt.reference,
+        "status": receipt.status, "total_cost": str(receipt.total_cost),
+        "payment_method": receipt.payment_method, "received_at": receipt.received_at,
+        "paid_at": receipt.paid_at, "created_by_name": actor_name,
+    } for receipt, actor_name in rows]
 
 
 @app.post("/api/inventory/receipts")
@@ -1802,28 +1599,8 @@ def create_inventory_receipt(
     if len(items_by_id) != len(item_ids) or any(not item.is_active for item in item_rows):
         raise HTTPException(422, "Every receipt line must reference an active inventory item")
 
-    conversion_ids = sorted({
-        line.unit_conversion_id for line in payload.items if line.unit_conversion_id is not None
-    })
-    conversion_rows = []
-    if conversion_ids:
-        conversion_rows = db.scalars(
-            select(InventoryUnitConversion)
-            .where(InventoryUnitConversion.id.in_(conversion_ids))
-            .order_by(InventoryUnitConversion.id)
-            .with_for_update()
-        ).all()
-    conversions_by_id = {row.id: row for row in conversion_rows}
-    if len(conversions_by_id) != len(conversion_ids):
-        raise HTTPException(422, "One or more selected package units no longer exist")
-
     received_at = payload.received_at or utcnow()
     received_local_date = received_at.astimezone(ZoneInfo("Africa/Cairo")).date()
-    prepared_lines = []
-    total_cost = Decimal("0.00")
-    max_base_quantity = Decimal("999999999.999")
-    max_base_unit_cost = Decimal("9999999999.99999999")
-
     for line in payload.items:
         item = items_by_id[line.inventory_item_id]
         if item.category in {"medication", "vaccine"} and line.expiry_date is None:
@@ -1831,48 +1608,7 @@ def create_inventory_receipt(
         if line.expiry_date is not None and line.expiry_date < received_local_date:
             raise HTTPException(422, f"Cannot receive already expired stock: {item.name} / {line.batch_number}")
 
-        if line.unit_conversion_id is None:
-            conversion = None
-            unit_label = item.stock_unit
-            factor = Decimal("1.000000")
-        else:
-            conversion = conversions_by_id[line.unit_conversion_id]
-            if conversion.inventory_item_id != item.id:
-                raise HTTPException(422, "Selected package unit does not belong to the selected inventory item")
-            if not conversion.is_active:
-                raise HTTPException(422, "Selected package unit is inactive; choose an active unit")
-            unit_label = conversion.unit_label
-            factor = Decimal(conversion.base_units_per_package)
-
-        raw_base_quantity = line.quantity * factor
-        base_quantity = stock_quantity(raw_base_quantity)
-        if base_quantity <= 0 or base_quantity != raw_base_quantity:
-            raise HTTPException(
-                422,
-                f"Package quantity for {item.name} does not convert exactly to the supported 0.001 {item.stock_unit} precision",
-            )
-        if base_quantity > max_base_quantity:
-            raise HTTPException(422, f"Converted stock quantity exceeds the supported precision for {item.name}")
-
-        raw_base_unit_cost = line.unit_cost / factor
-        base_unit_cost = stock_unit_cost(raw_base_unit_cost)
-        if base_unit_cost > max_base_unit_cost:
-            raise HTTPException(422, f"Converted base-unit cost exceeds the supported precision for {item.name}")
-        if line.unit_cost > 0 and base_unit_cost <= 0:
-            raise HTTPException(422, f"Package cost is too small to represent for {item.stock_unit}")
-
-        total_cost += line.quantity * line.unit_cost
-        prepared_lines.append({
-            "line": line,
-            "item": item,
-            "conversion": conversion,
-            "unit_label": unit_label,
-            "factor": factor,
-            "base_quantity": base_quantity,
-            "base_unit_cost": base_unit_cost,
-        })
-
-    total_cost = money(total_cost)
+    total_cost = money(sum((line.quantity * line.unit_cost for line in payload.items), Decimal("0.00")))
     if payload.paid and total_cost <= 0:
         raise HTTPException(422, "Rounded purchase total must be greater than 0.00 for a paid receipt")
     if total_cost > Decimal("9999999999.99"):
@@ -1889,44 +1625,25 @@ def create_inventory_receipt(
     db.flush()
 
     created_batches = []
-    for prepared in prepared_lines:
-        line = prepared["line"]
-        item = prepared["item"]
-        conversion = prepared["conversion"]
-        base_quantity = prepared["base_quantity"]
-        base_unit_cost = prepared["base_unit_cost"]
+    for line in payload.items:
+        item = items_by_id[line.inventory_item_id]
         batch = InventoryBatch(
-            item_id=item.id,
-            receipt_id=receipt.id,
-            unit_conversion_id=conversion.id if conversion else None,
-            receipt_unit_label=prepared["unit_label"],
-            receipt_quantity=line.quantity,
-            base_units_per_receipt_unit=prepared["factor"],
-            receipt_unit_cost=line.unit_cost,
-            batch_number=line.batch_number,
-            expiry_date=line.expiry_date,
-            received_quantity=base_quantity,
-            remaining_quantity=base_quantity,
-            unit_cost=base_unit_cost,
-            received_at=received_at,
-            created_by=user.id,
+            item_id=item.id, receipt_id=receipt.id, batch_number=line.batch_number,
+            expiry_date=line.expiry_date, received_quantity=stock_quantity(line.quantity),
+            remaining_quantity=stock_quantity(line.quantity), unit_cost=money(line.unit_cost),
+            received_at=received_at, created_by=user.id,
         )
         db.add(batch)
         db.flush()
         movement = _create_stock_movement(
             db, item_id=item.id, batch_id=batch.id, source_type="receipt",
-            source_id=receipt.id, direction="in", quantity=base_quantity,
-            unit_cost=base_unit_cost,
-            reason=f"Stock receipt {receipt.receipt_code} from {receipt.supplier} ({line.quantity} {prepared['unit_label']})",
+            source_id=receipt.id, direction="in", quantity=line.quantity,
+            unit_cost=line.unit_cost, reason=f"Stock receipt {receipt.receipt_code} from {receipt.supplier}",
             created_by=user.id, occurred_at=received_at,
         )
         created_batches.append({
             "batch_id": batch.id, "item_id": item.id, "sku": item.sku,
             "batch_number": batch.batch_number, "quantity": str(batch.remaining_quantity),
-            "stock_unit": item.stock_unit,
-            "receipt_unit_label": batch.receipt_unit_label,
-            "receipt_quantity": str(batch.receipt_quantity),
-            "base_units_per_receipt_unit": str(batch.base_units_per_receipt_unit),
             "movement_code": movement.movement_code,
         })
 
@@ -1955,7 +1672,7 @@ def create_inventory_receipt(
             db, direction="expense", source_type="expense", source_id=cash_expense.id,
             category=cash_expense.category, description=cash_expense.description,
             amount=total_cost, method=cash_expense.payment_method,
-            reference=payload.reference, occurred_at=cash_expense.occurred_at, created_by=user.id,
+            reference=cash_expense.reference, occurred_at=cash_expense.occurred_at, created_by=user.id,
         )
     log_event(
         db, request, user, "INVENTORY_RECEIPT_CREATE", "inventory_receipt", receipt.id,
@@ -1972,17 +1689,13 @@ def create_inventory_receipt(
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409, "Stock receipt conflicts with an existing batch or financial entry") from exc
-    response = {
+    return {
         "id": receipt.id, "receipt_code": receipt.receipt_code, "supplier": receipt.supplier,
-        "status": receipt.status, "batches": created_batches,
+        "status": receipt.status, "total_cost": str(total_cost), "currency": CURRENCY,
+        "batches": created_batches,
+        "cashbook_entry_code": cashbook_entry.entry_code if cashbook_entry else None,
+        "expense_code": cash_expense.expense_code if cash_expense else None,
     }
-    if _can_view_finance(db, user):
-        response.update({
-            "total_cost": str(total_cost), "currency": CURRENCY,
-            "cashbook_entry_code": cashbook_entry.entry_code if cashbook_entry else None,
-            "expense_code": cash_expense.expense_code if cash_expense else None,
-        })
-    return response
 
 
 @app.post("/api/inventory/receipts/{receipt_id}/pay")
@@ -2078,29 +1791,19 @@ def list_inventory_batches(
             InventoryBatch.id.asc(),
         ).limit(limit)
     ).all()
-    can_view_finance = _can_view_finance(db, user)
     log_event(db, request, user, "VIEW_INVENTORY_BATCHES", "inventory_batch")
     db.commit()
-    result = []
-    for batch, item, receipt in rows:
-        batch_payload = {
-            "id": batch.id, "item_id": item.id, "sku": item.sku, "item_name": item.name,
-            "category": item.category, "stock_unit": item.stock_unit,
-            "expiry_missing": bool(item.category in {"medication", "vaccine"} and batch.expiry_date is None),
-            "receipt_id": receipt.id, "receipt_code": receipt.receipt_code,
-            "supplier": receipt.supplier, "batch_number": batch.batch_number,
-            "expiry_date": batch.expiry_date.isoformat() if batch.expiry_date else None,
-            "received_quantity": str(batch.received_quantity), "remaining_quantity": str(batch.remaining_quantity),
-            "receipt_unit_label": batch.receipt_unit_label,
-            "receipt_quantity": str(batch.receipt_quantity),
-            "base_units_per_receipt_unit": str(batch.base_units_per_receipt_unit),
-            "received_at": batch.received_at,
-            "expired": bool(batch.expiry_date and batch.expiry_date < today),
-        }
-        if can_view_finance:
-            batch_payload["unit_cost"] = str(batch.unit_cost)
-        result.append(batch_payload)
-    return result
+    return [{
+        "id": batch.id, "item_id": item.id, "sku": item.sku, "item_name": item.name,
+        "category": item.category, "stock_unit": item.stock_unit,
+        "expiry_missing": bool(item.category in {"medication", "vaccine"} and batch.expiry_date is None),
+        "receipt_id": receipt.id, "receipt_code": receipt.receipt_code,
+        "supplier": receipt.supplier, "batch_number": batch.batch_number,
+        "expiry_date": batch.expiry_date.isoformat() if batch.expiry_date else None,
+        "received_quantity": str(batch.received_quantity), "remaining_quantity": str(batch.remaining_quantity),
+        "unit_cost": str(batch.unit_cost), "received_at": batch.received_at,
+        "expired": bool(batch.expiry_date and batch.expiry_date < today),
+    } for batch, item, receipt in rows]
 
 
 @app.get("/api/inventory/movements")
@@ -2123,24 +1826,17 @@ def list_stock_movements(
         .order_by(StockMovement.occurred_at.desc(), StockMovement.id.desc())
         .limit(limit)
     ).all()
-    can_view_finance = _can_view_finance(db, user)
     log_event(db, request, user, "VIEW_STOCK_MOVEMENTS", "stock_movement")
     db.commit()
-    result = []
-    for movement, item, batch, actor_name in rows:
-        movement_payload = {
-            "id": movement.id, "movement_code": movement.movement_code,
-            "item_id": item.id, "item_name": item.name, "sku": item.sku,
-            "batch_id": batch.id, "batch_number": batch.batch_number,
-            "source_type": movement.source_type, "source_id": movement.source_id,
-            "direction": movement.direction, "quantity": str(movement.quantity),
-            "reason": movement.reason, "occurred_at": movement.occurred_at,
-            "created_by_name": actor_name,
-        }
-        if can_view_finance:
-            movement_payload["unit_cost"] = str(movement.unit_cost)
-        result.append(movement_payload)
-    return result
+    return [{
+        "id": movement.id, "movement_code": movement.movement_code,
+        "item_id": item.id, "item_name": item.name, "sku": item.sku,
+        "batch_id": batch.id, "batch_number": batch.batch_number,
+        "source_type": movement.source_type, "source_id": movement.source_id,
+        "direction": movement.direction, "quantity": str(movement.quantity),
+        "unit_cost": str(movement.unit_cost), "reason": movement.reason,
+        "occurred_at": movement.occurred_at, "created_by_name": actor_name,
+    } for movement, item, batch, actor_name in rows]
 
 
 @app.post("/api/inventory/batches/{batch_id}/adjustments")
@@ -2306,368 +2002,6 @@ def stocktake_inventory_batch(
         "expired": bool(batch.expiry_date and batch.expiry_date < clinic_today()),
         "movement_code": movement.movement_code,
     }
-
-
-@app.get("/api/inventory/supplier-returns")
-def list_supplier_returns(
-    request: Request,
-    limit: int = 200,
-    user: User = Depends(require_permission("inventory.view")),
-    db: Session = Depends(get_db),
-):
-    if not 1 <= limit <= 500:
-        raise HTTPException(422, "limit must be between 1 and 500")
-    rows = db.execute(
-        select(SupplierReturn, User.full_name)
-        .join(User, User.id == SupplierReturn.created_by)
-        .order_by(SupplierReturn.created_at.desc(), SupplierReturn.id.desc())
-        .limit(limit)
-    ).all()
-    can_view_finance = _can_view_finance(db, user)
-    settled_by_return = {}
-    if can_view_finance:
-        settled_rows = db.execute(
-            select(
-                SupplierCreditSettlement.supplier_return_id,
-                func.coalesce(func.sum(SupplierCreditSettlement.amount), 0),
-            )
-            .group_by(SupplierCreditSettlement.supplier_return_id)
-        ).all()
-        settled_by_return = {
-            return_id: money(Decimal(amount or 0)) for return_id, amount in settled_rows
-        }
-    log_event(db, request, user, "VIEW_SUPPLIER_RETURNS", "supplier_return")
-    db.commit()
-    result = []
-    for document, actor_name in rows:
-        return_payload = {
-            "id": document.id,
-            "return_code": document.return_code,
-            "supplier": document.supplier,
-            "credit_note_number": document.credit_note_number,
-            "reason": document.reason,
-            "status": document.status,
-            "created_at": document.created_at,
-            "created_by_name": actor_name,
-        }
-        if can_view_finance:
-            settled = settled_by_return.get(document.id, Decimal("0.00"))
-            outstanding = money(Decimal(document.total_credit) - settled)
-            return_payload.update({
-                "total_credit": str(document.total_credit),
-                "settled_amount": str(settled),
-                "outstanding_credit": str(outstanding),
-            })
-        result.append(return_payload)
-    return result
-
-
-@app.post("/api/inventory/supplier-returns")
-def create_supplier_return(
-    payload: SupplierReturnCreate,
-    request: Request,
-    user: User = Depends(require_permission("inventory.manage")),
-    db: Session = Depends(get_db),
-):
-    batch_ids = sorted(line.batch_id for line in payload.lines)
-    locked_batches = db.scalars(
-        select(InventoryBatch)
-        .where(InventoryBatch.id.in_(batch_ids))
-        .order_by(InventoryBatch.id)
-        .with_for_update()
-    ).all()
-    batches_by_id = {batch.id: batch for batch in locked_batches}
-    if len(batches_by_id) != len(batch_ids):
-        raise HTTPException(404, "One or more selected inventory batches were not found")
-
-    prepared_lines = []
-    total_credit = Decimal("0.00")
-    for line in payload.lines:
-        batch = batches_by_id[line.batch_id]
-        quantity = stock_quantity(line.quantity)
-        remaining = stock_quantity(Decimal(batch.remaining_quantity))
-        if quantity > remaining:
-            raise HTTPException(
-                409,
-                f"Cannot return {quantity} units from batch {batch.batch_number}; only {remaining} remain.",
-            )
-        receipt = db.get(InventoryReceipt, batch.receipt_id)
-        if not receipt or receipt.supplier.strip().casefold() != payload.supplier.strip().casefold():
-            raise HTTPException(
-                422,
-                f"Batch {batch.batch_number} was not received from the selected supplier.",
-            )
-        item = db.get(InventoryItem, batch.item_id)
-        if not item:
-            raise HTTPException(409, f"Inventory item for batch {batch.batch_number} is unavailable.")
-        unit_cost = stock_unit_cost(Decimal(batch.unit_cost))
-        package_factor = Decimal(batch.base_units_per_receipt_unit)
-        if package_factor <= 0:
-            raise HTTPException(409, f"Batch {batch.batch_number} has an invalid historical package conversion snapshot.")
-        # Derive the credit from the immutable package price. Use cumulative
-        # returned quantity/value for this batch so repeated partial returns
-        # cannot accumulate a one-cent rounding loss or gain.
-        previous_returned_quantity, previous_credit_total = db.execute(
-            select(
-                func.coalesce(func.sum(SupplierReturnLine.quantity), 0),
-                func.coalesce(func.sum(SupplierReturnLine.credit_total), 0),
-            ).where(SupplierReturnLine.batch_id == batch.id)
-        ).one()
-        cumulative_returned_quantity = Decimal(previous_returned_quantity or 0) + quantity
-        cumulative_credit_target = money(
-            (cumulative_returned_quantity / package_factor) * Decimal(batch.receipt_unit_cost)
-        )
-        line_credit = money(cumulative_credit_target - Decimal(previous_credit_total or 0))
-        if line_credit < 0:
-            raise HTTPException(409, f"Batch {batch.batch_number} has inconsistent supplier-return credit history.")
-        prepared_lines.append((line, batch, item, quantity, unit_cost, line_credit))
-        total_credit += line_credit
-
-    total_credit = money(total_credit)
-    if total_credit > Decimal("9999999999.99"):
-        raise HTTPException(422, "Supplier credit note exceeds supported EGP precision.")
-
-    document = SupplierReturn(
-        return_code=next_code(db, SupplierReturn, "return_code", "SRT"),
-        supplier=payload.supplier,
-        credit_note_number=payload.credit_note_number,
-        reason=payload.reason,
-        total_credit=total_credit,
-        status="issued",
-        created_by=user.id,
-    )
-    db.add(document)
-    db.flush()
-    finalize_code(document, "return_code", "SRT")
-
-    result_lines = []
-    for _line, batch, item, quantity, unit_cost, line_credit in prepared_lines:
-        adjustment = InventoryAdjustment(
-            batch_id=batch.id,
-            direction="out",
-            quantity=quantity,
-            reason=f"Supplier return {document.return_code}: {payload.reason}",
-            created_by=user.id,
-        )
-        db.add(adjustment)
-        db.flush()
-        batch.remaining_quantity = stock_quantity(Decimal(batch.remaining_quantity) - quantity)
-        movement = _create_stock_movement(
-            db,
-            item_id=item.id,
-            batch_id=batch.id,
-            source_type="adjustment",
-            source_id=adjustment.id,
-            direction="out",
-            quantity=quantity,
-            unit_cost=unit_cost,
-            reason=f"Supplier return {document.return_code} to {payload.supplier}",
-            created_by=user.id,
-            occurred_at=adjustment.occurred_at,
-        )
-        detail = SupplierReturnLine(
-            supplier_return_id=document.id,
-            batch_id=batch.id,
-            adjustment_id=adjustment.id,
-            sku=item.sku,
-            item_name=item.name,
-            batch_number=batch.batch_number,
-            quantity=quantity,
-            unit_cost=unit_cost,
-            credit_total=line_credit,
-        )
-        db.add(detail)
-        line_payload = {
-            "batch_id": batch.id,
-            "sku": item.sku,
-            "item_name": item.name,
-            "batch_number": batch.batch_number,
-            "quantity": str(quantity),
-            "remaining_quantity": str(batch.remaining_quantity),
-            "movement_code": movement.movement_code,
-        }
-        if _can_view_finance(db, user):
-            line_payload.update({
-                "unit_cost": str(unit_cost),
-                "credit_total": str(line_credit),
-            })
-        result_lines.append(line_payload)
-
-    log_event(
-        db, request, user, "INVENTORY_SUPPLIER_RETURN_CREATE",
-        "supplier_return", document.id,
-        new_value={
-            "return_code": document.return_code,
-            "supplier": document.supplier,
-            "credit_note_number": document.credit_note_number,
-            "reason": document.reason,
-            "total_credit": str(total_credit),
-            "lines": result_lines,
-        },
-    )
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(409, "Supplier return conflicts with an existing stock or credit-note record") from exc
-
-    response = {
-        "id": document.id,
-        "return_code": document.return_code,
-        "supplier": document.supplier,
-        "credit_note_number": document.credit_note_number,
-        "reason": document.reason,
-        "status": document.status,
-        "lines": result_lines,
-    }
-    if _can_view_finance(db, user):
-        response.update({
-            "total_credit": str(total_credit),
-            "settled_amount": "0.00",
-            "outstanding_credit": str(total_credit),
-            "currency": CURRENCY,
-        })
-    return response
-
-
-@app.post("/api/inventory/supplier-returns/{return_id}/settlements")
-def settle_supplier_credit_note(
-    return_id: int,
-    payload: SupplierCreditSettlementCreate,
-    request: Request,
-    user: User = Depends(require_permission("finance.create")),
-    db: Session = Depends(get_db),
-):
-    document = db.scalar(
-        select(SupplierReturn).where(SupplierReturn.id == return_id).with_for_update()
-    )
-    if not document:
-        raise HTTPException(404, "Supplier credit note not found")
-
-    settled_before = money(
-        Decimal(db.scalar(
-            select(func.coalesce(func.sum(SupplierCreditSettlement.amount), 0))
-            .where(SupplierCreditSettlement.supplier_return_id == document.id)
-        ) or 0)
-    )
-    total_credit = money(Decimal(document.total_credit))
-    outstanding_before = money(total_credit - settled_before)
-    amount = money(payload.amount)
-    if amount <= 0:
-        raise HTTPException(422, "Settlement amount must be at least 0.01 EGP")
-    if outstanding_before <= 0:
-        raise HTTPException(409, "Supplier credit note has already been fully settled")
-    if amount > outstanding_before:
-        detail = (
-            f"Settlement exceeds the remaining supplier credit of {outstanding_before} EGP."
-            if _can_view_finance(db, user)
-            else "Settlement exceeds the outstanding supplier credit."
-        )
-        raise HTTPException(409, detail)
-
-    received_at = payload.received_at or utcnow()
-    settlement = SupplierCreditSettlement(
-        supplier_return_id=document.id,
-        amount=amount,
-        method=payload.method,
-        reference=payload.reference,
-        received_at=received_at,
-        created_by=user.id,
-    )
-    db.add(settlement)
-    db.flush()
-
-    settled_after = money(settled_before + amount)
-    outstanding_after = money(total_credit - settled_after)
-    previous_status = document.status
-    document.status = "settled" if outstanding_after == 0 else "partially_settled"
-
-    cashbook_entry = _create_cashbook_entry(
-        db,
-        direction="income",
-        source_type="supplier_credit_settlement",
-        source_id=settlement.id,
-        category="supplier_refund",
-        description=f"Supplier refund {document.return_code} from {document.supplier}",
-        amount=amount,
-        method=payload.method,
-        reference=payload.reference or document.credit_note_number,
-        occurred_at=received_at,
-        created_by=user.id,
-    )
-    log_event(
-        db, request, user, "SUPPLIER_CREDIT_SETTLEMENT", "cashbook", cashbook_entry.id,
-        old_value={
-            "status": previous_status,
-            "settled_amount": str(settled_before),
-            "outstanding_credit": str(outstanding_before),
-        },
-        new_value={
-            "status": document.status,
-            "settlement_id": settlement.id,
-            "cashbook_entry_code": cashbook_entry.entry_code,
-            "amount_received": str(amount),
-            "settled_amount": str(settled_after),
-            "outstanding_credit": str(outstanding_after),
-            "method": payload.method,
-            "reference": payload.reference,
-        },
-    )
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(409, "Supplier credit settlement conflicted with another financial entry") from exc
-
-    response = {
-        "id": settlement.id,
-        "supplier_return_id": document.id,
-        "return_code": document.return_code,
-        "status": document.status,
-        "received_at": settlement.received_at,
-    }
-    if _can_view_finance(db, user):
-        response.update({
-            "amount_received": str(amount),
-            "settled_amount": str(settled_after),
-            "outstanding_credit": str(outstanding_after),
-            "currency": CURRENCY,
-            "method": settlement.method,
-            "reference": settlement.reference,
-            "cashbook_entry_code": cashbook_entry.entry_code,
-        })
-    return response
-
-
-@app.get("/api/inventory/supplier-returns/{return_id}/settlements")
-def list_supplier_credit_settlements(
-    return_id: int,
-    request: Request,
-    user: User = Depends(require_permission("finance.view")),
-    db: Session = Depends(get_db),
-):
-    document = db.get(SupplierReturn, return_id)
-    if not document:
-        raise HTTPException(404, "Supplier credit note not found")
-    rows = db.execute(
-        select(SupplierCreditSettlement, User.full_name)
-        .join(User, User.id == SupplierCreditSettlement.created_by)
-        .where(SupplierCreditSettlement.supplier_return_id == return_id)
-        .order_by(SupplierCreditSettlement.received_at.desc(), SupplierCreditSettlement.id.desc())
-    ).all()
-    log_event(db, request, user, "VIEW_SUPPLIER_CREDIT_SETTLEMENTS", "supplier_return", return_id)
-    db.commit()
-    return [
-        {
-            "id": row.id,
-            "amount": str(row.amount),
-            "method": row.method,
-            "reference": row.reference,
-            "received_at": row.received_at,
-            "created_by_name": actor_name,
-        }
-        for row, actor_name in rows
-    ]
 
 
 @app.put("/api/owners/{owner_id}")
@@ -3585,46 +2919,6 @@ def audit_verify(user: User = Depends(require_permission("audit.view")), db: Ses
     return {"valid": ok, "first_invalid_event_id": first_bad_id}
 
 
-_AUDIT_FINANCIAL_KEYS = frozenset({
-    "amount", "credit_total", "default_sale_price", "expense_code",
-    "expense_id", "cashbook_entry_code", "paid_at", "payment_method",
-    "settled_amount", "total_cost", "total_credit", "unit_cost",
-    "outstanding_credit",
-})
-_AUDIT_INVENTORY_ENTITIES = frozenset({
-    "inventory_item", "inventory_receipt", "inventory_batch",
-    "inventory_adjustment", "stock_movement", "inventory_dispense",
-    "supplier_return",
-})
-
-
-def _redact_inventory_audit_value(value):
-    # AuditEvent stores stable JSON snapshots as strings so the hash chain is
-    # deterministic. Decode those snapshots before filtering sensitive keys.
-    if isinstance(value, str):
-        try:
-            decoded = json.loads(value)
-        except (TypeError, ValueError):
-            return value
-        if isinstance(decoded, (dict, list)):
-            return json.dumps(
-                _redact_inventory_audit_value(decoded),
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        return value
-    if isinstance(value, dict):
-        return {
-            key: _redact_inventory_audit_value(nested)
-            for key, nested in value.items()
-            if str(key).casefold() not in _AUDIT_FINANCIAL_KEYS
-        }
-    if isinstance(value, list):
-        return [_redact_inventory_audit_value(nested) for nested in value]
-    return value
-
-
 def _audit_event_visible_to(row: AuditEvent, permissions: set[str]) -> bool:
     """Apply the source module's view permission before exposing audit diffs.
 
@@ -3656,7 +2950,6 @@ def _audit_event_visible_to(row: AuditEvent, permissions: set[str]) -> bool:
         "inventory_adjustment": "inventory.view",
         "stock_movement": "inventory.view",
         "inventory_dispense": "inventory.view",
-        "supplier_return": "inventory.view",
         "backup": "backups.view",
         "cashbook": "finance.view",
         "clinic": "clinic.view",
@@ -3682,121 +2975,25 @@ def _audit_event_visible_to(row: AuditEvent, permissions: set[str]) -> bool:
 
 
 @app.get("/api/audit/events")
-def audit_events(
-    limit: int = 100,
-    after_id: int | None = None,
-    user: User = Depends(require_permission("audit.view")),
-    db: Session = Depends(get_db),
-):
+def audit_events(limit: int = 100, user: User = Depends(require_permission("audit.view")), db: Session = Depends(get_db)):
     requested = min(max(limit, 1), 500)
-    statement = (
-        select(AuditEvent, User.username, User.full_name)
-        .outerjoin(User, AuditEvent.actor_user_id == User.id)
-    )
-    if after_id is None:
-        statement = statement.order_by(AuditEvent.id.desc()).limit(
-            min(max(requested * 10, 500), 5000)
-        )
-    else:
-        statement = statement.where(AuditEvent.id > max(after_id, 0))
-        statement = statement.order_by(AuditEvent.id.asc()).limit(
-            requested if user.is_admin else min(max(requested * 10, 500), 5000)
-        )
-    rows = db.execute(statement).all()
-    permissions = set()
+    rows = db.scalars(select(AuditEvent).order_by(AuditEvent.id.desc()).limit(min(max(requested * 10, 500), 5000))).all()
     if not user.is_admin:
         permissions = set(db.scalars(
             select(UserPermission.permission_key).where(
                 UserPermission.user_id == user.id, UserPermission.allowed.is_(True)
             )
         ).all())
-        rows = [entry for entry in rows if _audit_event_visible_to(entry[0], permissions)]
-    can_view_finance = user.is_admin or "finance.view" in permissions
+        rows = [row for row in rows if _audit_event_visible_to(row, permissions)]
     rows = rows[:requested]
-    result = []
-    for entry in rows:
-        row, actor_username, actor_full_name = entry
-        field_name = row.field_name
-        old_value = row.old_value
-        new_value = row.new_value
-        if not can_view_finance and row.entity_type in _AUDIT_INVENTORY_ENTITIES:
-            if field_name and field_name.casefold() in _AUDIT_FINANCIAL_KEYS:
-                field_name = None
-                old_value = None
-                new_value = None
-            else:
-                old_value = _redact_inventory_audit_value(old_value)
-                new_value = _redact_inventory_audit_value(new_value)
-        result.append({
-            "id": row.id, "actor_user_id": row.actor_user_id,
-            "actor_username": actor_username, "actor_name": actor_full_name,
-            "action": row.action, "entity_type": row.entity_type,
-            "entity_id": row.entity_id, "field_name": field_name,
-            "old_value": old_value, "new_value": new_value,
+    return [
+        {
+            "id": row.id, "actor_user_id": row.actor_user_id, "action": row.action,
+            "entity_type": row.entity_type, "entity_id": row.entity_id,
+            "field_name": row.field_name, "old_value": row.old_value, "new_value": row.new_value,
             "device_id": row.device_id, "ip_address": row.ip_address,
             "occurred_at": row.occurred_at, "previous_hash": row.previous_hash,
             "event_hash": row.event_hash,
-        })
-    return result
-
-
-@app.get("/api/audit/stream")
-async def audit_event_stream(
-    request: Request,
-    after_id: int = 0,
-    user: User = Depends(require_permission("audit.view")),
-):
-    """Push administrator activity as SSE; the cursor allows safe reconnects."""
-    if not user.is_admin:
-        raise HTTPException(status_code=403, detail="Administrator access required")
-
-    session_factory = getattr(request.app.state, "test_session_factory", SessionLocal)
-
-    async def generate_events():
-        cursor = max(after_id, 0)
-        while not await request.is_disconnected():
-            with session_factory() as stream_db:
-                entries = stream_db.execute(
-                    select(AuditEvent, User.username, User.full_name)
-                    .outerjoin(User, AuditEvent.actor_user_id == User.id)
-                    .where(AuditEvent.id > cursor)
-                    .order_by(AuditEvent.id.asc())
-                    .limit(100)
-                ).all()
-
-            if entries:
-                for row, actor_username, actor_full_name in entries:
-                    if await request.is_disconnected():
-                        return
-                    cursor = row.id
-                    payload = {
-                        "id": row.id,
-                        "actor_user_id": row.actor_user_id,
-                        "actor_username": actor_username,
-                        "actor_name": actor_full_name,
-                        "action": row.action,
-                        "entity_type": row.entity_type,
-                        "entity_id": row.entity_id,
-                        "field_name": row.field_name,
-                        "old_value": row.old_value,
-                        "new_value": row.new_value,
-                        "device_id": row.device_id,
-                        "ip_address": row.ip_address,
-                        "occurred_at": row.occurred_at.isoformat() if row.occurred_at else None,
-                    }
-                    data = json.dumps(payload, ensure_ascii=False)
-                    yield f"id: {row.id}\nevent: staff-activity\ndata: {data}\n\n"
-            else:
-                yield ": keep-alive\n\n"
-
-            await asyncio.sleep(0.75)
-
-    return StreamingResponse(
-        generate_events(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+        }
+        for row in rows
+    ]

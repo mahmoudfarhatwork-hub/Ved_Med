@@ -1,10 +1,15 @@
-# Vet med — Release manifest status
+# Vet med — Release manifest
 
-- Latest published Windows version: `0.4.20`
-- Current source candidate: `0.4.21`
-- Latest published release: https://github.com/veterinarydev-png/Ved_Med/releases/tag/v0.4.20
-- Current installer filename when 0.4.21 is released: `Vet.med_0.4.21_x64-setup.exe`
+- Version: 0.4.14
+- Platform: Windows x64 / NSIS
+- Installer: `Vet.med_0.4.14_x64-setup.exe`
+- Release: https://github.com/veterinarydev-png/Ved_Med/releases/tag/v0.4.14
+- Commit: `3e12cb007b0ea1a0311d7e3ffdd7ec8d1e84c77b`
+- Actions: https://github.com/veterinarydev-png/Ved_Med/actions/runs/45122270536
+- Recorded SHA-256: `225B332DF61DA0A9E1F3FBD38DF555D410892E85C5399FBBDEE0BF4D8BAD8314`
 
-A production release is created only from a matching Git tag (for example `v0.4.21`). A push to `main` runs validation/build jobs but must not overwrite release assets. The Windows workflow verifies package/Tauri/Rust/FastAPI version consistency, builds the NSIS installer, and uploads the installer with its SHA-256 manifest only on a version-tag run.
+## Verified
+53 backend tests; Python compile; version consistency; fresh SQLite migration through `0007_egyptian_pound_only`; 18 PowerShell scripts parsed; TypeScript; Vite 6.3.5 production build; Windows NSIS installer generation; Release asset upload.
 
-SHA-256 verifies that a downloaded file matches the published manifest; it does not establish publisher identity. The current pipeline does not code-sign the installer.
+## Limits
+Development installer only; does not provision PostgreSQL or deploy FastAPI. Migration smoke test used SQLite, not PostgreSQL. Clean Windows install/launch, PostgreSQL 17, LAN multi-device operation and physical backup/restore are not tested. Code signing is not configured. Use dummy data until BUILD_STATUS.md acceptance gates pass.

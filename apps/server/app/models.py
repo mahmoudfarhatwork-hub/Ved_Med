@@ -251,7 +251,7 @@ class CashbookEntry(Base):
         UniqueConstraint("entry_code", name="uq_cashbook_entries_entry_code"),
         UniqueConstraint("source_type", "source_id", name="uq_cashbook_source"),
         CheckConstraint("direction IN ('income', 'expense')", name="ck_cashbook_direction"),
-        CheckConstraint("source_type IN ('payment', 'refund', 'expense', 'opening_balance', 'supplier_credit_settlement')", name="ck_cashbook_source_type"),
+        CheckConstraint("source_type IN ('payment', 'refund', 'expense', 'opening_balance')", name="ck_cashbook_source_type"),
         CheckConstraint("amount > 0", name="ck_cashbook_amount_positive"),
         CheckConstraint("currency = 'EGP'", name="ck_cashbook_currency_egp"),
         CheckConstraint("method IN ('cash', 'card', 'bank_transfer', 'wallet')", name="ck_cashbook_method"),
@@ -296,24 +296,6 @@ class InventoryItem(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class InventoryUnitConversion(Base):
-    """Versioned package-to-base-unit mapping. Used conversions are immutable."""
-    __tablename__ = "inventory_unit_conversions"
-    __table_args__ = (
-        UniqueConstraint("inventory_item_id", "unit_label", "version", name="uq_inventory_unit_conversion_version"),
-        CheckConstraint("base_units_per_package > 0", name="ck_inventory_unit_conversion_factor_positive"),
-        CheckConstraint("version > 0", name="ck_inventory_unit_conversion_version_positive"),
-    )
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    inventory_item_id: Mapped[int] = mapped_column(ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=False, index=True)
-    unit_label: Mapped[str] = mapped_column(String(80), nullable=False)
-    base_units_per_package: Mapped[float] = mapped_column(Numeric(12, 6), nullable=False)
-    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-
-
 class InventoryReceipt(Base):
     __tablename__ = "inventory_receipts"
     __table_args__ = (
@@ -354,18 +336,11 @@ class InventoryBatch(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     item_id: Mapped[int] = mapped_column(ForeignKey("inventory_items.id", ondelete="RESTRICT"), index=True)
     receipt_id: Mapped[int] = mapped_column(ForeignKey("inventory_receipts.id", ondelete="RESTRICT"), index=True)
-    unit_conversion_id: Mapped[int | None] = mapped_column(
-        ForeignKey("inventory_unit_conversions.id", ondelete="RESTRICT"), nullable=True, index=True
-    )
-    receipt_unit_label: Mapped[str] = mapped_column(String(80), nullable=False)
-    receipt_quantity: Mapped[float] = mapped_column(Numeric(12, 3), nullable=False)
-    base_units_per_receipt_unit: Mapped[float] = mapped_column(Numeric(12, 6), nullable=False)
-    receipt_unit_cost: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
     batch_number: Mapped[str] = mapped_column(String(100))
     expiry_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     received_quantity: Mapped[float] = mapped_column(Numeric(12, 3))
     remaining_quantity: Mapped[float] = mapped_column(Numeric(12, 3))
-    unit_cost: Mapped[float] = mapped_column(Numeric(18, 8))
+    unit_cost: Mapped[float] = mapped_column(Numeric(12, 2))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
 
@@ -383,67 +358,6 @@ class InventoryAdjustment(Base):
     reason: Mapped[str] = mapped_column(String(500))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-
-
-class SupplierReturn(Base):
-    """Immutable supplier return / credit-note document."""
-    __tablename__ = "supplier_returns"
-    __table_args__ = (
-        UniqueConstraint("return_code", name="uq_supplier_returns_return_code"),
-        CheckConstraint("total_credit >= 0", name="ck_supplier_return_total_credit"),
-    )
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    return_code: Mapped[str] = mapped_column(String(24), nullable=False)
-    supplier: Mapped[str] = mapped_column(String(180), nullable=False, index=True)
-    credit_note_number: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    reason: Mapped[str] = mapped_column(String(480), nullable=False)
-    total_credit: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
-    status: Mapped[str] = mapped_column(String(24), default="issued", nullable=False)
-    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-
-
-class SupplierReturnLine(Base):
-    __tablename__ = "supplier_return_lines"
-    __table_args__ = (
-        UniqueConstraint("supplier_return_id", "batch_id", name="uq_supplier_return_batch"),
-        UniqueConstraint("adjustment_id", name="uq_supplier_return_adjustment"),
-        CheckConstraint("quantity > 0", name="ck_supplier_return_line_quantity"),
-        CheckConstraint("unit_cost >= 0", name="ck_supplier_return_line_unit_cost"),
-        CheckConstraint("credit_total >= 0", name="ck_supplier_return_line_credit_total"),
-    )
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    supplier_return_id: Mapped[int] = mapped_column(ForeignKey("supplier_returns.id", ondelete="RESTRICT"), nullable=False, index=True)
-    batch_id: Mapped[int] = mapped_column(ForeignKey("inventory_batches.id", ondelete="RESTRICT"), nullable=False, index=True)
-    adjustment_id: Mapped[int] = mapped_column(ForeignKey("inventory_adjustments.id", ondelete="RESTRICT"), nullable=False)
-    sku: Mapped[str] = mapped_column(String(48), nullable=False)
-    item_name: Mapped[str] = mapped_column(String(180), nullable=False)
-    batch_number: Mapped[str] = mapped_column(String(100), nullable=False)
-    quantity: Mapped[float] = mapped_column(Numeric(12, 3), nullable=False)
-    unit_cost: Mapped[float] = mapped_column(Numeric(18, 8), nullable=False)
-    credit_total: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
-
-
-class SupplierCreditSettlement(Base):
-    """Immutable record of money actually received against a supplier credit note."""
-    __tablename__ = "supplier_credit_settlements"
-    __table_args__ = (
-        CheckConstraint("amount > 0", name="ck_supplier_credit_settlement_amount"),
-        CheckConstraint(
-            "method IN ('cash', 'card', 'bank_transfer', 'wallet')",
-            name="ck_supplier_credit_settlement_method",
-        ),
-    )
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    supplier_return_id: Mapped[int] = mapped_column(
-        ForeignKey("supplier_returns.id", ondelete="RESTRICT"), nullable=False, index=True
-    )
-    amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
-    method: Mapped[str] = mapped_column(String(40), nullable=False)
-    reference: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class StockMovement(Base):
@@ -465,7 +379,7 @@ class StockMovement(Base):
     source_id: Mapped[int] = mapped_column(Integer)
     direction: Mapped[str] = mapped_column(String(8))
     quantity: Mapped[float] = mapped_column(Numeric(12, 3))
-    unit_cost: Mapped[float] = mapped_column(Numeric(18, 8), default=0)
+    unit_cost: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
     reason: Mapped[str] = mapped_column(String(500))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))

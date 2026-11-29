@@ -1,67 +1,62 @@
 # Vet med — Build & Acceptance Status
 
-**Source candidate:** `0.4.21`  
-**Latest published Windows installer:** `v0.4.20`  
-**Snapshot:** 27 November 2026  
-**Repository:** `veterinarydev-png/Ved_Med`
+Source version: `0.4.17` candidate | Snapshot: 23 November 2026  
+Repository: `veterinarydev-png/Ved_Med` | Default branch: `main`
 
 ## Current Git state
 
-- PR #12 — supplier-credit partial/full settlement, immutable settlement ledger and PostgreSQL concurrency/restore coverage: merged into `main`; included in published `v0.4.20`.
-- PR #14 — invoice draft catalogue selection: merged into `main`.
-- PR #15 — in-app medical attachment preview (JPEG, PNG, WebP, GIF and PDF): merged into `main`.
-- Both PR #14 and PR #15 passed all five CI jobs on their final PR heads. Each run reported 86 backend tests passed, PostgreSQL 17 migration/append-only, FEFO/supplier/invoice concurrency, encrypted backup/restore, and Windows NSIS build/install/launch/uninstall.
-- The PR #15 head included the PR #14 invoice composer changes; the final merge contains both features once.
-- The main-branch merge push starts a fresh full validation run. A PR green run is not a substitute for verifying the merge-commit run.
+- `main` includes the inventory increment (PR #3) and backup-management/recovery increment (PR #4).
+- PR #5 — [desktop npm lockfile](https://github.com/veterinarydev-png/Ved_Med/pull/5): open, Draft. Its CI run `45265614442` passed the 81-test backend suite, Python compilation, release-version consistency, SQLite migration through `0009_inventory_stock`, TypeScript/Vite build, NSIS packaging and Windows install/launch/uninstall smoke test. It adds `apps/desktop/package-lock.json`; it has not yet been merged.
+- PR #6 — [PostgreSQL 17 acceptance gate](https://github.com/veterinarydev-png/Ved_Med/pull/6): open, Draft. It corrects PostgreSQL trigger-function quoting in migrations 0008/0009 and adds a PostgreSQL 17 service job. Its latest workflow run is pending; no PostgreSQL pass is claimed yet.
+- Latest published Windows installer: [GitHub Release v0.4.14](https://github.com/veterinarydev-png/Ved_Med/releases/tag/v0.4.14). PR installer builds are not published as Releases.
 
-## Implemented product scope
+## Verified capabilities in the source
 
-- Clinical records: owners, pets, visits, history, vitals, diagnoses, prescriptions, vaccinations, diagnostics, procedures, anesthesia/monitoring, hospitalization, follow-ups and attachments.
-- Identity/security: administrator-provisioned users, username/password authentication, Argon2id password hashing, expiring/revocable sessions, login throttling and granular API-enforced permissions.
-- Audit: hash-chained events and database protection against ordinary UPDATE/DELETE attempts on protected ledgers.
-- Finance: EGP invoices, discounts, partial payments, refunds, expenses, opening balance and append-only cashbook; supplier credit notes with partial/full settlement.
-- Inventory: SKU catalogue, supplier receipts, batches/lots/expiry, FEFO dispensing, adjustments, physical stocktake and supplier returns.
-- Desktop: Arabic-first RTL Windows client; invoice draft catalogue picker; in-app preview for supported medical images and PDFs.
-- Backup: encrypted database + attachment backup, in-app list/create/verify; destructive restore remains an offline maintenance operation.
+- Clinical records: owners, pets, visits, medical history, vitals, diagnoses, prescriptions, vaccinations, diagnostics, procedures, anesthesia and monitoring, hospitalization, follow-ups and attachments.
+- Access control: per-user module/action permissions enforced by the API, session expiry/revocation, login throttling and an append-only audit trail.
+- Finance: EGP-only invoices, discounts, payments/refunds, expenses, one-time opening balance and append-only cashbook.
+- Inventory: SKU catalogue, batch receipts, lot/expiry tracking, FEFO dispensing and controlled stock adjustments.
+- Backup: encrypted database + attachment backup creation, listing and integrity verification in-app; destructive restore remains an offline maintenance procedure.
+- Desktop client: Arabic-first RTL React/TypeScript UI packaged by Tauri 2 for Windows NSIS.
 
-## Release pipeline
+## CI evidence and its boundary
 
-- CI gates: frontend typecheck/build, backend tests + SQLite migration smoke test, PostgreSQL 17 migration/append-only validation, PostgreSQL concurrency acceptance, encrypted PostgreSQL backup/restore, and Windows NSIS build/install/launch/uninstall smoke test.
-- Production Release assets must be published only by pushing a version tag matching all package metadata (for example `v0.4.21`). A normal push to `main` must never overwrite an existing release.
-- The desktop installer is the Windows client only. It does not install PostgreSQL or deploy the FastAPI server.
+### SQLite/backend + Windows
+Run `45265614442` on PR #5 completed successfully:
+- **81 backend tests passed** (one Starlette/httpx deprecation warning).
+- Python compilation and release-version consistency passed.
+- Fresh SQLite Alembic migration reached `0009_inventory_stock`.
+- TypeScript and Vite production build passed.
+- Windows x64 NSIS installer built and automated install/launch/uninstall smoke test passed.
+- Release publishing was skipped because this run was triggered by a Pull Request.
 
-## Phase 1 — package-unit conversion in active development
+Run `45234568760` for the merged backup/recovery increment also passed the backend tests and Windows installer smoke checks.
 
-Branch: `feat/inventory-package-units-0.4.21` (unreleased; do not tag or distribute yet).
+### PostgreSQL 17
+- The current `main` branch has not yet passed an end-to-end PostgreSQL 17 migration/trigger gate.
+- PR #6 adds a PostgreSQL 17 service container, runs the full Alembic chain to `0009_inventory_stock`, and exercises actual UPDATE/DELETE attempts against four protected ledgers. The probe transaction is rolled back.
+- Until that job passes, PostgreSQL production migration remains unverified.
+- Even a passing CI migration/trigger job will not prove backup restoration, concurrency under clinic load, or a successful real clinic deployment.
 
-- Versioned package-to-base-unit conversions per inventory item.
-- Stock, FEFO, dispensing, returns, adjustments and stocktakes remain in the base stock unit.
-- Receipts calculate base quantity and unit cost on the server; incompatible precision is rejected rather than silently rounded.
-- Every batch stores its original package label, quantity, factor and package cost, while per-base-unit cost uses 8 decimal places.
-- Old conversion definitions cannot be edited/reactivated/deleted; deactivation plus a new version preserves history.
-- Supplier-return credits use cumulative batch-level rounding to reconcile repeated partial returns to the original package price.
-- Arabic manager UI supports defining/deactivating package units and choosing them on receipt.
+## Not accepted for production
 
-Acceptance pending on the exact final branch head: API/SQLite immutability tests, legacy 0011-to-0012 data migration test, PostgreSQL 17 migration/guards, encrypted backup/restore snapshot test, FEFO and return reconciliation, Linux frontend quality, Windows NSIS install/launch/uninstall.
+- PostgreSQL 17 staging database migration, backup/restore and rollback drill using a real database and attachment set.
+- Multi-device LAN operation, simultaneous invoice/stock transactions, FEFO contention and restart/network recovery.
+- Windows server setup, TLS certificate trust, firewall scope, service account ACLs and Task Scheduler operation on clinic hardware.
+- Full role-based clinic workflow E2E, clinician/accounting review, physical printer acceptance and controlled clinic pilot.
+- Automated backup scheduling, retention/rotation, second-site/cloud replication and restore-point management.
+- Inventory item editing/deactivation, supplier returns/credit notes, package-unit conversions, full stocktake and sale-price invoice automation.
+- Google sign-in, phone OTP, cloud sync, branded PDF templates, English/LTR localization and code signing/SmartScreen validation.
 
-## Remaining product work — tracked in implementation order
+## Production decision
 
-1. Invoice-to-inventory posting (after package conversions merge): explicit catalogue item linkage, atomic stock movements, concurrent oversell protection, retries/idempotency, and refunds/cancellations as compensating movements.
-2. Cloud backup and synchronization architecture (Supabase/R2 requirements, encryption/key ownership, retention, conflict model and tested recovery/failover; not currently implemented).
-4. Duplicate owner/pet merge with audited reassignment and conflict-safe rules.
-5. Consent and emergency workflows.
-6. Species-specific clinical decision-support requirements and clinician-reviewed guardrails.
-7. Clinic-branded A4 PDF/receipt templates and English/LTR localization.
+**Not production-certified. Use dummy data only.** Do not enter live patient or financial records until PostgreSQL 17, backup/restore, LAN/TLS, multi-client concurrency, permission isolation and clinic-pilot acceptance have been independently completed.
 
-## Production acceptance — not yet certified
+## Next work sequence
 
-Before real patient or financial data is entered, the clinic must complete and record:
-- PostgreSQL staging migration and restore on separate physical backup media.
-- Two or more real clinic PCs over the actual LAN, including concurrent transactions and server/network restart recovery.
-- Windows service account, Task Scheduler, TLS trust, firewall scope and filesystem ACL checks on clinic hardware.
-- Role isolation using real staff accounts.
-- Printer/PDF acceptance and clinic-owner approval.
-- Backup retention/rotation, off-site copy and recovery-point objectives.
-- Code signing/SmartScreen and privacy/retention review.
-
-**Decision:** source is a strong feature-complete candidate for controlled dummy-data clinic trials, but is not production-certified. Do not use real clinic data until the manual acceptance gates above pass.
+1. Complete PR #5 lockfile checks and merge.
+2. Complete PR #6 PostgreSQL 17 migration + append-only trigger checks; fix any issues found.
+3. Run a staging PostgreSQL backup/restore + rollback drill with database and attachments.
+4. Test multi-client LAN operation, concurrent finance/inventory writes and service restart recovery.
+5. Complete clinical/financial E2E, physical printer checks and controlled clinic pilot.
+6. Publish a signed release only after all acceptance gates pass.

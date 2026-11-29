@@ -1,38 +1,24 @@
-# Vet med — Desktop dependency and build reproducibility status
+# Vet med — Frontend build status (0.4.14)
 
-**Source candidate:** `0.4.21`  
-**Latest published Windows installer:** `v0.4.20`
+GitHub Actions run 45122270536 passed on 23 November 2026:
+- Node.js 22 / npm 10 dependencies installed.
+- TypeScript `npm run typecheck` passed.
+- Vite 6.3.5 production build passed.
+- Tauri generated `Vet med_0.4.14_x64-setup.exe`.
+- Installer and SHA-256 manifest were published to Release `v0.4.14`.
 
-## JavaScript / frontend
+This confirms compilation and packaging on GitHub's Windows runner. It does not confirm clean-machine installation, first launch, API connection, upgrade, uninstall, printing or clinic LAN operation.
 
-- Node.js 22.x and npm 10.9.2 are the supported build toolchain.
-- `apps/desktop/package-lock.json` is committed with lockfile version 3 and root package version `0.4.21`.
-- `@tauri-apps/api` is pinned to `2.12.5`; `@tauri-apps/cli` is pinned to `2.12.6`.
-- CI runs `npm ci` and `npm run build` in a dedicated Linux frontend-quality job before the Windows installer job.
+## Reproducibility gap
 
-## Rust / Tauri
+No committed `apps/desktop/package-lock.json` exists. The build helper falls back to `npm install`, so later builds can resolve different transitive dependency versions.
 
-- Tauri Rust runtime is pinned to the 2.12 line.
-- `apps/desktop/src-tauri/Cargo.lock` is committed and the Windows build validates `cargo metadata --locked`.
-- Desktop package, Tauri configuration, Rust package and FastAPI metadata are aligned to `0.4.21`; `scripts/check-release-version.py` enforces this.
+On an Internet-connected Windows build machine run:
 
-## Windows build requirements
+```powershell
+.\scripts\refresh-desktop-lockfile.ps1
+```
 
-- Windows 10/11 x64
-- Node.js 22.x and npm 10.9.2
-- Rust stable with `x86_64-pc-windows-msvc`
-- Microsoft C++ Build Tools (MSVC)
-- Microsoft Edge WebView2 Runtime
-- Internet access or an approved package mirror for initial dependency downloads
+Then commit `apps/desktop/package-lock.json`. Future release builds should use `npm ci` and fail when the lockfile is missing.
 
-## Acceptance evidence and boundaries
-
-- PR #14 final CI: all five jobs passed, including 86 backend tests and Windows NSIS install/launch/uninstall.
-- PR #15 final CI: all five jobs passed, including 86 backend tests and Windows NSIS install/launch/uninstall.
-- The merge commit has its own main-branch run; verify that run is green before cutting `v0.4.21`.
-- A Windows runner is not a clinic-PC acceptance test. The actual LAN, TLS, printer, WebView2 and backup media still require on-site validation.
-- The installer is the desktop client only; the clinic API and PostgreSQL are deployed separately.
-
-## Authentication
-
-Staff accounts are created by the clinic administrator and authenticate with username/password only. Phone/email login, OTP and Google OAuth are not part of this product. Phone/email values on owner and clinic profiles are contact information, not credentials.
+Supported toolchain: Node.js 22.x, npm 10.9.2, Rust stable `x86_64-pc-windows-msvc`, Windows 10/11 x64, MSVC C++ Build Tools and WebView2.

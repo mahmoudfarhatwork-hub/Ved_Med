@@ -8,7 +8,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import create_engine, delete, text, update
+from sqlalchemy import create_engine, delete, inspect, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 

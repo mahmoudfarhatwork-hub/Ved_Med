@@ -6,7 +6,7 @@
 
 Vet med is built around a longitudinal medical record for every animal, linked to its owner. Client PCs connect to the API; only the server connects to PostgreSQL. Do not share a live SQLite file across PCs.
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, [`docs/AUTO_SETUP_AR.md`](docs/AUTO_SETUP_AR.md) for the current automatic Windows setup, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for clinic acceptance.
 
 > **Release status (28 November 2026):** `v0.4.20` remains the latest published Windows installer. Source candidate `0.4.21` includes merged PR #21 (package-unit conversions) and PR #22 (live administrator staff-activity feed), in addition to the previously merged invoice catalogue picker and medical attachment preview. PR #23 (primary administrator and first-login password policy) remains Draft and is not merged. Production acceptance is still pending; use dummy data until the clinic acceptance gates pass.
 
@@ -16,8 +16,8 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 
 - FastAPI + SQLAlchemy + Alembic; PostgreSQL is mandatory in production mode. SQLite is development/test only.
 - Thirty-seven application relational tables covering users, permissions, sessions, owners, pets, visits, vitals, diagnoses, prescriptions, vaccinations, diagnostic tests, procedures, anesthesia records/observations, hospitalization, follow-ups, attachments/photos, clinic identity, invoices/items/payments, expenses, the EGP cashbook, inventory items/receipts/batches/adjustments, supplier returns/lines/credit settlements, stock movements/dispenses and audit events.
-- Authentication is username + password only. There is no public self-registration, phone/email sign-in, phone OTP or Google sign-in. The first local administrator is bootstrapped on loopback with a one-time token; a cloud deployment may use a server-side one-time bootstrap secret in production. The administrator provisions all staff accounts.
-- Local initial-administrator bootstrap is restricted to loopback and protected by a one-time token; remote Cloud bootstrap is permitted only in production with a server-side one-time secret.
+- Authentication is username + password only. There is no public self-registration, phone/email sign-in, phone OTP or Google sign-in. The local Desktop app detects an empty clinic database and offers the initial-manager setup automatically; a database guard permits that bootstrap only once. Cloud bootstrap still requires a server-side one-time secret in production. The primary administrator provisions all staff accounts.
+- Local tokenless bootstrap is restricted to loopback requests from the trusted Tauri application origin; remote Cloud bootstrap is permitted only in production with a server-side one-time secret.
 - Argon2id password hashing, hashed opaque bearer sessions, session expiry/logout/revocation, login throttling and admin password reset.
 - Per-user `module.action` permissions checked on the API. Finance is a separate protected module. Medical report fields are omitted unless the matching view permission is present.
 - Owner/pet create, search, view, update and archive routes. Owner, pet and staff profile photos support permission-checked upload, download and deletion. Photo upload validates decoded image bytes, enforces size/dimension limits, re-encodes to strip unnecessary metadata, stores SHA-256, and supports audited replacement/deletion.
@@ -28,6 +28,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 - Inventory tracks medications, vaccines, consumables and equipment by SKU and unit, with batch-level quantity, supplier, cost, lot and expiry. Stock receipts, FEFO issues, adjustments, physical stocktake reconciliation and supplier returns create auditable quantity movements. Versioned package-to-base-unit conversions are merged: receipt conversions are calculated server-side, historical batch snapshots remain immutable, and base-unit costs retain 8-decimal precision. Items can be edited or deactivated while historical batch units/categories are protected. Supplier credit notes support partial/full collection; each actual instalment posts to the same EGP cashbook, with remaining-credit and overcollection controls. Medication prescriptions and vaccine administrations can optionally dispense from stock; paid purchases post to the existing expense/cashbook ledger.
 - Append-only audit events with hash chaining and application/DB protection against ordinary edits/deletes. PR #22 adds an administrator-only live staff-activity feed over SSE, incremental cursor retrieval, reconnect handling and a fallback audit event for otherwise-untracked authenticated API requests.
 - Private clinic CA / HTTPS certificate generator, LocalSubnet firewall helper, database-backed readiness probe (`/health/ready`) and Windows Task Scheduler scripts for automatic API startup/restart.
+- Windows installer candidate includes a bundled API/migrations payload. Selecting the main clinic PC runs the first-run setup for PostgreSQL 17, Python 3.12, local database credentials, HTTPS certificate, restricted firewall rule and the API startup task; the local manager registration screen then appears. Employee PCs install the Desktop client only and still require a trusted clinic CA certificate and the clinic API address.
 - Encrypted backup using chunked AES-256-GCM streaming (VMBK02), Scrypt key derivation, SHA-256 manifests, path-safe extraction, verification, PostgreSQL dump/restore support and rollback preparation for failed restores. Older VMBK01 backups remain readable within a size cap. Local file writes coordinate with PostgreSQL backup locking. Version 0.4.17 adds in-app backup listing, encrypted backup creation and integrity verification against an explicit server-configured destination; destructive restore remains an offline operator procedure.
 
 ### Desktop UI
@@ -124,7 +125,9 @@ Or after preparing `.venv`, run `scripts/run-tests.ps1`.
 4. Use **إعداد المدير لأول مرة** and the token printed by the API or stored at `apps/server/data/bootstrap.token`. The token can be viewed from the server PC with `scripts/show-bootstrap-token.ps1`.
 5. This mode is only for development. Do not share the SQLite database with other PCs or use it for live clinic records.
 
-## Prepare the local PostgreSQL server
+## Prepare the local PostgreSQL server (advanced/manual fallback)
+
+For the normal clinic deployment, use the Windows EXE and follow [`docs/AUTO_SETUP_AR.md`](docs/AUTO_SETUP_AR.md). The steps below are a developer/repair path, not required for the end user.
 
 1. Copy `.env.example` to `apps/server/.env`.
 2. Replace `POSTGRES_PASSWORD` with a long random secret and put the same password into `VETMED_DATABASE_URL`. Do not commit or send this file.

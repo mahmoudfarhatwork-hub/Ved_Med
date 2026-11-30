@@ -112,6 +112,9 @@ foreach ($path in $requiredSource) {
 
 New-Item -ItemType Directory -Force -Path $InstallRoot, $SecretsRoot, $DataRoot | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $InstallRoot 'apps') | Out-Null
+# The Windows API runs as SYSTEM. Clinic records, uploaded medical files,
+# logs, and credentials are not directly readable by standard employee accounts.
+Set-RestrictedAcl -Path $InstallRoot -Directory
 Copy-Item -LiteralPath (Join-Path $PackageRoot 'apps\server') -Destination (Join-Path $InstallRoot 'apps') -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $PackageRoot 'scripts') -Destination $ScriptsRoot -Recurse -Force
 Set-RestrictedAcl -Path $SecretsRoot -Directory
@@ -270,10 +273,9 @@ $hostsText = $hostsText.TrimEnd() + [Environment]::NewLine + "127.0.0.1 vetmed.l
 [IO.File]::WriteAllText($hostsFile, $hostsText, (New-Object System.Text.UTF8Encoding($false)))
 ipconfig.exe /flushdns *> $null
 
-$firewallRule = Get-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -ErrorAction SilentlyContinue
-if (!$firewallRule) {
-    New-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 -Profile Private -RemoteAddress LocalSubnet | Out-Null
-}
+Get-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -ErrorAction SilentlyContinue |
+    Remove-NetFirewallRule -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 -Profile Private -RemoteAddress LocalSubnet | Out-Null
 
 Write-Host '[Vet med] Registering and starting the clinic API...' -ForegroundColor Cyan
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptsRoot 'install-api-task.ps1') -EnvFile 'apps/server/.env'

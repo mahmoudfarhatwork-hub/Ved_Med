@@ -1,21 +1,20 @@
 # Vet med — Build & Acceptance Status
 
-**آخر تحديث:** 30 نوفمبر 2026 — 14:33 بتوقيت القاهرة  
+**آخر تحديث:** 1 ديسمبر 2026  
 **المستودع المعتمد للعمل:** `mahmoudfarhatwork-hub/Ved_Med` — الحساب الاحتياطي  
 **فرع العمل:** `work/cloud-readiness-2026-11-30`  
 **النسخة المرشحة:** `0.4.21`  
-**آخر رأس تم التحقق منه بالكامل:** `f840b85e9b527f372d1967acc27d184701a40c64`
+**الحالة:** Auto-setup implementation is in review/CI; not yet production-certified.
 
 ## الحالة التنفيذية
 
-- PR #2 مفتوح كـ Draft ولم يُدمج. آخر رأس للفرع هو `f840b85`.
-- تشغيل CI رقم [46437886662](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46437886662) نجح على الرأس المذكور: **6/6 jobs**.
-- Backend: **129 اختبارًا ناجحًا**، بما فيها ترحيل 0014 واختبار التراجع إلى 0013.
-- اجتازت الاختبارات: Desktop frontend build، SQLite/Alembic، PostgreSQL 17 migration/append-only، PostgreSQL 17 concurrency، PostgreSQL encrypted backup/restore، وWindows NSIS install/launch/uninstall.
-- تم إنشاء Draft Release لاختبار PR #2: [pr-2-f840b85e9b52](https://github.com/mahmoudfarhatwork-hub/Ved_Med/releases/tag/untagged-2d1b9e244f686130e00b).
-- ملف المثبّت: `Vet.med_0.4.21_x64-setup.exe` — 2,056,375 bytes.
-- SHA-256: `7875db174ebbdf387f61d053c8721b352c2469f63e8e93df4685d6a0e2337ee0`.
-- هذا إصدار اختبار Draft وليس Production Release. المثبّت هو Desktop client فقط، ولا يثبت FastAPI أو PostgreSQL.
+- PR #2 مفتوح كـ Draft ولم يُدمج. لا تغييرات على `main`.
+- آخر تقييم آلي: CI run [46535041358](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46535041358) على commit `3cfaa5a0212bdabd1018cf7423d98e88561b718e`.
+- Backend tests، Desktop frontend build، PostgreSQL 17 migrations/append-only، concurrency، encrypted backup/restore، وفحص PowerShell syntax ظهرت جميعها **success** في ذلك التشغيل.
+- Windows NSIS build في التشغيل نفسه لم يظهر له نجاح نهائي وقت آخر تحديث؛ لذلك لا نعتمد المثبّت أو checksum حتى يصدر حكم CI النهائي.
+- تم الاحتفاظ بمثبت `0.4.21` السابق كـDraft قديم فقط؛ لا يضم إعداد الخادم التلقائي الجديد.
+- التعديلات الجديدة تضيف حزمة Server ومigrations داخل موارد المثبت، إعداد Local first-run على جهاز العيادة الرئيسي، وbootstrap للمدير من التطبيق دون نسخ رمز محلي.
+- لم يتم دمج PR #2، ولم يتم تعديل `main`، ولم يتم نشر Render أو Cloud API.
 - لم يتم دمج PR #2، ولم يتم تعديل `main`، ولم يتم نشر Render.
 
 ## ما اكتمل أو اجتاز الاختبار
@@ -28,16 +27,19 @@
 - المالية: فواتير ومدفوعات واستردادات ومصروفات ودفتر نقدية وتسويات موردين.
 - النسخ المحلي: PostgreSQL + المرفقات في حزمة مشفرة، واختبارات إنشاء/تحقق/استعادة.
 - Windows Desktop: بناء NSIS واختبار التثبيت والتشغيل والإزالة بنجاح.
-- Local setup: سكريبت Windows يجهز PostgreSQL 17 وFastAPI كـ Scheduled Task؛ تم تحسينه لإيقاف مهمة API القديمة قبل الترحيلات، ثم انتظار `/health/ready` والتحقق من قاعدة البيانات والتخزين قبل إعلان الجاهزية. فحص PowerShell syntax اجتاز CI.
+- Local first-run: المثبت يضم server payload، ويجهز PostgreSQL 17 وPython 3.12، role/database وsecrets، TLS، firewall محدودًا إلى Private/LocalSubnet، وScheduled Task للـAPI؛ ثم يفتح شاشة المدير الأول مباشرة.
+- الإعداد المحلي لا يحتاج نسخ bootstrap token؛ الخادم يسمح به فقط من loopback وTauri Origin موثوق، ويمنعه نهائيًا بعد إنشاء أول مستخدم.
+- مجلدات التطبيق والبيانات والمفاتيح في ProgramData مقيدة إلى SYSTEM وAdministrators؛ إزالة Desktop يجب ألا تحذف بيانات العيادة.
+- اختبار NSIS يضيف تحققًا من وجود ملفات server payload ووجود marker في ProgramData بعد إزالة التطبيق.
 
 ## Local — المتبقي
 
-- تجربة تثبيت Local فعلية على Windows 10 و11 باستخدام Docker Compose.
-- تجربة مسار PostgreSQL موجود مع `-SkipDockerPostgres`.
-- اختبار Task Scheduler بعد إعادة تشغيل Windows، وأذونات الملفات والحساب الخدمي.
-- إعداد TLS وشهادة موثوقة وFirewall محدد النطاق، ثم تجربة عميلين على LAN.
-- اختبار انقطاع الشبكة/السيرفر والاسترجاع على جهاز فعلي.
-- اختبار الاستعادة من وسيط منفصل داخل بيئة معزولة.
+- اختبار التثبيت التلقائي end-to-end على جهاز Windows 10/11 نظيف مع PostgreSQL installer الفعلي، ثم التحقق من Windows Service وAPI بعد reboot.
+- اختبار أن مدير العيادة يستطيع إنشاء الحساب الأول من شاشة التطبيق وأن bootstrap يُرفض للمرة الثانية.
+- على كل جهاز عميل، توزيع شهادة CA العامة عبر قناة موثوقة وتثبيتها وضبط عنوان خادم العيادة؛ لا تثق تلقائيًا في شهادة غير موثوقة.
+- اختبار جهازين أو ثلاثة على LAN، الكتابة المتزامنة، إعادة الاتصال بعد انقطاع، وتحقق صلاحيات الملفات/مجلدات البيانات.
+- اختيار قرص منفصل للنسخ، وإجراء restore drill في بيئة معزولة.
+- اختبار إلغاء تثبيت Desktop مع التأكد من بقاء PostgreSQL وProgramData والنسخ والمرفقات.
 
 نجاح Windows CI لا يساوي قبول شبكة عيادة فعلية. لا تستخدم بيانات مرضى أو بيانات مالية حقيقية قبل إغلاق هذه الخطوات.
 

@@ -84,7 +84,7 @@ function Get-ServerIPv4 {
 
 function Set-RestrictedAcl([string]$Path, [switch]$Directory) {
     if ($Directory) {
-        & icacls.exe $Path /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+        & icacls.exe $Path /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' /T /C | Out-Null
     } else {
         & icacls.exe $Path /inheritance:r /grant:r 'SYSTEM:F' 'Administrators:F' | Out-Null
     }
@@ -261,7 +261,7 @@ if (!(Test-Path $serverCertificate) -or !(Test-Path $serverKey) -or !(Test-Path 
         Pop-Location
     }
 }
-& icacls.exe $certDirectory /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+& icacls.exe $certDirectory /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' /T /C | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not secure the local certificate private keys.' }
 & certutil.exe -addstore -f Root $rootCertificate *> $null
 if ($LASTEXITCODE -ne 0) { throw 'Could not trust the local Vet med HTTPS certificate on this PC.' }

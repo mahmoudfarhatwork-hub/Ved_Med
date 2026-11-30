@@ -6,6 +6,8 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 
+from app import config as app_config
+
 
 SERVER_ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,8 +20,9 @@ def _alembic_config(database_url: str) -> Config:
     return cfg
 
 
-def test_0014_adds_invoice_inventory_foreign_keys_and_keeps_append_only_guards(tmp_path):
+def test_0014_adds_invoice_inventory_foreign_keys_and_keeps_append_only_guards(tmp_path, monkeypatch):
     database_url = f"sqlite:///{tmp_path / 'invoice-inventory.db'}"
+    monkeypatch.setattr(app_config, "DATABASE_URL", database_url)
     cfg = _alembic_config(database_url)
     command.upgrade(cfg, "head")
 

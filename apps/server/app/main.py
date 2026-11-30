@@ -564,28 +564,56 @@ def update_clinic_info(
     return _clinic_profile_payload(db)
 
 
+@app.get("/api/bootstrap/status")
+def bootstrap_status(request: Request, db: Session = Depends(get_db)):
+    """Expose first-run state without exposing the bootstrap secret."""
+    host = request.client.host if request.client else ""
+    is_loopback = host in {"127.0.0.1", "::1", "testclient"}
+    origin = request.headers.get("origin", "")
+    trusted_local_origin = origin in {
+        "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
+    }
+    user_exists = bool(db.scalar(select(func.count()).select_from(User)))
+    local_setup_allowed = is_loopback and trusted_local_origin
+    remote_setup_allowed = APP_ENV == "production" and bool(BOOTSTRAP_TOKEN)
+    return {
+        "setup_required": not user_exists,
+        "local_setup_allowed": local_setup_allowed,
+        "remote_setup_allowed": remote_setup_allowed,
+        "token_required": not local_setup_allowed,
+    }
+
+
 @app.post("/api/bootstrap", response_model=UserOut)
 def bootstrap(payload: BootstrapIn, request: Request, db: Session = Depends(get_db)):
     host = request.client.host if request.client else ""
     is_loopback = host in {"127.0.0.1", "::1", "testclient"}
+    origin = request.headers.get("origin", "")
+    trusted_local_origin = origin in {
+        "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
+    }
+    local_tokenless_setup = is_loopback and trusted_local_origin and not payload.token.strip()
     remote_bootstrap_enabled = APP_ENV == "production" and bool(BOOTSTRAP_TOKEN)
     if not is_loopback and not remote_bootstrap_enabled:
-        raise HTTPException(403, "Bootstrap is restricted to loopback unless a production bootstrap secret is configured")
+        raise HTTPException(403, "Bootstrap is restricted to the local application unless a production bootstrap secret is configured")
+    if is_loopback and not local_tokenless_setup and not payload.token.strip():
+        raise HTTPException(403, "A bootstrap token is required for this setup request")
     # Serialize the one-time bootstrap check on PostgreSQL so two setup attempts
     # cannot race and create two initial administrators, including in cloud mode.
     if db.get_bind().dialect.name == "postgresql":
         db.execute(sql_text("SELECT pg_advisory_xact_lock(812734892)"))
     if db.scalar(select(func.count()).select_from(User)):
         raise HTTPException(409, "Initial administrator already exists")
-    if BOOTSTRAP_TOKEN:
-        expected = BOOTSTRAP_TOKEN
-    else:
-        try:
-            expected = BOOTSTRAP_TOKEN_FILE.read_text(encoding="utf-8").strip()
-        except OSError:
-            raise HTTPException(503, "Bootstrap token unavailable")
-    if not secrets.compare_digest(payload.token, expected):
-        raise HTTPException(403, "Invalid bootstrap token")
+    if not local_tokenless_setup:
+        if BOOTSTRAP_TOKEN:
+            expected = BOOTSTRAP_TOKEN
+        else:
+            try:
+                expected = BOOTSTRAP_TOKEN_FILE.read_text(encoding="utf-8").strip()
+            except OSError:
+                raise HTTPException(503, "Bootstrap token unavailable")
+        if not secrets.compare_digest(payload.token, expected):
+            raise HTTPException(403, "Invalid bootstrap token")
     user = User(username=payload.username.strip(), full_name=payload.full_name.strip(), password_hash=hash_password(payload.password), is_admin=True, is_primary_admin=True, must_change_password=False)
     db.add(user)
     db.flush()

@@ -59,6 +59,7 @@ export default function App() {
   const [showVisitForm, setShowVisitForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showBootstrap, setShowBootstrap] = useState(false);
+  const [bootstrapTokenRequired, setBootstrapTokenRequired] = useState(true);
   const [showConnectionSettings, setShowConnectionSettings] = useState(false);
   const [apiAddress, setApiAddress] = useState(() => getApiBase());
   const [connectionError, setConnectionError] = useState('');
@@ -69,6 +70,18 @@ export default function App() {
   const [selectedPetPhotoAvailable, setSelectedPetPhotoAvailable] = useState(false);
 
   useEffect(() => { api.publicClinic().then(value => setClinicProfile(current => ({...current, ...value}))).catch(() => undefined); }, []);
+  useEffect(() => {
+    if (getToken()) return;
+    let active = true;
+    api.bootstrapStatus().then(status => {
+      if (!active || !status.setup_required) return;
+      if (status.local_setup_allowed || status.remote_setup_allowed) {
+        setBootstrapTokenRequired(status.token_required);
+        setShowBootstrap(true);
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
   useEffect(() => { if (!user) return; api.clinic().then(setClinicProfile).catch(() => undefined); }, [user?.id]);
 
   useEffect(() => {
@@ -262,7 +275,10 @@ export default function App() {
     const username = String(data.get('username'));
     const password = String(data.get('password'));
     try {
-      await api.bootstrap({ token: String(data.get('token')), username, full_name: String(data.get('full_name')), password });
+      await api.bootstrap({
+        ...(bootstrapTokenRequired ? {token: String(data.get('token') || '')} : {}),
+        username, full_name: String(data.get('full_name')), password,
+      });
       const result = await api.login(username, password);
       setToken(result.access_token); setUser(result.user); setShowBootstrap(false);
     } catch (e) { setError((e as Error).message); }
@@ -593,7 +609,7 @@ export default function App() {
       <label>كلمة المرور<input name="password" type="password" required autoComplete="current-password" placeholder="••••••••••••" /></label>
       <button className="primary full" disabled={busy}>{busy ? 'جارٍ الدخول…' : 'تسجيل الدخول'}</button>
     </form> : <form onSubmit={submitBootstrap} className="form-stack">
-      <label>رمز الإعداد الأولي<input name="token" required autoComplete="off"/></label>
+      {bootstrapTokenRequired && <label>رمز الإعداد الأولي<input name="token" required autoComplete="off"/></label>}
       <label>الاسم الكامل<input name="full_name" required minLength={2}/></label>
       <label>اسم المدير<input name="username" required minLength={3}/></label>
       <label>كلمة مرور قوية<input name="password" type="password" required minLength={12}/></label>

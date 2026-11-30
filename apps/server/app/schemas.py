@@ -23,7 +23,7 @@ class BackupPassphraseIn(BaseModel):
 
 
 class BootstrapIn(BaseModel):
-    token: str
+    token: str = Field(default="", max_length=256)
     username: str = Field(min_length=3, max_length=80)
     full_name: str = Field(min_length=2, max_length=160)
     password: str = Field(min_length=12, max_length=256)

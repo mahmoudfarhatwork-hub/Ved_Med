@@ -220,8 +220,9 @@ async def main_async() -> None:
         )
 
         # Exercise the new invoice-to-inventory path under real PostgreSQL row
-        # locking. Two invoices race to sell seven units each from one ten-unit
-        # batch; exactly one invoice may commit stock movements.
+        # locking. Two invoices race to sell seven units each from one fourteen-unit
+        # batch; exactly one invoice may commit stock movements. The remaining
+        # seven units then fund one sale for a repeated idempotency key.
         invoice_stock_item_response = await client.post(
             "/api/inventory/items",
             headers=headers,
@@ -245,7 +246,7 @@ async def main_async() -> None:
                     "inventory_item_id": invoice_stock_item_id,
                     "batch_number": f"INV-LOT-{suffix}",
                     "expiry_date": expiry_date,
-                    "quantity": "10.000",
+                    "quantity": "14.000",
                     "unit_cost": "1.25",
                 }],
             },

@@ -249,8 +249,14 @@ $serverCertificate = Join-Path $certDirectory 'vetmed-server.crt.pem'
 $serverKey = Join-Path $certDirectory 'vetmed-server.key.pem'
 $rootCertificate = Join-Path $certDirectory 'vetmed-root-ca.crt.pem'
 if (!(Test-Path $serverCertificate) -or !(Test-Path $serverKey) -or !(Test-Path $rootCertificate)) {
-    & $VenvPython -m app.tls --output $certDirectory --dns-name vetmed.local --server-ip $serverIp
-    if ($LASTEXITCODE -ne 0) { throw 'Could not create the local HTTPS certificate.' }
+    Push-Location $ServerRoot
+    try {
+        & $VenvPython -m app.tls --output $certDirectory --dns-name vetmed.local --server-ip $serverIp
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create the local HTTPS certificate.' }
+    }
+    finally {
+        Pop-Location
+    }
 }
 & icacls.exe $certDirectory /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not secure the local certificate private keys.' }

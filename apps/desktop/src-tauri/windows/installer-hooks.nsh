@@ -12,10 +12,14 @@
     Goto vetmed_setup_hook_done
 
   vetmed_setup_host_done:
-    MessageBox MB_OK|MB_ICONINFORMATION "The Vet med clinic server is ready. Open Vet med and create the primary manager account."
+    MessageBox MB_OK|MB_ICONINFORMATION "The Vet med clinic server is ready. The app will now open so you can create the primary manager account."
+    IfFileExists "$INSTDIR\Vet med.exe" 0 vetmed_setup_hook_done
+    Exec '"$INSTDIR\Vet med.exe"'
     Goto vetmed_setup_hook_done
 
   vetmed_setup_client:
     MessageBox MB_OK|MB_ICONINFORMATION "The employee app is installed. On first launch, open server connection settings and enter the clinic host address supplied by the primary manager."
+    IfFileExists "$INSTDIR\Vet med.exe" 0 vetmed_setup_hook_done
+    Exec '"$INSTDIR\Vet med.exe"'
   vetmed_setup_hook_done:
 !macroend

@@ -149,11 +149,54 @@ if (!$task) {
     throw 'The VetMed API scheduled task was not found after installation.'
 }
 
+# Do not report a successful setup merely because Task Scheduler accepted the
+# task. Wait for the API readiness endpoint, which verifies both PostgreSQL
+# connectivity and the selected file-storage backend.
+$ServerCert = Join-Path $Server 'certs\vetmed-server.crt.pem'
+$ServerKey = Join-Path $Server 'certs\vetmed-server.key.pem'
+$ProbeScheme = if ((Test-Path $ServerCert) -and (Test-Path $ServerKey)) { 'https' } else { 'http' }
+$ReadinessUrl = "$($ProbeScheme)://127.0.0.1:8765/health/ready"
+$ReadinessProbe = @'
+import json
+import ssl
+import sys
+import time
+import urllib.request
+
+url = sys.argv[1]
+context = ssl._create_unverified_context() if url.startswith("https://") else None
+last_error = "No response received"
+for attempt in range(40):
+    try:
+        with urllib.request.urlopen(url, timeout=2, context=context) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+            if response.status == 200 and payload.get("status") == "ready":
+                print(
+                    "API readiness passed: "
+                    f"database={payload.get('database')}, "
+                    f"storage_backend={payload.get('storage_backend')}, "
+                    f"storage={payload.get('storage')}"
+                )
+                sys.exit(0)
+            last_error = f"Unexpected readiness response: HTTP {response.status}, {payload!r}"
+    except Exception as exc:
+        last_error = f"{type(exc).__name__}: {exc}"
+    time.sleep(1)
+
+print(f"Vet med API did not become ready within 120 seconds: {last_error}", file=sys.stderr)
+sys.exit(1)
+'@
+& (Join-Path $Server '.venv\Scripts\python.exe') -c $ReadinessProbe $ReadinessUrl
+if ($LASTEXITCODE -ne 0) {
+    $LogDir = if ($env:VETMED_DATA_DIR) { Join-Path $env:VETMED_DATA_DIR 'logs' } else { Join-Path $Server 'data\logs' }
+    throw "The VetMed API task was registered, but the readiness check failed. Inspect the latest log in $LogDir. The installer did not open the firewall or change network access."
+}
+
 Write-Host ''
-Write-Host 'Vet med Local server setup has been submitted.' -ForegroundColor Green
+Write-Host 'Vet med Local server is ready.' -ForegroundColor Green
 Write-Host "Scheduled task state: $($task.State)"
-Write-Host 'The API task waits for PostgreSQL, applies Alembic migrations, and then starts the API.'
-Write-Host 'Check readiness on the server: http://127.0.0.1:8765/health/ready (before TLS is configured).'
+Write-Host "Readiness endpoint passed: $ReadinessUrl"
+Write-Host 'The readiness probe verified PostgreSQL and the selected file-storage backend.'
 Write-Host "First-admin bootstrap token: $(Join-Path $Server 'data\bootstrap.token')"
 Write-Host ''
 Write-Host 'Network access has NOT been opened. To enable LAN HTTPS later:'

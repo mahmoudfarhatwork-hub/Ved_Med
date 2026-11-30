@@ -197,6 +197,17 @@ def downgrade():
     if invoice_movements:
         raise RuntimeError("Cannot downgrade invoice inventory posting while invoice stock movements exist")
 
+    dispense_count = bind.execute(
+        sa.text("SELECT COUNT(*) FROM inventory_dispenses WHERE invoice_item_id IS NOT NULL")
+    ).scalar_one()
+    if dispense_count:
+        raise RuntimeError("Cannot downgrade invoice inventory posting while invoice dispense records exist")
+
+    for index_name in ("ix_invoice_items_inventory_item_id", "ix_invoice_items_unit_conversion_id"):
+        index_names = {item["name"] for item in sa.inspect(bind).get_indexes("invoice_items")}
+        if index_name in index_names:
+            op.drop_index(index_name, table_name="invoice_items")
+
     if bind.dialect.name == "sqlite":
         with op.batch_alter_table("stock_movements", recreate="always") as batch:
             batch.drop_constraint("ck_stock_movement_source_type", type_="check")
@@ -214,6 +225,32 @@ def downgrade():
                 "(prescription_id IS NOT NULL AND vaccination_id IS NULL) OR "
                 "(prescription_id IS NULL AND vaccination_id IS NOT NULL)",
             )
+
+        invoice_item_fks = {
+            item.get("name")
+            for item in sa.inspect(bind).get_foreign_keys("invoice_items")
+            if "inventory_item_id" in item.get("constrained_columns", [])
+            or "unit_conversion_id" in item.get("constrained_columns", [])
+        }
+        with op.batch_alter_table("invoice_items", recreate="always") as batch:
+            for constraint_name in sorted(name for name in invoice_item_fks if name):
+                batch.drop_constraint(constraint_name, type_="foreignkey")
+            for column_name in (
+                "base_units_per_sale_unit",
+                "inventory_unit_label",
+                "inventory_name_snapshot",
+                "inventory_sku_snapshot",
+                "unit_conversion_id",
+                "inventory_item_id",
+            ):
+                if column_name in _columns(bind, "invoice_items"):
+                    batch.drop_column(column_name)
+
+        with op.batch_alter_table("invoices", recreate="always") as batch:
+            batch.drop_constraint("uq_invoices_idempotency_key", type_="unique")
+            batch.drop_column("request_fingerprint")
+            batch.drop_column("idempotency_key")
+
         bind.exec_driver_sql("DROP TRIGGER IF EXISTS stock_movements_no_update")
         bind.exec_driver_sql("DROP TRIGGER IF EXISTS stock_movements_no_delete")
         bind.exec_driver_sql("CREATE TRIGGER stock_movements_no_update BEFORE UPDATE ON stock_movements BEGIN SELECT RAISE(ABORT, 'stock_movements are append-only'); END")
@@ -232,23 +269,20 @@ def downgrade():
         op.drop_constraint("uq_inventory_dispense_invoice_item", "inventory_dispenses", type_="unique")
         op.drop_constraint("fk_inventory_dispenses_invoice_item_id", "inventory_dispenses", type_="foreignkey")
         op.drop_column("inventory_dispenses", "invoice_item_id")
-
-    for index_name in ("ix_invoice_items_inventory_item_id", "ix_invoice_items_unit_conversion_id"):
-        op.drop_index(index_name, table_name="invoice_items")
-    if bind.dialect.name == "sqlite":
-        with op.batch_alter_table("invoices", recreate="always") as batch:
-            batch.drop_constraint("uq_invoices_idempotency_key", type_="unique")
-    else:
+        for constraint_name in (
+            "fk_invoice_items_inventory_item_id",
+            "fk_invoice_items_unit_conversion_id",
+        ):
+            op.drop_constraint(constraint_name, "invoice_items", type_="foreignkey")
         op.drop_constraint("uq_invoices_idempotency_key", "invoices", type_="unique")
-    for column_name, table_name in (
-        ("base_units_per_sale_unit", "invoice_items"),
-        ("inventory_unit_label", "invoice_items"),
-        ("inventory_name_snapshot", "invoice_items"),
-        ("inventory_sku_snapshot", "invoice_items"),
-        ("unit_conversion_id", "invoice_items"),
-        ("inventory_item_id", "invoice_items"),
-        ("request_fingerprint", "invoices"),
-        ("idempotency_key", "invoices"),
-    ):
-        if column_name in _columns(bind, table_name):
-            op.drop_column(table_name, column_name)
+        for column_name in (
+            "base_units_per_sale_unit",
+            "inventory_unit_label",
+            "inventory_name_snapshot",
+            "inventory_sku_snapshot",
+            "unit_conversion_id",
+            "inventory_item_id",
+        ):
+            op.drop_column("invoice_items", column_name)
+        op.drop_column("invoices", "request_fingerprint")
+        op.drop_column("invoices", "idempotency_key")

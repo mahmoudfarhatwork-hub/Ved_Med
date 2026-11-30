@@ -21,6 +21,27 @@ New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $DataDir 'uploads') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $DataDir 'logs') | Out-Null
 
+# Stop an existing API process before applying migrations or replacing the
+# scheduled task. This keeps schema changes away from live clinic requests and
+# makes re-running the installer after a TLS/configuration change deterministic.
+$ExistingTask = Get-ScheduledTask -TaskName 'VetMed API' -ErrorAction SilentlyContinue
+if ($ExistingTask -and $ExistingTask.State -eq 'Running') {
+  Write-Host 'Stopping the existing VetMed API task before updating the server...' -ForegroundColor Cyan
+  Stop-ScheduledTask -TaskName 'VetMed API'
+  $Stopped = $false
+  for ($attempt = 1; $attempt -le 30; $attempt++) {
+    $CurrentTask = Get-ScheduledTask -TaskName 'VetMed API' -ErrorAction SilentlyContinue
+    if (!$CurrentTask -or $CurrentTask.State -ne 'Running') {
+      $Stopped = $true
+      break
+    }
+    Start-Sleep -Seconds 1
+  }
+  if (!$Stopped) {
+    throw 'The existing VetMed API task did not stop within 30 seconds. No database migration was started.'
+  }
+}
+
 # The in-app backup target must be explicitly configured and accessible to the
 # LocalSystem account used by Task Scheduler. Never create a silent fallback on
 # the Windows system drive.

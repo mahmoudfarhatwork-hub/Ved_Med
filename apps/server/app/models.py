@@ -218,8 +218,10 @@ class InvoiceItem(Base):
     quantity: Mapped[float] = mapped_column(Numeric(12, 3), default=1)
     unit_price: Mapped[float] = mapped_column(Numeric(12, 2))
     line_total: Mapped[float] = mapped_column(Numeric(12, 2))
-    inventory_item_id: Mapped[int | None] = mapped_column(ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=True, index=True)
-    unit_conversion_id: Mapped[int | None] = mapped_column(ForeignKey("inventory_unit_conversions.id", ondelete="RESTRICT"), nullable=True, index=True)
+    # These references are added in migration 0014 after the inventory tables exist.
+    # Keeping the initial schema independent avoids forward-reference failures on fresh PostgreSQL installs.
+    inventory_item_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    unit_conversion_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     inventory_sku_snapshot: Mapped[str | None] = mapped_column(String(48), nullable=True)
     inventory_name_snapshot: Mapped[str | None] = mapped_column(String(180), nullable=True)
     inventory_unit_label: Mapped[str | None] = mapped_column(String(80), nullable=True)

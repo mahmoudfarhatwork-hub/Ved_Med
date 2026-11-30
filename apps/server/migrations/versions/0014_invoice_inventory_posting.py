@@ -65,14 +65,50 @@ def upgrade():
     if not _has_unique(bind, "invoices", "idempotency_key"):
         op.create_index("uq_invoices_idempotency_key", "invoices", ["idempotency_key"], unique=True)
 
-    _add_columns(bind, "invoice_items", [
-        sa.Column("inventory_item_id", sa.Integer(), sa.ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=True),
-        sa.Column("unit_conversion_id", sa.Integer(), sa.ForeignKey("inventory_unit_conversions.id", ondelete="RESTRICT"), nullable=True),
+    invoice_item_definitions = [
+        sa.Column("inventory_item_id", sa.Integer(), nullable=True),
+        sa.Column("unit_conversion_id", sa.Integer(), nullable=True),
         sa.Column("inventory_sku_snapshot", sa.String(length=48), nullable=True),
         sa.Column("inventory_name_snapshot", sa.String(length=180), nullable=True),
         sa.Column("inventory_unit_label", sa.String(length=80), nullable=True),
         sa.Column("base_units_per_sale_unit", sa.Numeric(12, 6), nullable=True),
-    ])
+    ]
+    invoice_item_columns = _columns(bind, "invoice_items")
+    invoice_item_foreign_keys = {
+        tuple(item.get("constrained_columns", []))
+        for item in sa.inspect(bind).get_foreign_keys("invoice_items")
+    }
+    add_inventory_item_fk = ("inventory_item_id",) not in invoice_item_foreign_keys
+    add_unit_conversion_fk = ("unit_conversion_id",) not in invoice_item_foreign_keys
+    invoice_item_missing = [column for column in invoice_item_definitions if column.name not in invoice_item_columns]
+    if invoice_item_missing or add_inventory_item_fk or add_unit_conversion_fk:
+        if bind.dialect.name == "sqlite":
+            with op.batch_alter_table("invoice_items", recreate="always") as batch:
+                for column in invoice_item_missing:
+                    batch.add_column(column)
+                if add_inventory_item_fk:
+                    batch.create_foreign_key(
+                        "fk_invoice_items_inventory_item_id", "inventory_items",
+                        ["inventory_item_id"], ["id"], ondelete="RESTRICT",
+                    )
+                if add_unit_conversion_fk:
+                    batch.create_foreign_key(
+                        "fk_invoice_items_unit_conversion_id", "inventory_unit_conversions",
+                        ["unit_conversion_id"], ["id"], ondelete="RESTRICT",
+                    )
+        else:
+            for column in invoice_item_missing:
+                op.add_column("invoice_items", column)
+            if add_inventory_item_fk:
+                op.create_foreign_key(
+                    "fk_invoice_items_inventory_item_id", "invoice_items", "inventory_items",
+                    ["inventory_item_id"], ["id"], ondelete="RESTRICT",
+                )
+            if add_unit_conversion_fk:
+                op.create_foreign_key(
+                    "fk_invoice_items_unit_conversion_id", "invoice_items", "inventory_unit_conversions",
+                    ["unit_conversion_id"], ["id"], ondelete="RESTRICT",
+                )
     for index_name, column_name in (
         ("ix_invoice_items_inventory_item_id", "inventory_item_id"),
         ("ix_invoice_items_unit_conversion_id", "unit_conversion_id"),

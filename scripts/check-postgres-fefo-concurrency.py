@@ -220,9 +220,10 @@ async def main_async() -> None:
         )
 
         # Exercise the new invoice-to-inventory path under real PostgreSQL row
-        # locking. Two invoices race to sell seven units each from one fourteen-unit
-        # batch; exactly one invoice may commit stock movements. The remaining
-        # seven units then fund one sale for a repeated idempotency key.
+        # locking. Two invoices race to sell seven units each from one ten-unit
+        # batch; exactly one invoice may commit stock movements. Add four units
+        # afterward so the same seven-unit sale can exercise idempotent retry
+        # after the first request has depleted the available stock.
         invoice_stock_item_response = await client.post(
             "/api/inventory/items",
             headers=headers,
@@ -246,7 +247,7 @@ async def main_async() -> None:
                     "inventory_item_id": invoice_stock_item_id,
                     "batch_number": f"INV-LOT-{suffix}",
                     "expiry_date": expiry_date,
-                    "quantity": "14.000",
+                    "quantity": "10.000",
                     "unit_cost": "1.25",
                 }],
             },
@@ -289,6 +290,22 @@ async def main_async() -> None:
         successful_stock_invoice = next(
             response for response in stock_invoice_responses if response.status_code == 200
         )
+        extra_stock_receipt = await client.post(
+            "/api/inventory/receipts",
+            headers=headers,
+            json={
+                "supplier": "PostgreSQL duplicate invoice retry supplier",
+                "paid": False,
+                "items": [{
+                    "inventory_item_id": invoice_stock_item_id,
+                    "batch_number": f"INV-RETRY-LOT-{suffix}",
+                    "expiry_date": expiry_date,
+                    "quantity": "4.000",
+                    "unit_cost": "1.25",
+                }],
+            },
+        )
+        require_status(extra_stock_receipt, 200, "Receive four units for idempotency replay probe")
         stock_invoice_id = successful_stock_invoice.json()["id"]
         stock_allocations = successful_stock_invoice.json().get("stock_allocations", [])
         require(

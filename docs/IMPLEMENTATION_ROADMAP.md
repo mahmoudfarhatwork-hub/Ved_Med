@@ -1,103 +1,85 @@
 # Vet med — Implementation Roadmap
 
-This roadmap closes remaining gaps in small, independently tested phases. Do not start a dependent phase until its predecessor is merged and its acceptance checks are green.
+**آخر تحديث:** 30 نوفمبر 2026  
+**المستودع المعتمد:** `mahmoudfarhatwork-hub/Ved_Med` — فرع `work/cloud-readiness-2026-11-30`  
+**الترتيب المطلوب:** Supabase/Cloud ← Local ← الإضافات (Hybrid/Sync) ← الأعمال السابقة المتبقية.
 
-## Phase 0 — Release and identity baseline
+لا تبدأ مزامنة ثنائية الاتجاه أو Failover قبل إثبات النسخ والاستعادة الكاملة في Cloud. كل الاختبارات الأولية ببيانات وهمية.
 
-- Version all desktop/API manifests consistently as 0.4.21.
-- Verify administrator-provisioned username/password authentication only; no public registration, phone/email sign-in, OTP or Google OAuth.
-- Add a separate Linux frontend typecheck/build CI gate.
-- Publish production assets only from a matching version tag.
-- Keep owner/clinic phone and email fields as contact information.
+## نقطة التحقق الحالية
 
-PR #19 completed the source baseline and CI-gate work. PR #23 separately adds primary-admin protection and first-login password enforcement; it remains Draft pending a workflow run that visibly executes and passes all required checks. Keep the 0.4.21 production tag blocked until PR #23 is validated and every release gate passes.
+- PR #2 مفتوح كـ Draft على المستودع الاحتياطي، ورأسه `862cebb639374069482406b944efaef11613d7cb`.
+- تشغيل CI رقم [46422834554](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46422834554) نجح على رأس PR نفسه: 6/6 jobs، بما فيها Backend وPostgreSQL 17 وعمليات backup/restore وWindows NSIS smoke test.
+- تم إنتاج Draft Release للاختبار فقط، وليس Production Release.
+- لم يتم دمج PR أو نشر Render.
 
-## Phase 1 — Inventory units and package conversions
+## المرحلة 1 — Supabase / Cloud runtime
 
-**Status: complete — merged in PR #21.**
+**المنجز:** مشروع Supabase نشط على PostgreSQL 17.12؛ 37/37 جدولًا محميًا بـ RLS، وسياسات حماية موجودة، وثلاث migrations، وثلاث Storage buckets خاصة بقيود أنواع وأحجام ملفات. كود الخادم يحتوي Supabase Storage adapter، HTTPS validation، Cloud bootstrap محميًا، وschema-adoption validator. اختبارات هذا الفرع اجتازت CI.
 
-The merged implementation provides versioned conversion definitions, server-side receipt conversion, immutable batch snapshots, 8-decimal base-unit cost precision, cumulative supplier-return rounding and an Arabic manager UI. Migration 0012 preserves legacy batch meaning and costs.
+**المتبقي بالترتيب:**
+1. تثبيت إعدادات أسرار Cloud على الخادم فقط، وعدم وضع service-role key أو مفاتيح النسخ في Desktop أو Git.
+2. إنشاء/تشغيل FastAPI service متصل بـ Supabase، ثم اختبار health/login/bootstrap وصلاحيات الموظفين end-to-end.
+3. اختبار رفع/عرض/حذف المرفقات والصور فعليًا في الحاويات الخاصة.
+4. إضافة تشفير ونسخ واستعادة PostgreSQL + كل ملفات Supabase Storage كحزمة واحدة، مع manifest وchecksums وretention واختبار استعادة معزول.
+5. مراجعة Security/Performance advisors بعد تشغيل فعلي؛ لا تحذف فهارس INFO غير المستخدمة قبل وجود workload وقياس.
 
-Design and implement:
-- A canonical base stock unit for every inventory item.
-- Explicit sale/purchase units and conversion factors (for example, one box = N tablets).
-- Validation against zero/negative factors, incompatible dimensions and fractional quantities that the item cannot physically represent.
-- Historical receipt, batch and stock-movement quantities remain interpretable after later catalogue edits.
-- Arabic UI for choosing units and viewing the base-unit equivalent.
+**بوابة اعتماد Cloud:** لا تُعتبر Cloud جاهزة حتى تنجح جلسة Desktop فعلية عبر HTTPS مع API متصل بـ Supabase، ثم ينجح restore كامل في مشروع/بيئة معزولة.
 
-Required tests: conversion math, rounding/precision, invalid units, historical records, expiry/FEFO across converted quantities, and migration/rollback.
+**ملاحظة نشر:** لا توجد خدمات Render حاليًا. إنشاء أو تشغيل موارد Render قد يرتب تكلفة؛ لا تنفذ هذه الخطوة قبل موافقة المستخدم على الخطة والتكلفة.
 
-## Phase 2 — Invoice-to-inventory posting
+## المرحلة 2 — Local Windows setup
 
-After Phase 1:
-- Persist the selected inventory item ID on each invoice line; do not infer the item later from description text.
-- Define the stock-posting event with the clinic (invoice finalization vs. another explicit posting action). Draft previews must never change stock.
-- Post invoice and stock movements atomically with row locking and idempotency.
-- Reject insufficient stock; prevent duplicate posts under retries/concurrent requests.
-- Handle voids/refunds through audited compensating movements, never by editing old movements.
-- Enforce finance and inventory permissions independently.
+**المنجز:** `scripts/install-local-server.ps1` يجهز PostgreSQL 17 عبر Docker Compose أو يقبل PostgreSQL موجودًا، ينتظر جاهزية قاعدة البيانات، ثم يثبت FastAPI كـ Windows Task Scheduler. يوجد دليل عربي للتجربة. فحص PowerShell syntax نجح على Windows CI.
 
-Required tests: single/multi-line invoices, mixed manual/catalogue lines, concurrent oversell, retries, rollback on failure, void/refund reconciliation, and PostgreSQL 17 acceptance.
+**المتبقي:**
+1. اختبار تثبيت نظيف على Windows 10 و11 مع Docker Desktop/Compose.
+2. اختبار مسار PostgreSQL موجود باستخدام `-SkipDockerPostgres`.
+3. اختبار فشل/إعادة تشغيل PostgreSQL وAPI، وترحيلات الفشل، واستمرار Task Scheduler بعد إعادة تشغيل Windows.
+4. ضبط TLS وشهادة موثوقة وFirewall محدد النطاق وACLs؛ السكربت لا يفتح LAN تلقائيًا ولا ينشئ شهادة.
+5. اختبار جهازين عميل على الأقل على شبكة العيادة، ومعاملات متزامنة، وانقطاع/عودة الشبكة.
+6. توثيق خطوات إنشاء المدير الأول وتغيير كلمة المرور المؤقتة على بيئة تجريبية.
 
-## Phase 3 — Cloud backup and cloud continuity design
+**بوابة اعتماد Local:** تثبيت نظيف + تشغيل API + دخول المدير + جهازان عميل + اختبارات LAN/استعادة ناجحة.
 
-Cloud foundation is partially prepared on `feat/cloud-storage-and-bootstrap`; `work/cloud-readiness-2026-11-30` adds deployment and desktop readiness fixes, but neither branch is CI-validated or deployed: the Supabase project schema/private buckets exist, and the branch includes a server-side Storage adapter, bucket security checks, guarded Cloud bootstrap and a schema-adoption validator. No Render FastAPI service or end-to-end test exists yet. The Windows local-server setup entry point is script-led, not a signed server EXE. Continue in this order:
-- Encrypted off-site backup/restore first, including key ownership, retention, integrity manifests and deletion policy.
-- Then, only if required, record-level synchronization with conflict/version handling and audit preservation.
-- Define what “switch to cloud” means operationally. A storage bucket alone is not a live failover database.
-- Never expose the encryption passphrase or private keys to the desktop client or repository.
-- Test offline operation, interrupted transfers, duplicate uploads, recovery-point and recovery-time objectives, and full restore to an isolated environment.
+## المرحلة 3 — الإضافات: Hybrid / Sync / conflict handling / failover
 
-No claim of live failover until a tested replicated database/API deployment and cutover procedure exist.
+**الحالة الحالية:** غير منفذة. لا يوجد مزامنة Local↔Cloud أو outbox أو conflict records أو auto failover.
 
-## Phase 3A — Local Windows server setup (work branch; not yet validated)
+**التنفيذ المطلوب:**
+1. تحديد مصدر الحقيقة لكل عيادة، ومعرّفات UUID ثابتة ومصدر السجل وإصداره ووقت تغييره.
+2. Outbox transactional events، sync cursors، tombstones للحذف، retry/backoff، idempotency، وتسجيل نتائج كل دفعة.
+3. سجل تعارضات واضح للمدير، مع مراجعة بشرية للماليات والمخزون والسجلات الطبية؛ ممنوع last-write-wins لهذه البيانات.
+4. مزامنة المرفقات مع checksums واستئناف النقل المقطوع وتجنب التكرار.
+5. بدءًا بـ controlled snapshot/cutover/reconciliation بين المصدر والوجهة قبل السماح بكتابة حرة على الجانبين.
+6. بعد ذلك فقط: سياسة failover، health checks، تحديد الكتابة على المصدر النشط، منع split-brain، وخطة rollback.
+7. اختبارات انقطاع الإنترنت وتكرار الرسائل وتعارض التعديل والحذف والاستعادة وفقدان الاتصال.
 
-- A single setup script now provisions the PostgreSQL 17 container by default or accepts an existing PostgreSQL endpoint.
-- It waits for the database endpoint before invoking the existing API installer and Windows Task Scheduler registration.
-- It does not open the Windows firewall, generate/trust TLS certificates, create the primary administrator, or delete data on failure.
-- Required verification before merge: PowerShell syntax/static review on Windows 10/11, fresh Docker install, pre-existing PostgreSQL path, interrupted database startup, migration failure recovery, Task Scheduler restart, ACL checks, and two-client LAN smoke test after explicit TLS/firewall setup.
+**بوابة اعتماد Hybrid:** لا تُعلن جاهزة قبل إثبات مزامنة قابلة للاستئناف وخالية من التكرار، وتسوية تعارضات، واستعادة وcutover/rollback تجريبي.
 
-## Phase 4 — Duplicate owner/pet reconciliation
+## المرحلة 4 — الأعمال السابقة المتبقية
 
-- Safe duplicate detection and review; never merge automatically based on name alone.
-- Preview every record and attachment reassignment before commit.
-- Preserve original identifiers in an immutable merge/audit event.
-- Add reversible operational recovery where feasible.
+1. **Invoice-to-inventory posting:** ربط كل بند فاتورة بمعرّف صنف، وترحيل المخزون ذريًا مع idempotency وقفل الصفوف، ومنع السحب فوق المتاح، ومعالجة الإلغاء/الاسترداد بحركات عكسية مدققة.
+2. دمج المالك/الحيوان المكرر بمعاينة وموافقة وحفظ أثر التدقيق.
+3. تدفقات الموافقة والطوارئ وفق موافقة العيادة.
+4. دعم سريري نوعي بمراجع يراجعها طبيب بيطري، دون تشخيص تلقائي.
+5. تقارير وفواتير وإيصالات A4 عربية ونسخة English/LTR.
+6. إكمال متطلبات الخصوصية والاحتفاظ والتوقيع الرقمي للنسخة النهائية.
 
-Required tests: conflicting owners, duplicate microchips, linked visits/invoices/attachments, permissions and audit-chain verification.
+## المرحلة 5 — قبول العيادة والإصدار النهائي
 
-## Phase 5 — Consent and emergency workflows
+- تجربة Windows فعلية وLAN على جهاز السيرفر وأجهزة الموظفين.
+- اختبار الأدوار والصلاحيات ببيانات وهمية.
+- استعادة نسخة محلية وأخرى Cloud من وسيط منفصل وبيئة معزولة.
+- فحص TLS وFirewall وACLs وإعادة التشغيل وانقطاع الشبكة.
+- قبول الطباعة والتقارير وRTL من مسؤول العيادة.
+- اعتماد خطة الاحتفاظ والخصوصية والتوقيع الرقمي وSmartScreen.
+- بعد اجتياز كل البوابات فقط: تحويل PR من Draft بعد المراجعة، ثم دمج بموافقة المستخدم، ثم نشر v0.4.21.
 
-- Clinic-approved consent templates and captured authorization metadata.
-- Emergency contact and escalation workflow.
-- Timestamp, responsible staff member, document version and audit history.
-- No automatic clinical consent assumption.
+## تقدير التقدم
 
-Required tests: access boundaries, missing/withdrawn consent, amendment history and print/export.
+- نسخة Local تجريبية ببيانات وهمية: نحو 75% من متطلبات التنفيذ، مع بقاء اختبار تجهيز السيرفر على أجهزة فعلية.
+- النطاق النهائي الكامل (Local + Cloud + Hybrid + Sync + Failover): نحو 55%.
+- CI وبناء Windows installer على رأس PR الحالي: 6/6 gates ناجحة.
 
-## Phase 6 — Species-specific clinical support
-
-- Collect requirements from the clinic's veterinarians before implementation.
-- Keep clinical reference content sourced, versioned and reviewed by a qualified clinician.
-- Show warnings and reference ranges as decision support, not autonomous diagnosis or treatment.
-- Test species/age/unit boundaries and missing-data behavior.
-
-## Phase 7 — Clinic documents and localization
-
-- Branded A4 medical report, invoice, receipt and export templates.
-- Print preview, page breaks, RTL/Arabic glyphs and totals.
-- English/LTR only after all core workflows have stable translation keys.
-
-Required tests: rendering snapshots, long names, multi-page records, Arabic fonts, totals and printer acceptance.
-
-## Production acceptance — separate from feature completion
-
-A release is not production-certified until the clinic records successful tests for:
-- Real LAN with at least two client PCs and server restart/network recovery.
-- Windows service account, HTTPS trust, firewall and filesystem ACLs.
-- Staff role matrix using real roles but dummy patient/financial data.
-- Physical backup-media restore on isolated staging.
-- Printer/PDF review and clinic-owner approval.
-- Retention/privacy review, code signing and SmartScreen handling.
-
-Use dummy data until all production gates are signed off.
+هذه تقديرات هندسية حسب نطاق الميزات والاختبارات، وليست نسبة آلية من GitHub أو شهادة قبول إنتاج.

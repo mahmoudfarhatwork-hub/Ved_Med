@@ -1,66 +1,56 @@
 # Vet med — Build & Acceptance Status
 
-**Source candidate:** `0.4.21`  
-**Latest published Windows installer:** `v0.4.20`  
-**Snapshot:** 30 November 2026  
-**Repository:** `veterinarydev-png/Ved_Med`
+**آخر تحديث:** 30 نوفمبر 2026 — 15:12 بتوقيت القاهرة  
+**المستودع المعتمد للعمل:** `mahmoudfarhatwork-hub/Ved_Med` (الاحتياطي)  
+**فرع العمل:** `work/cloud-readiness-2026-11-30`  
+**النسخة المرشحة:** `0.4.21`  
+**آخر commit تم اختباره:** `862cebb639374069482406b944efaef11613d7cb`
 
-## Current Git state
+## الحالة الحالية المؤكدة
 
-- PR #19 — 0.4.21 source baseline, username/password-only administrator-provisioned authentication policy, dedicated Linux frontend gate and tag-only production publishing: merged.
-- PR #21 — versioned inventory package-unit conversions, immutable receipt/batch snapshots, base-unit cost precision and Arabic manager UI: merged into `main`.
-- PR #22 — administrator-only live staff-activity feed over Server-Sent Events, cursor-based reconnect and audit fallback coverage: merged into `main`. Exact-head workflow run #46113107617 passed all six jobs.
-- PR #23 — primary administrator protection and first-login temporary-password enforcement: open Draft, not merged. Fixed a nullable-user guard and logout state in the desktop password-change screen; hardened migration 0013 for both fresh installs and legacy 0012 databases; added migration regression tests. Latest exact-head run #180 failed before any runner was assigned (`runner_id=0`, no steps); the cause is outside executed workflow steps and remains unconfirmed. Do not merge until all required gates actually execute and pass.
-- Cloud foundation — Supabase project is active with 37/37 public tables protected by RLS and direct-API deny policies, 16 required append-only/immutability trigger events, three private Storage buckets and no clinic records. Base branch `feat/cloud-storage-and-bootstrap` adds the server-side Storage adapter, psycopg 3 URL normalization, guarded first-admin Cloud bootstrap and read-only schema-adoption check. Work branch `work/cloud-readiness-2026-11-30` adds HTTPS-only Supabase Storage URL validation, tests for safe object endpoints, desktop-configurable API origin with endpoint-scoped sessions, accurate Local/Cloud status labels, and Render startup schema adoption followed by pending Alembic upgrades. Initial CI run #181 exposed two concrete defects: a legacy inventory test still expected revision 0012 after upgrading to head, and the 0013 revision identifier exceeded Alembic's 32-character PostgreSQL version column. Both have been corrected on this branch by shortening the revision identifier to `0013_primary_admin_policy`, updating the schema-adoption constant and correcting both migration assertions. The fixes are awaiting a fresh exact-head CI run; this work is not merged or deployed. Cloud backup remains blocked until database and private objects are backed up/restored together; sync and failover remain unimplemented.
-- The latest published Windows installer remains `v0.4.20`; `0.4.21` is a source candidate, not a published release.
+- PR #2 بعنوان Local / Cloud readiness مفتوح كـ Draft ولم يُدمج بعد. يحتوي 11 commit و37 ملفًا متغيرًا.
+- تشغيل GitHub Actions رقم [46422834554](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46422834554) تم على المستودع الاحتياطي وعلى رأس PR #2 نفسه (`862cebb639374069482406b944efaef11613d7cb`) وانتهى بـ **success: 6 من 6 jobs**.
+- اجتازت البوابات: Frontend typecheck/build، مجموعة اختبارات Backend وترحيل SQLite، ترحيلات PostgreSQL 17 وحماية السجلات، تزامن FEFO والتسويات والمدفوعات، اختبار النسخ المشفر والاستعادة لقاعدة البيانات والمرفقات، وبناء NSIS على Windows مع فحص تثبيت/تشغيل/إزالة.
+- تم إنشاء Draft Release لاختبار PR #2: [pr-2-862cebb63937](https://github.com/mahmoudfarhatwork-hub/Ved_Med/releases/tag/untagged-8f077a70f779bebcb451). يحتوي `Vet.med_0.4.21_x64-setup.exe` بحجم 2,057,147 بايت وملف manifest للـ SHA-256.
+- هذا **اختبار إصدار على فرع PR** وليس إصدارًا عامًا أو Production Release. آخر إصدار عام سابق ما زال v0.4.20.
+- لم يتم دمج PR #2 إلى main، ولم يتم نشر خدمة على Render.
 
-## Work branch — Local and Cloud readiness (30 November 2026)
+## التحقق من Supabase
 
-- `scripts/install-local-server.ps1` now provides a single Windows PowerShell entry point for Local server setup: optional Docker Compose PostgreSQL 17 provisioning (default), readiness wait, or an existing PostgreSQL endpoint with `-SkipDockerPostgres`, followed by the existing API Task Scheduler installer.
-- `docs/CLINIC_TRIAL_AR.md` documents the new setup path. The script deliberately does not open LAN firewall access, create the first administrator, or create/deploy cloud services.
-- The desktop login screen can select an API origin. Non-loopback endpoints require HTTPS, and session tokens are scoped to the configured endpoint so changing servers does not send an old token to the new host.
-- Supabase Storage now rejects non-HTTPS origins, URL credentials, paths and query strings before sending the service-role key. Additional mocked endpoint tests were added.
-- Render start command now validates and stamps the existing Supabase schema, then applies pending Alembic migrations before starting Uvicorn.
-- **Verification state:** CI was triggered on PR #24. The first exact-head attempt reported five jobs failed before steps were available; the supplied job output later identified 101 passing backend tests plus one stale migration assertion, and PostgreSQL migration failure caused by the overlong revision ID. Both code defects are fixed in the current branch. A fresh exact-head run must pass all gates before merge. No Render service was deployed and the Supabase database was not modified.
+المشروع `Ved_Med` نشط وصحته `ACTIVE_HEALTHY`، ويعمل PostgreSQL 17.12 في منطقة `eu-central-1`.
 
-## Implemented product scope
+- 37 جدولًا في public، وRLS مفعّل على 37/37.
+- 37 سياسة حماية موجودة؛ وفحص Security Advisor الحالي لم يعرض مخالفات أمنية.
+- ثلاث migrations مسجلة: cloud baseline، security/FK index hardening، وStorage upload limits.
+- ثلاث حاويات Storage خاصة:
+  - `medical-attachments`: حد 25 MiB وملفات PDF/JPEG/PNG/WebP/TXT/CSV.
+  - `profile-photos`: حد 5 MiB وصور JPEG/PNG/WebP.
+  - `user-profile-photos`: حد 5 MiB وصور JPEG/PNG/WebP.
+- قاعدة البيانات بلا سجلات عيادة حتى الآن، وجدول المستخدمين يحتوي صفر مستخدمين. لم يتم إنشاء المدير الأول.
+- Performance Advisor يعرض 88 ملاحظة INFO عن فهارس غير مستخدمة؛ لا تُحذف هذه الفهارس الآن، لأن المشروع لم يبدأ عليه حمل تشغيل فعلي بعد.
 
-- Clinical records: owners, pets, visits, history, vitals, diagnoses, prescriptions, vaccinations, diagnostics, procedures, anesthesia/monitoring, hospitalization, follow-ups and attachments.
-- Identity/security: administrator-provisioned users, username/password authentication, Argon2id password hashing, expiring/revocable sessions, login throttling and granular API-enforced permissions.
-- Audit: hash-chained events and database protection against ordinary UPDATE/DELETE attempts on protected ledgers; PR #22 adds a live administrator-only SSE activity feed with reconnect cursor and fallback audit coverage.
-- Finance: EGP invoices, discounts, partial payments, refunds, expenses, opening balance and append-only cashbook; supplier credit notes with partial/full settlement.
-- Inventory: SKU catalogue, supplier receipts, batches/lots/expiry, FEFO dispensing, adjustments, physical stocktake, supplier returns and merged package-to-base-unit conversions with immutable receipt snapshots.
-- Desktop: Arabic-first RTL Windows client; invoice draft catalogue picker; in-app preview for supported medical images and PDFs.
-- Backup: encrypted database + attachment backup, in-app list/create/verify; destructive restore remains an offline maintenance operation.
+## حالة الأنظمة
 
-## Release pipeline
+- **وظائف النظام الأساسية:** السجلات الطبية، المستخدمون والصلاحيات، المالية، المخزون، الوحدات والتحويلات، FEFO، سجل التدقيق ونشاط الموظفين موجودة في قاعدة الكود. دمج الفاتورة مع حركة المخزون تلقائيًا ما زال بندًا منفصلًا.
+- **Windows Desktop:** نسخة العميل تُبنى بنجاح، واختبار NSIS على CI نجح. المثبّت الحالي هو عميل سطح المكتب فقط؛ لا يثبت PostgreSQL أو FastAPI Server.
+- **Local:** يوجد `scripts/install-local-server.ps1` لتجهيز PostgreSQL 17 وFastAPI كـ Windows Task Scheduler. فحص صياغة PowerShell نجح على Windows CI، لكن لم يتم بعد اختبار إعداد السيرفر على جهاز عيادة فعلي أو اختبار LAN بين جهازين مع TLS والجدار الناري.
+- **Cloud foundation:** Supabase schema/security/storage جاهز مبدئيًا، ويوجد Storage adapter وCloud bootstrap محمي وفحص schema adoption في الكود. لا يوجد حتى الآن FastAPI service منشور ومتصل بـ Supabase من طرف إلى طرف.
+- **Render:** قائمة الخدمات الحالية فارغة؛ لا توجد خدمة API أو قاعدة بيانات Render منشأة.
+- **Local backup/restore:** النسخ المشفر لقاعدة PostgreSQL والمرفقات اجتاز اختبار CI. الاستعادة التشغيلية على وسيط منفصل وجهاز معزول داخل العيادة لا تزال مطلوبة.
+- **Cloud backup/restore:** غير منفذ؛ مسارات النسخ السحابية تفشل بأمان حتى يتم دعم قاعدة البيانات وملفات Supabase Storage معًا.
+- **Hybrid / Local↔Cloud sync:** غير منفذ. لا توجد حاليًا outbox/events أو sync cursors أو tombstones أو conflict workflow أو idempotent replay.
+- **Automatic failover:** غير منفذ ولا يصح وصف التخزين السحابي وحده بأنه تحويل تلقائي إلى Cloud.
 
-- CI gates: frontend typecheck/build, backend tests + SQLite migration smoke test, PostgreSQL 17 migration/append-only validation, PostgreSQL concurrency acceptance, encrypted PostgreSQL backup/restore, and Windows NSIS build/install/launch/uninstall smoke test.
-- Production Release assets must be published only by pushing a version tag matching all package metadata (for example `v0.4.21`). A normal push to `main` must never overwrite an existing release.
-- The desktop installer is the Windows client only. It does not install PostgreSQL or deploy the FastAPI server.
+## معايير الاستخدام
 
-## Phase 1 — package-unit conversion (complete)
+النسخة الحالية مرشح جيد لاختبار تقني مضبوط ببيانات وهمية بعد تجهيز API محليًا. لا تستخدم سجلات أو بيانات مرضى أو بيانات مالية حقيقية قبل اختبار أجهزة العيادة والشبكة والاستعادة ومراجعة الصلاحيات. نجاح CI يثبت نجاح الوظائف التي شغّلها الـ workflow، ولا يثبت وحده قبول العيادة أو جاهزية الإنتاج.
 
-PR #21 is merged into `main`. The implementation includes versioned package-to-base-unit conversions, server-side receipt conversion, immutable batch snapshots, 8-decimal base-unit cost precision, cumulative supplier-return rounding and an Arabic manager interface. Existing inventory and historical batch records are preserved by migration 0012.
+## ترتيب التنفيذ المعتمد
 
-## Remaining product work — tracked in implementation order
+1. إكمال Cloud/Supabase من قاعدة البيانات والتخزين إلى API متصل واختبار رفع/تنزيل حقيقي، ثم Cloud backup/restore. نشر Render أو إنشاء موارد مدفوعة يظل متوقفًا لحين موافقة صريحة على الخطة والتكلفة.
+2. إكمال وتجربة Local server setup على Windows 10/11، ثم اختبار عميلين على LAN مع TLS وFirewall وصلاحيات الملفات.
+3. بناء Hybrid والمزامنة وحل التعارضات والتحويل بين Local وCloud، بعد إثبات الاستعادة السحابية.
+4. استكمال الأعمال السابقة: ربط ترحيل الفاتورة بالمخزون، دمج سجلات المالك/الحيوان بمراجعة، ثم بقية إضافات التشغيل والعيادة.
+5. إتمام قبول العيادة الفعلي قبل إنتاج نهائي.
 
-1. Invoice-to-inventory posting: persist catalogue item IDs, post stock movements atomically, prevent overselling and duplicate posts, and handle voids/refunds with compensating movements.
-2. Complete the Cloud foundation on `feat/cloud-storage-and-bootstrap`: review and validate the Supabase Storage adapter and schema adoption, connect and test the FastAPI service on Render, then implement encrypted backup/restore of both PostgreSQL data and private Storage objects. Only after recovery is proven should record synchronization, conflict handling and Local↔Cloud failover be designed and tested. No live Cloud API, Cloud backup, sync or failover is currently accepted.
-3. Duplicate owner/pet merge with reviewed reassignment and immutable audit history.
-4. Consent and emergency workflows.
-5. Species-specific clinical decision support with veterinarian-reviewed guardrails.
-6. Clinic-branded A4 PDF/receipt templates and English/LTR localization.
-
-## Production acceptance — not yet certified
-
-Before real patient or financial data is entered, the clinic must complete and record:
-- PostgreSQL staging migration and restore on separate physical backup media.
-- Two or more real clinic PCs over the actual LAN, including concurrent transactions and server/network restart recovery.
-- Windows service account, Task Scheduler, TLS trust, firewall scope and filesystem ACL checks on clinic hardware.
-- Role isolation using real staff accounts.
-- Printer/PDF acceptance and clinic-owner approval.
-- Backup retention/rotation, off-site copy and recovery-point objectives.
-- Code signing/SmartScreen and privacy/retention review.
-
-**Decision:** source is a strong feature-complete candidate for controlled dummy-data clinic trials, but is not production-certified. Do not use real clinic data until the manual acceptance gates above pass.
+**قرار الإصدار:** أبقِ PR #2 مفتوحًا وDraft إلى أن تكتمل مراجعة الكود والتجربة العملية. لا تنشر v0.4.21 كإصدار Production ولا تدمج PR تلقائيًا.

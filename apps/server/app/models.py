@@ -193,6 +193,8 @@ class Invoice(Base):
     invoice_code: Mapped[str] = mapped_column(String(24), unique=True, index=True)
     visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id", ondelete="RESTRICT"), index=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id", ondelete="RESTRICT"), index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     subtotal: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
     discount: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
     total: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
@@ -216,6 +218,12 @@ class InvoiceItem(Base):
     quantity: Mapped[float] = mapped_column(Numeric(12, 3), default=1)
     unit_price: Mapped[float] = mapped_column(Numeric(12, 2))
     line_total: Mapped[float] = mapped_column(Numeric(12, 2))
+    inventory_item_id: Mapped[int | None] = mapped_column(ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=True, index=True)
+    unit_conversion_id: Mapped[int | None] = mapped_column(ForeignKey("inventory_unit_conversions.id", ondelete="RESTRICT"), nullable=True, index=True)
+    inventory_sku_snapshot: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    inventory_name_snapshot: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    inventory_unit_label: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    base_units_per_sale_unit: Mapped[float | None] = mapped_column(Numeric(12, 6), nullable=True)
 
 
 class Payment(Base):
@@ -461,7 +469,7 @@ class StockMovement(Base):
     __table_args__ = (
         UniqueConstraint("movement_code", name="uq_stock_movement_code"),
         UniqueConstraint("source_type", "source_id", "batch_id", name="uq_stock_movement_source_batch"),
-        CheckConstraint("source_type IN ('receipt', 'prescription', 'vaccination', 'adjustment')", name="ck_stock_movement_source_type"),
+        CheckConstraint("source_type IN ('receipt', 'prescription', 'vaccination', 'adjustment', 'invoice')", name="ck_stock_movement_source_type"),
         CheckConstraint("direction IN ('in', 'out')", name="ck_stock_movement_direction"),
         CheckConstraint("quantity > 0", name="ck_stock_movement_quantity_positive"),
         Index("ix_stock_movements_item_time", "item_id", "occurred_at"),
@@ -485,9 +493,11 @@ class InventoryDispense(Base):
     __table_args__ = (
         UniqueConstraint("prescription_id", name="uq_inventory_dispense_prescription"),
         UniqueConstraint("vaccination_id", name="uq_inventory_dispense_vaccination"),
+        UniqueConstraint("invoice_item_id", name="uq_inventory_dispense_invoice_item"),
         CheckConstraint(
-            "(prescription_id IS NOT NULL AND vaccination_id IS NULL) OR "
-            "(prescription_id IS NULL AND vaccination_id IS NOT NULL)",
+            "(prescription_id IS NOT NULL AND vaccination_id IS NULL AND invoice_item_id IS NULL) OR "
+            "(prescription_id IS NULL AND vaccination_id IS NOT NULL AND invoice_item_id IS NULL) OR "
+            "(prescription_id IS NULL AND vaccination_id IS NULL AND invoice_item_id IS NOT NULL)",
             name="ck_inventory_dispense_single_source",
         ),
         CheckConstraint("dispensed_quantity > 0", name="ck_inventory_dispense_quantity_positive"),
@@ -495,6 +505,7 @@ class InventoryDispense(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     prescription_id: Mapped[int | None] = mapped_column(ForeignKey("prescriptions.id", ondelete="RESTRICT"), nullable=True, index=True)
     vaccination_id: Mapped[int | None] = mapped_column(ForeignKey("vaccinations.id", ondelete="RESTRICT"), nullable=True, index=True)
+    invoice_item_id: Mapped[int | None] = mapped_column(ForeignKey("invoice_items.id", ondelete="RESTRICT"), nullable=True, index=True)
     inventory_item_id: Mapped[int] = mapped_column(ForeignKey("inventory_items.id", ondelete="RESTRICT"), index=True)
     dispensed_quantity: Mapped[float] = mapped_column(Numeric(12, 3))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))

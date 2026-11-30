@@ -219,8 +219,97 @@ async def main_async() -> None:
             f"bodies={[response.text[:600] for response in settlement_responses]}",
         )
 
-        # Exercise invoice row locking separately from supplier-credit locking.
-        # Two simultaneous 2.00 EGP payments race against a 3.00 EGP invoice:
+        # Exercise the new invoice-to-inventory path under real PostgreSQL row
+        # locking. Two invoices race to sell seven units each from one ten-unit
+        # batch; exactly one invoice may commit stock movements.
+        invoice_stock_item_response = await client.post(
+            "/api/inventory/items",
+            headers=headers,
+            json={
+                "sku": f"PG-INVOICE-{suffix}",
+                "name": f"Invoice Posting Probe {suffix}",
+                "category": "medication",
+                "stock_unit": "tablet",
+                "reorder_level": "1.000",
+            },
+        )
+        require_status(invoice_stock_item_response, 200, "Create invoice-linked inventory item")
+        invoice_stock_item_id = invoice_stock_item_response.json()["id"]
+        invoice_stock_receipt = await client.post(
+            "/api/inventory/receipts",
+            headers=headers,
+            json={
+                "supplier": "PostgreSQL invoice posting supplier",
+                "paid": False,
+                "items": [{
+                    "inventory_item_id": invoice_stock_item_id,
+                    "batch_number": f"INV-LOT-{suffix}",
+                    "expiry_date": expiry_date,
+                    "quantity": "10.000",
+                    "unit_cost": "1.25",
+                }],
+            },
+        )
+        require_status(invoice_stock_receipt, 200, "Receive ten invoice-linked tablets")
+
+        invoice_start = asyncio.Event()
+
+        async def issue_stock_invoice(visit_id: int, key_suffix: str) -> httpx.Response:
+            await invoice_start.wait()
+            return await client.post(
+                "/api/finance/invoices",
+                headers=headers,
+                json={
+                    "visit_id": visit_id,
+                    "items": [{
+                        "description": "Concurrent invoice stock posting probe",
+                        "quantity": "7.000",
+                        "unit_price": "3.00",
+                        "inventory_item_id": invoice_stock_item_id,
+                    }],
+                    "discount": "0.00",
+                    "idempotency_key": f"pg-invoice-{suffix}-{key_suffix}",
+                },
+            )
+
+        invoice_requests = [
+            asyncio.create_task(issue_stock_invoice(visit_ids[0], "a")),
+            asyncio.create_task(issue_stock_invoice(visit_ids[1], "b")),
+        ]
+        await asyncio.sleep(0)
+        invoice_start.set()
+        stock_invoice_responses = await asyncio.gather(*invoice_requests)
+        stock_invoice_statuses = sorted(response.status_code for response in stock_invoice_responses)
+        require(
+            stock_invoice_statuses == [200, 409],
+            "Two concurrent seven-tablet invoices against ten tablets must yield one success and one conflict; "
+            f"received {stock_invoice_statuses}, bodies={[response.text[:700] for response in stock_invoice_responses]}",
+        )
+        successful_stock_invoice = next(
+            response for response in stock_invoice_responses if response.status_code == 200
+        )
+        stock_invoice_id = successful_stock_invoice.json()["id"]
+        stock_allocations = successful_stock_invoice.json().get("stock_allocations", [])
+        require(
+            len(stock_allocations) == 1
+            and stock_allocations[0]["base_quantity"] == "7.000",
+            "Successful invoice did not return the expected seven-unit FEFO allocation.",
+        )
+        stock_invoice_detail = await client.get(
+            f"/api/finance/invoices/{stock_invoice_id}", headers=headers
+        )
+        require_status(stock_invoice_detail, 200, "Read stock-linked invoice detail")
+        require(
+            stock_invoice_detail.json()["items"][0]["inventory_item_id"] == invoice_stock_item_id
+            and sum(
+                Decimal(row["quantity"])
+                for row in stock_invoice_detail.json()["items"][0]["stock_allocations"]
+            ) == Decimal("7.000"),
+            "Stock-linked invoice detail did not preserve its item and batch allocation snapshot.",
+        )
+
+        # Exercise invoice payment row locking separately. Two simultaneous
+        # 2.00 EGP payments race against a 3.00 EGP service invoice:
         # exactly one payment may be accepted and posted to the cashbook.
         invoice_response = await client.post(
             "/api/finance/invoices",
@@ -235,7 +324,7 @@ async def main_async() -> None:
                 "discount": "0.00",
             },
         )
-        require_status(invoice_response, 200, "Create three-EGP invoice")
+        require_status(invoice_response, 200, "Create three-EGP service invoice")
         invoice_id = invoice_response.json()["id"]
         require(
             invoice_response.json()["total"] == "3.00",
@@ -295,6 +384,36 @@ async def main_async() -> None:
         require(
             Decimal(movement_total) == Decimal("7.000"),
             f"Expected exactly 7.000 tablets in outgoing movements, found {movement_total}.",
+        )
+
+        invoice_stock_batch = db.scalar(
+            select(InventoryBatch).where(InventoryBatch.item_id == invoice_stock_item_id)
+        )
+        require(invoice_stock_batch is not None, "The invoice-linked stock batch was not found.")
+        require(
+            Decimal(invoice_stock_batch.remaining_quantity) == Decimal("3.000"),
+            f"Expected 3.000 invoice-linked tablets after one seven-unit sale, found {invoice_stock_batch.remaining_quantity}.",
+        )
+        invoice_dispense_count = db.scalar(
+            select(func.count(InventoryDispense.id)).where(
+                InventoryDispense.inventory_item_id == invoice_stock_item_id,
+                InventoryDispense.invoice_item_id.is_not(None),
+            )
+        )
+        require(
+            invoice_dispense_count == 1,
+            f"Expected one invoice dispense record after concurrent sales, found {invoice_dispense_count}.",
+        )
+        invoice_movement_total = db.scalar(
+            select(func.coalesce(func.sum(StockMovement.quantity), 0)).where(
+                StockMovement.item_id == invoice_stock_item_id,
+                StockMovement.source_type == "invoice",
+                StockMovement.direction == "out",
+            )
+        ) or Decimal("0")
+        require(
+            Decimal(invoice_movement_total) == Decimal("7.000"),
+            f"Expected exactly 7.000 invoice-sourced stock movements, found {invoice_movement_total}.",
         )
 
         supplier_return = db.get(SupplierReturn, supplier_return_id)

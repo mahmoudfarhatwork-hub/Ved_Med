@@ -115,6 +115,23 @@ New-Item -ItemType Directory -Force -Path (Join-Path $InstallRoot 'apps') | Out-
 # The Windows API runs as SYSTEM. Clinic records, uploaded medical files,
 # logs, and credentials are not directly readable by standard employee accounts.
 Set-RestrictedAcl -Path $InstallRoot -Directory
+
+$SetupLog = Join-Path $InstallRoot 'setup.log'
+trap {
+    $Failure = $_
+    try {
+        Write-Host "[FAILED] $Failure" -ForegroundColor Red
+        Stop-Transcript | Out-Null
+    } catch { }
+    exit 1
+}
+try {
+    Start-Transcript -Path $SetupLog -Append -Force | Out-Null
+}
+catch {
+    throw "Could not open the protected setup log at ${SetupLog}: $($_.Exception.Message)"
+}
+
 Copy-Item -LiteralPath (Join-Path $PackageRoot 'apps\server') -Destination (Join-Path $InstallRoot 'apps') -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $PackageRoot 'scripts') -Destination $ScriptsRoot -Recurse -Force
 Set-RestrictedAcl -Path $SecretsRoot -Directory
@@ -311,3 +328,4 @@ Write-Host "Database: PostgreSQL 17 on localhost:$PostgresPort"
 Write-Host 'The desktop app will now show the one-time manager registration screen.'
 Write-Host 'Only this PC is configured as the clinic host. Other PCs must join this host, not create separate clinic databases.'
 if (!$backupDirectory) { Write-Warning 'No separate data drive was found. Automatic backup is disabled until a separate backup destination is configured.' }
+Stop-Transcript | Out-Null

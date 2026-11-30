@@ -8,7 +8,7 @@
     DetailPrint "Setting up the Vet med clinic server..."
     ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\server-package\scripts\first-run-local-server.ps1" -PackageRoot "$INSTDIR\resources\server-package"' $1
     StrCmp $1 "0" vetmed_setup_host_done
-    MessageBox MB_OK|MB_ICONSTOP "The desktop app was installed, but automatic server setup did not complete. Check the setup log under ProgramData\VetMed\apps\server\data\logs, then rerun the server setup script from the installed resources folder."
+    MessageBox MB_OK|MB_ICONSTOP "The desktop app was installed, but automatic server setup did not complete. Check C:\ProgramData\VetMed\setup.log for the exact error, then rerun the server setup script from the installed resources folder."
     Goto vetmed_setup_hook_done
 
   vetmed_setup_host_done:

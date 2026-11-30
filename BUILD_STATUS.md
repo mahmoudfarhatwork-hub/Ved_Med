@@ -29,7 +29,7 @@
 - Windows Desktop: بناء NSIS واختبار التثبيت والتشغيل والإزالة بنجاح.
 - Local first-run: المثبت يضم server payload، ويجهز PostgreSQL 17 وPython 3.12، role/database وsecrets، TLS، firewall محدودًا إلى Private/LocalSubnet، وScheduled Task للـAPI؛ ثم يفتح شاشة المدير الأول مباشرة.
 - الإعداد المحلي لا يحتاج نسخ bootstrap token؛ الخادم يسمح به فقط من loopback وTauri Origin موثوق، ويمنعه نهائيًا بعد إنشاء أول مستخدم.
-- مجلدات التطبيق والبيانات والمفاتيح في ProgramData مقيدة إلى SYSTEM وAdministrators؛ إزالة Desktop يجب ألا تحذف بيانات العيادة.
+- مجلدات التطبيق والبيانات والمفاتيح في ProgramData مقيدة إلى SYSTEM وAdministrators بصلاحيات recursive، ويُكتب سجل إعداد محمي في C:\ProgramData\VetMed\setup.log؛ إزالة Desktop يجب ألا تحذف بيانات العيادة.
 - اختبار NSIS يضيف تحققًا من وجود ملفات server payload ووجود marker في ProgramData بعد إزالة التطبيق.
 
 ## Local — المتبقي

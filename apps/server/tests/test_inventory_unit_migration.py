@@ -109,7 +109,7 @@ def test_0012_migration_backfills_legacy_batches_and_restores_ledger_guards(tmp_
 
         with engine.connect() as connection:
             revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert revision == "0013_primary_admin_policy"
+            assert revision == "0014_invoice_inventory_posting"
 
             row = connection.execute(
                 text(

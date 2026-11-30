@@ -214,7 +214,12 @@ export type InvoiceDetail = Invoice & {
   clinic_name: string; clinic_phone: string; clinic_email?: string | null;
   clinic_address?: string | null; clinic_license_number?: string | null;
   owner_phone: string; pet_id: number; pet_species: string; visit_id: number;
-  items: Array<{id:number;description:string;quantity:string;unit_price:string;line_total:string}>;
+  items: Array<{
+    id:number;description:string;quantity:string;unit_price:string;line_total:string;
+    inventory_item_id?:number|null;inventory_sku?:string|null;inventory_name?:string|null;
+    inventory_unit_label?:string|null;base_units_per_sale_unit?:string|null;
+    stock_allocations?:Array<{batch_id:number;batch_number:string;quantity:string;movement_code:string}>;
+  }>;
   payments: Array<{id:number;amount:string;method:string;reference?:string|null;kind:'payment'|'refund';paid_at:string;created_by:number}>;
 };
 

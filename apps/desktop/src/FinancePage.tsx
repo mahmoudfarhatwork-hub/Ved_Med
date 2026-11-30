@@ -5,10 +5,10 @@ import type { CashbookSnapshot, ClinicProfile, InventoryItem, Invoice, InvoiceDe
 
 type EntryMode = 'payment' | 'refund' | null;
 type InvoiceDraftItem = {id:string;description:string;quantity:string;unit_price:string;inventory_item_id?:number};
-type InvoiceDraft = {visit_id:string;items:InvoiceDraftItem[];discount:string};
+type InvoiceDraft = {visit_id:string;items:InvoiceDraftItem[];discount:string;idempotency_key:string};
 
 function emptyInvoiceDraft():InvoiceDraft {
-  return {visit_id:'',items:[{id:'item-1',description:'كشف / خدمة',quantity:'1',unit_price:''}],discount:'0'};
+  return {visit_id:'',items:[{id:'item-1',description:'كشف / خدمة',quantity:'1',unit_price:''}],discount:'0',idempotency_key:crypto.randomUUID()};
 }
 
 export default function FinancePage({ canCreate, canPay, canRefund, canPrint, canCreateExpense, canSetOpeningBalance, canViewInventory, clinicProfile }: {canCreate:boolean; canPay:boolean; canRefund:boolean; canPrint:boolean; canCreateExpense:boolean; canSetOpeningBalance:boolean; canViewInventory:boolean; clinicProfile:ClinicProfile}) {
@@ -108,9 +108,15 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
   async function createInvoice(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError(''); setMessage('');
     try {
-      const items = newInvoice.items.map(item => ({description:item.description.trim(),quantity:item.quantity,unit_price:item.unit_price}));
+      const items = newInvoice.items.map(item => ({
+        description:item.description.trim(),quantity:item.quantity,unit_price:item.unit_price,
+        ...(item.inventory_item_id ? {inventory_item_id:item.inventory_item_id} : {}),
+      }));
       if (!items.length || items.some(item => !item.description || !item.quantity || !item.unit_price)) throw new Error('أكمل وصف وكمية وسعر كل بند قبل إنشاء الفاتورة.');
-      await api.createInvoice({visit_id:Number(newInvoice.visit_id), items, discount:String(draftDiscount)});
+      await api.createInvoice({
+        visit_id:Number(newInvoice.visit_id), items, discount:String(draftDiscount),
+        idempotency_key:newInvoice.idempotency_key,
+      });
       setCreating(false); setNewInvoice(emptyInvoiceDraft()); setMessage('تم إنشاء الفاتورة.'); await load();
     } catch(e) { setError((e as Error).message); }
     finally { setBusy(false); }
@@ -207,9 +213,9 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
     {creating && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setCreating(false)}}><section className="modal" role="dialog" aria-modal="true" aria-label="إنشاء فاتورة من زيارة"><div className="modal-heading"><h2>إنشاء فاتورة من زيارة</h2><button type="button" onClick={()=>setCreating(false)}>×</button></div><form className="form-stack" onSubmit={createInvoice}><label>رقم الزيارة<input type="number" min="1" required value={newInvoice.visit_id} onChange={e=>setNewInvoice(v=>({...v,visit_id:e.target.value}))}/></label><div className="invoice-draft-heading"><b>بنود الفاتورة</b><button type="button" className="secondary" onClick={addInvoiceItem}>＋ إضافة بند</button></div><div className="invoice-draft-items">{newInvoice.items.map((item,index)=><div className="invoice-draft-item" key={item.id}><div className="invoice-draft-item-heading"><b>البند {index+1}</b>{newInvoice.items.length>1 && <button type="button" className="text-button refund-link" onClick={()=>removeInvoiceItem(item.id)} aria-label={`حذف البند ${index+1}`}>حذف البند ×</button>}</div>{canViewInventory && <label>اختيار صنف من المخزون (اختياري)
         <select value={item.inventory_item_id ? String(item.inventory_item_id) : ''} onChange={e=>selectInventoryItem(item.id,e.target.value)} disabled={inventoryLoading}>
           <option value="">— اختر صنفًا لنسخ الاسم والسعر —</option>
-          {inventoryItems.map(catalogItem=><option key={catalogItem.id} value={catalogItem.id}>{catalogItem.name} · {catalogItem.sku} · {catalogItem.default_sale_price == null ? 'السعر غير محدد' : `${catalogItem.default_sale_price} ج.م.`}</option>)}
+          {inventoryItems.map(catalogItem=><option key={catalogItem.id} value={catalogItem.id}>{catalogItem.name} · {catalogItem.sku} · {catalogItem.stock_unit} · {catalogItem.default_sale_price == null ? 'السعر غير محدد' : `${catalogItem.default_sale_price} ج.م.`}</option>)}
         </select>
-        <small className="muted">{inventoryLoading ? 'جارٍ تحميل دليل المخزون…' : inventoryError ? `تعذر تحميل الأصناف: ${inventoryError}. يمكنك إدخال البند يدويًا.` : inventoryItems.length ? 'يتم نسخ سعر البيع الافتراضي عند الاختيار. لن يتم خصم كمية من المخزون تلقائيًا.' : 'لا توجد أصناف نشطة في دليل المخزون؛ يمكنك إدخال البند يدويًا.'}</small>
+        <small className="muted">{inventoryLoading ? 'جارٍ تحميل دليل المخزون…' : inventoryError ? `تعذر تحميل الأصناف: ${inventoryError}. يمكنك إدخال البند يدويًا.` : item.inventory_item_id ? 'سيُخصم المخزون تلقائيًا عند إصدار الفاتورة بوحدة الصنف الأساسية، وفق FEFO. لا تُصدر الفاتورة إذا كانت الكمية غير كافية.' : inventoryItems.length ? 'اختيار الصنف يربط البند بالمخزون. البنود اليدوية لا تخصم كمية.' : 'لا توجد أصناف نشطة في دليل المخزون؛ يمكنك إدخال البند يدويًا.'}</small>
       </label>}
       <label>الوصف<input required value={item.description} onChange={e=>updateInvoiceItem(item.id,{description:e.target.value})}/></label><div className="form-row"><label>الكمية<input type="number" min="0.001" step="0.001" required value={item.quantity} onChange={e=>updateInvoiceItem(item.id,{quantity:e.target.value})}/></label><label>سعر الوحدة (ج.م.)<input type="number" min="0" step="0.01" required value={item.unit_price} onChange={e=>updateInvoiceItem(item.id,{unit_price:e.target.value})}/></label></div></div>)}</div><label>الخصم (ج.م.)<input type="number" min="0" max={draftSubtotal} step="0.01" value={newInvoice.discount} onChange={e=>setNewInvoice(v=>({...v,discount:e.target.value}))}/></label><div className="invoice-draft-summary"><div><span>الإجمالي قبل الخصم</span><b>{moneyLabel(draftSubtotal)}</b></div><div><span>الخصم</span><b>{moneyLabel(draftDiscount)}</b></div><div className="invoice-draft-total"><span>الإجمالي النهائي التقديري</span><strong>{moneyLabel(draftTotal)}</strong></div></div><small className="muted">جميع القيم بالجنيه المصري. المعاينة تقديرية؛ الخادم يعيد حساب الإجمالي ويتحقق من ارتباط الزيارة بالحيوان والمالك.</small><button type="submit" className="primary full" disabled={busy || !newInvoice.items.length}>إنشاء الفاتورة</button></form></section></div>}
     {expenseOpen && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget && !busy)setExpenseOpen(false)}}><section className="modal" role="dialog" aria-modal="true" aria-label="تسجيل مصروف"><div className="modal-heading"><h2>تسجيل مصروف جديد</h2><button type="button" onClick={()=>setExpenseOpen(false)} disabled={busy}>×</button></div><form className="form-stack" onSubmit={createExpense}>

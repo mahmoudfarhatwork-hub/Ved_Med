@@ -63,7 +63,11 @@ def upgrade():
         sa.Column("request_fingerprint", sa.String(length=64), nullable=True),
     ])
     if not _has_unique(bind, "invoices", "idempotency_key"):
-        op.create_index("uq_invoices_idempotency_key", "invoices", ["idempotency_key"], unique=True)
+        if bind.dialect.name == "sqlite":
+            with op.batch_alter_table("invoices", recreate="always") as batch:
+                batch.create_unique_constraint("uq_invoices_idempotency_key", ["idempotency_key"])
+        else:
+            op.create_unique_constraint("uq_invoices_idempotency_key", "invoices", ["idempotency_key"])
 
     invoice_item_definitions = [
         sa.Column("inventory_item_id", sa.Integer(), nullable=True),
@@ -229,8 +233,13 @@ def downgrade():
         op.drop_constraint("fk_inventory_dispenses_invoice_item_id", "inventory_dispenses", type_="foreignkey")
         op.drop_column("inventory_dispenses", "invoice_item_id")
 
-    for index_name in ("ix_invoice_items_inventory_item_id", "ix_invoice_items_unit_conversion_id", "uq_invoices_idempotency_key"):
-        op.drop_index(index_name, table_name="invoice_items" if index_name.startswith("ix_invoice_items") else "invoices")
+    for index_name in ("ix_invoice_items_inventory_item_id", "ix_invoice_items_unit_conversion_id"):
+        op.drop_index(index_name, table_name="invoice_items")
+    if bind.dialect.name == "sqlite":
+        with op.batch_alter_table("invoices", recreate="always") as batch:
+            batch.drop_constraint("uq_invoices_idempotency_key", type_="unique")
+    else:
+        op.drop_constraint("uq_invoices_idempotency_key", "invoices", type_="unique")
     for column_name, table_name in (
         ("base_units_per_sale_unit", "invoice_items"),
         ("inventory_unit_label", "invoice_items"),

@@ -188,12 +188,15 @@ class Vaccination(Base):
 
 class Invoice(Base):
     __tablename__ = "invoices"
-    __table_args__ = (CheckConstraint("currency = 'EGP'", name="ck_invoice_currency_egp"),)
+    __table_args__ = (
+        CheckConstraint("currency = 'EGP'", name="ck_invoice_currency_egp"),
+        UniqueConstraint("idempotency_key", name="uq_invoices_idempotency_key"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     invoice_code: Mapped[str] = mapped_column(String(24), unique=True, index=True)
     visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id", ondelete="RESTRICT"), index=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id", ondelete="RESTRICT"), index=True)
-    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     request_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     subtotal: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
     discount: Mapped[float] = mapped_column(Numeric(12, 2), default=0)

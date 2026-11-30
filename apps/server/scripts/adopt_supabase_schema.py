@@ -42,6 +42,19 @@ _BASELINE_0014_INDEXES = {
 }
 
 
+def include_current_0014_object(obj, name, type_, reflected, compare_to) -> bool:
+    if type_ == "foreign_key_constraint":
+        table_name = getattr(getattr(obj, "table", None), "name", None)
+        columns = set(getattr(getattr(obj, "columns", None), "keys", lambda: [])())
+        if table_name == "invoice_items" and columns in (
+            {"inventory_item_id"}, {"unit_conversion_id"}
+        ):
+            # These two foreign keys are enforced by migration 0014 but omitted
+            # from ORM metadata to avoid a forward reference in the frozen 0001 schema.
+            return False
+    return True
+
+
 def include_baseline_0013_object(obj, name, type_, reflected, compare_to) -> bool:
     if type_ == "column":
         return (obj.table.name, name) not in _BASELINE_0014_COLUMNS
@@ -61,6 +74,8 @@ def include_baseline_0013_object(obj, name, type_, reflected, compare_to) -> boo
         if type_ == "foreign_key_constraint" and table_name == "invoice_items" and columns in (
             {"inventory_item_id"}, {"unit_conversion_id"}
         ):
+            return False
+        if table_name == "invoices" and "idempotency_key" in columns:
             return False
     return True
 
@@ -183,8 +198,9 @@ def validate_existing_cloud_schema(connection, current_revision: str | None = No
         "compare_type": True,
         "compare_server_default": True,
     }
-    if baseline_0013:
-        context_options["include_object"] = include_baseline_0013_object
+    context_options["include_object"] = (
+        include_baseline_0013_object if baseline_0013 else include_current_0014_object
+    )
     context = MigrationContext.configure(connection, opts=context_options)
     diffs = compare_metadata(context, Base.metadata)
     for diff in blocking_schema_diffs(diffs):

@@ -27,10 +27,26 @@ $Psql = Join-Path $PostgresBin 'psql.exe'
 $CreatedAt = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
 
 function New-Secret {
-    $bytes = New-Object byte[] 40
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-    return ([BitConverter]::ToString($bytes)).Replace('-', '').ToLowerInvariant()
+    try {
+        do {
+            # Base64 from 49 random bytes always contains a non-alphanumeric
+            # "=" suffix; enforce uppercase, lowercase and digits for Windows
+            # local-account password complexity as well.
+            $bytes = New-Object byte[] 49
+            $rng.GetBytes($bytes)
+            $candidate = [Convert]::ToBase64String($bytes)
+        } while (
+            $candidate -cnotmatch '[A-Z]' -or
+            $candidate -cnotmatch '[a-z]' -or
+            $candidate -cnotmatch '[0-9]' -or
+            $candidate -notmatch '[^A-Za-z0-9]'
+        )
+    }
+    finally {
+        $rng.Dispose()
+    }
+    return $candidate
 }
 
 function Refresh-ProcessPath {

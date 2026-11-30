@@ -34,11 +34,23 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [System.IO.Compression.ZipFile]::OpenRead($PackagePath)
     try {
+        if ($archive.Entries.Count -ne 2) {
+            throw 'The clinic join package must contain exactly two public files.'
+        }
+        $totalExpandedBytes = 0L
+        $allowedEntries = @('clinic.json', 'vetmed-root-ca.cer')
         foreach ($entry in $archive.Entries) {
             $normalized = $entry.FullName.Replace('\', '/')
             if ([IO.Path]::IsPathRooted($entry.FullName) -or $normalized -match '(^|/)\.\.(/|$)') {
                 throw 'The join package contains an unsafe file path and was rejected.'
             }
+            if ($entry.FullName -notin $allowedEntries -or $entry.FullName.Contains('/')) {
+                throw 'The join package contains an unexpected file and was rejected.'
+            }
+            $totalExpandedBytes += [long]$entry.Length
+        }
+        if ($totalExpandedBytes -gt 1MB) {
+            throw 'The clinic join package is larger than the allowed 1 MiB limit.'
         }
     } finally { $archive.Dispose() }
 
@@ -52,7 +64,7 @@ try {
     $Clinic = Get-Content -LiteralPath $InfoFile -Raw | ConvertFrom-Json
     if ($Clinic.version -ne 1) { throw 'This clinic join package version is not supported.' }
     $Hostname = [string]$Clinic.hostname
-    if ($Hostname -notmatch '^[a-zA-Z0-9.-]{1,253}$') { throw 'The clinic hostname in this package is invalid.' }
+    if ($Hostname -cne 'vetmed.local') { throw 'This join package does not identify the supported Vet med clinic hostname.' }
     $ServerIp = $null
     if (![System.Net.IPAddress]::TryParse([string]$Clinic.server_ip, [ref]$ServerIp) -or
         $ServerIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {

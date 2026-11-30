@@ -161,6 +161,7 @@ if (!$service) {
         $pgSuperPassword + ' --servicepassword ' + $pgSuperPassword +
         ' --servicename ' + $PostgresServiceName +
         ' --serviceaccount VetMedPostgres' +
+        ' --enable_acledit 1' +
         ' --serverport ' + $PostgresPort +
         ' --prefix "' + $PostgresPrefix + '" --enable-components server,commandlinetools --disable-components pgAdmin,stackbuilder'
     Write-Host '[Vet med] Installing the dedicated PostgreSQL 17 service...' -ForegroundColor Cyan

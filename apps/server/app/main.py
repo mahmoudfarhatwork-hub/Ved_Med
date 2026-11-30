@@ -1248,6 +1248,20 @@ def create_invoice(payload: InvoiceCreate, request: Request, user: User = Depend
             .with_for_update()
         ).all()
         items_by_id = {item.id: item for item in item_rows}
+        # A concurrent request with the same idempotency key may have committed
+        # while this request waited for the inventory-item row lock. Re-check
+        # after acquiring that lock and before stock availability checks, so a
+        # retry can return the original invoice even when its sale exhausted stock.
+        if payload.idempotency_key:
+            concurrent_existing = db.scalar(
+                select(Invoice).where(Invoice.idempotency_key == payload.idempotency_key)
+            )
+            if concurrent_existing:
+                if concurrent_existing.request_fingerprint != request_fingerprint:
+                    raise HTTPException(
+                        409, "This idempotency key was already used for a different invoice request"
+                    )
+                return response_for(concurrent_existing)
         if len(items_by_id) != len(item_ids) or any(not item.is_active for item in item_rows):
             raise HTTPException(422, "Every stock-linked invoice line must reference an active inventory item")
 

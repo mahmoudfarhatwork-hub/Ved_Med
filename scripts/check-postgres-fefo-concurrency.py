@@ -317,7 +317,7 @@ async def main_async() -> None:
             "visit_id": visit_ids[0],
             "items": [{
                 "description": "Concurrent duplicate idempotency probe",
-                "quantity": "1.000",
+                "quantity": "7.000",
                 "unit_price": "3.00",
                 "inventory_item_id": invoice_stock_item_id,
             }],
@@ -438,8 +438,8 @@ async def main_async() -> None:
         )
         require(invoice_stock_batch is not None, "The invoice-linked stock batch was not found.")
         require(
-            Decimal(invoice_stock_batch.remaining_quantity) == Decimal("2.000"),
-            f"Expected 2.000 invoice-linked tablets after a seven-unit sale and one idempotent unit sale, found {invoice_stock_batch.remaining_quantity}.",
+            Decimal(invoice_stock_batch.remaining_quantity) == Decimal("0.000"),
+            f"Expected 0.000 invoice-linked tablets after one seven-unit sale and one idempotent replay, found {invoice_stock_batch.remaining_quantity}.",
         )
         invoice_dispense_count = db.scalar(
             select(func.count(InventoryDispense.id)).where(
@@ -459,8 +459,8 @@ async def main_async() -> None:
             )
         ) or Decimal("0")
         require(
-            Decimal(invoice_movement_total) == Decimal("8.000"),
-            f"Expected exactly 8.000 invoice-sourced stock movements (7 + 1 idempotent request), found {invoice_movement_total}.",
+            Decimal(invoice_movement_total) == Decimal("14.000"),
+            f"Expected exactly 14.000 invoice-sourced stock movements (7 + 7 idempotent request), found {invoice_movement_total}.",
         )
         duplicate_count = db.scalar(
             select(func.count(Invoice.id)).where(Invoice.idempotency_key == duplicate_key)

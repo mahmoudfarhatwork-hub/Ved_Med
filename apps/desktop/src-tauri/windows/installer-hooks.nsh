@@ -18,7 +18,13 @@
     Goto vetmed_setup_hook_done
 
   vetmed_setup_client:
-    MessageBox MB_OK|MB_ICONINFORMATION "The employee app is installed. On first launch, open server connection settings and enter the clinic host address supplied by the primary manager."
+    DetailPrint "Connecting this employee PC to the clinic host..."
+    ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\server-package\scripts\join-clinic.ps1" -Interactive' $1
+    StrCmp $1 "10" vetmed_setup_client_ready
+    StrCmp $1 "0" vetmed_setup_client_ready
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Clinic connection was not completed. You can retry by running the join-clinic script from the installed resources folder, or set the server address from Vet med login settings."
+
+  vetmed_setup_client_ready:
     IfFileExists "$INSTDIR\Vet med.exe" 0 vetmed_setup_hook_done
     Exec '"$INSTDIR\Vet med.exe"'
   vetmed_setup_hook_done:

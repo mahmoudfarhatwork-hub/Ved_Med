@@ -59,7 +59,7 @@ if ($env:VETMED_BACKUP_DIR) {
     if (!$BackupDrive.IsReady) { throw "Backup drive $BackupDriveRoot is not ready. Connect it before installing the API task." }
   }
   New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
-  & icacls.exe $BackupDir /grant 'SYSTEM:(OI)(CI)M' /T /C | Out-Null
+  & icacls.exe $BackupDir /grant '*S-1-5-18:(OI)(CI)M' /T /C | Out-Null
   if ($LASTEXITCODE -ne 0) {
     Write-Warning 'Could not change backup-folder ACLs. Confirm that LocalSystem can write to VETMED_BACKUP_DIR; exFAT/removable filesystems may not support Windows ACLs.'
   }
@@ -68,9 +68,9 @@ if ($env:VETMED_BACKUP_DIR) {
 }
 
 # Scheduled task runs as LocalSystem: read/execute application files and modify only data/log files.
-& icacls.exe $Server /grant 'SYSTEM:(OI)(CI)RX' /T /C | Out-Null
+& icacls.exe $Server /grant '*S-1-5-18:(OI)(CI)RX' /T /C | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not grant the service account read access to the server files.' }
-& icacls.exe $DataDir /grant 'SYSTEM:(OI)(CI)M' /T /C | Out-Null
+& icacls.exe $DataDir /grant '*S-1-5-18:(OI)(CI)M' /T /C | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not grant the service account write access to the data directory.' }
 
 Set-Location $Server

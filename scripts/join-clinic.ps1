@@ -1,0 +1,111 @@
+#requires -RunAsAdministrator
+[CmdletBinding()]
+param(
+    [string]$PackagePath = '',
+    [switch]$Interactive
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+if ($env:OS -ne 'Windows_NT') { throw 'Vet med clinic joining is supported on Windows 10/11 only.' }
+if (!$PackagePath -and $Interactive) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog
+    $dialog.Title = 'Select the Vet med clinic join package'
+    $dialog.Filter = 'Vet med clinic join package (*.zip)|*.zip'
+    $dialog.Multiselect = $false
+    $dialog.CheckFileExists = $true
+    $dialog.InitialDirectory = [Environment]::GetFolderPath('Desktop')
+    if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+        Write-Host 'Clinic join was skipped. You can configure the server later from Vet med login settings.' -ForegroundColor Yellow
+        exit 10
+    }
+    $PackagePath = $dialog.FileName
+}
+if (!$PackagePath -or !(Test-Path -LiteralPath $PackagePath -PathType Leaf)) {
+    throw 'Select a valid Vet med clinic join package.'
+}
+$PackagePath = (Resolve-Path -LiteralPath $PackagePath).Path
+$Work = Join-Path $env:TEMP ("VetMed-Clinic-Join-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $Work | Out-Null
+try {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($PackagePath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $normalized = $entry.FullName.Replace('\', '/')
+            if ([IO.Path]::IsPathRooted($entry.FullName) -or $normalized -match '(^|/)\.\.(/|$)') {
+                throw 'The join package contains an unsafe file path and was rejected.'
+            }
+        }
+    } finally { $archive.Dispose() }
+
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($PackagePath, $Work)
+    $InfoFile = Join-Path $Work 'clinic.json'
+    $CaFile = Join-Path $Work 'vetmed-root-ca.cer'
+    if (!(Test-Path $InfoFile -PathType Leaf) -or !(Test-Path $CaFile -PathType Leaf)) {
+        throw 'The clinic join package is incomplete.'
+    }
+
+    $Clinic = Get-Content -LiteralPath $InfoFile -Raw | ConvertFrom-Json
+    if ($Clinic.version -ne 1) { throw 'This clinic join package version is not supported.' }
+    $Hostname = [string]$Clinic.hostname
+    if ($Hostname -notmatch '^[a-zA-Z0-9.-]{1,253}$') { throw 'The clinic hostname in this package is invalid.' }
+    $ServerIp = $null
+    if (![System.Net.IPAddress]::TryParse([string]$Clinic.server_ip, [ref]$ServerIp) -or
+        $ServerIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
+        throw 'The clinic server IPv4 address in this package is invalid.'
+    }
+    $Port = [int]$Clinic.api_port
+    if ($Port -lt 1 -or $Port -gt 65535) { throw 'The clinic API port is invalid.' }
+
+    $CaHash = (Get-FileHash -LiteralPath $CaFile -Algorithm SHA256).Hash.ToUpperInvariant()
+    $Pin = $CaHash.Substring($CaHash.Length - 16)
+    Write-Host ''
+    Write-Host 'Vet med clinic security verification' -ForegroundColor Cyan
+    Write-Host "Clinic host: $Hostname ($ServerIp)"
+    Write-Host "CA certificate SHA-256: $CaHash"
+    Write-Host "Verification code: $Pin" -ForegroundColor Yellow
+    Write-Host 'Compare the 16-character code with the code shown on the main clinic PC before continuing.'
+    $Confirmation = (Read-Host 'Enter the 16-character code').Trim().ToUpperInvariant()
+    if ($Confirmation -cne $Pin) {
+        throw 'The clinic certificate verification code did not match. No certificate or network settings were changed.'
+    }
+
+    Write-Host '[Vet med] Installing the verified clinic CA certificate...' -ForegroundColor Cyan
+    & certutil.exe -addstore -f Root $CaFile
+    if ($LASTEXITCODE -ne 0) { throw 'Windows could not install the verified clinic root certificate.' }
+
+    $HostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+    $HostsText = if (Test-Path $HostsFile) { Get-Content -LiteralPath $HostsFile -Raw } else { '' }
+    $Pattern = '(?im)^\s*\d{1,3}(?:\.\d{1,3}){3}\s+' + [regex]::Escape($Hostname) + '(?:\s+.*)?$'
+    $HostsText = [regex]::Replace($HostsText, $Pattern, '').TrimEnd()
+    $Entry = [string]$ServerIp + [char]9 + $Hostname + ' # Vet med clinic host'
+    $HostsText = $HostsText + [Environment]::NewLine + $Entry + [Environment]::NewLine
+    [IO.File]::WriteAllText($HostsFile, $HostsText, (New-Object System.Text.UTF8Encoding($false)))
+    ipconfig.exe /flushdns *> $null
+
+    $ApiUrl = 'https://{0}:{1}/health/ready' -f $Hostname, $Port
+    Write-Host "[Vet med] Checking the clinic API at $ApiUrl ..." -ForegroundColor Cyan
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $Health = Invoke-RestMethod -Uri $ApiUrl -Method Get -TimeoutSec 12
+        if ($Health.status -ne 'ready') {
+            Write-Warning 'The clinic host responded, but the API is not marked ready yet. The server settings were saved.'
+        } else {
+            Write-Host '[PASS] The clinic API is reachable and ready.' -ForegroundColor Green
+        }
+    } catch {
+        Write-Warning "The trusted connection is configured, but the clinic API could not be reached yet: $($_.Exception.Message)"
+        Write-Warning 'Confirm both PCs are on the same Private clinic network and the main PC is running.'
+    }
+
+    Write-Host ''
+    Write-Host '[READY] This PC is configured to connect to the same Vet med clinic database.' -ForegroundColor Green
+    Write-Host 'Open Vet med and sign in with the employee account created by the primary manager.'
+}
+finally {
+    Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+}

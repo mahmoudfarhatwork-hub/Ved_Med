@@ -84,9 +84,9 @@ function Get-ServerIPv4 {
 
 function Set-RestrictedAcl([string]$Path, [switch]$Directory) {
     if ($Directory) {
-        & icacls.exe $Path /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' /T /C | Out-Null
+        & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
     } else {
-        & icacls.exe $Path /inheritance:r /grant:r 'SYSTEM:F' 'Administrators:F' | Out-Null
+        & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
     }
     if ($LASTEXITCODE -ne 0) { throw "Could not secure permissions for $Path." }
 }
@@ -268,6 +268,7 @@ $certDirectory = Join-Path $ServerRoot 'certs'
 $serverCertificate = Join-Path $certDirectory 'vetmed-server.crt.pem'
 $serverKey = Join-Path $certDirectory 'vetmed-server.key.pem'
 $rootCertificate = Join-Path $certDirectory 'vetmed-root-ca.crt.pem'
+$rootDerCertificate = Join-Path $certDirectory 'vetmed-root-ca.cer'
 if (!(Test-Path $serverCertificate) -or !(Test-Path $serverKey) -or !(Test-Path $rootCertificate)) {
     Push-Location $ServerRoot
     try {
@@ -278,10 +279,58 @@ if (!(Test-Path $serverCertificate) -or !(Test-Path $serverKey) -or !(Test-Path 
         Pop-Location
     }
 }
-& icacls.exe $certDirectory /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' /T /C | Out-Null
+$exportRootCertificate = @'
+from pathlib import Path
+import sys
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
+source, destination = map(Path, sys.argv[1:3])
+certificate = x509.load_pem_x509_certificate(source.read_bytes())
+destination.write_bytes(certificate.public_bytes(Encoding.DER))
+'@
+& $VenvPython -c $exportRootCertificate $rootCertificate $rootDerCertificate
+if ($LASTEXITCODE -ne 0 -or !(Test-Path $rootDerCertificate)) { throw 'Could not export the public clinic CA certificate for Windows trust.' }
+
+& icacls.exe $certDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not secure the local certificate private keys.' }
-& certutil.exe -addstore -f Root $rootCertificate *> $null
+& certutil.exe -addstore -f Root $rootDerCertificate *> $null
 if ($LASTEXITCODE -ne 0) { throw 'Could not trust the local Vet med HTTPS certificate on this PC.' }
+
+# The employee package contains only the public CA certificate and clinic
+# endpoint metadata; neither private CA nor server keys ever leave this PC.
+$joinWork = Join-Path $env:TEMP ("VetMed-Join-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $joinWork | Out-Null
+try {
+    Copy-Item -LiteralPath $rootDerCertificate -Destination (Join-Path $joinWork 'vetmed-root-ca.cer')
+    $joinInfo = [ordered]@{
+        version = 1
+        hostname = 'vetmed.local'
+        server_ip = $serverIp
+        api_port = 8765
+    }
+    $joinInfoJson = $joinInfo | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText((Join-Path $joinWork 'clinic.json'), $joinInfoJson, (New-Object System.Text.UTF8Encoding($false)))
+
+    $joinDirectory = Join-Path $env:PUBLIC 'Documents\Vet med'
+    New-Item -ItemType Directory -Force -Path $joinDirectory | Out-Null
+    $joinPackage = Join-Path $joinDirectory 'VetMed-Clinic-Join.zip'
+    Compress-Archive -Path (Join-Path $joinWork '*') -DestinationPath $joinPackage -Force
+    if (!(Test-Path $joinPackage -PathType Leaf)) { throw 'Could not create the employee PC join package.' }
+    & icacls.exe $joinDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set safe read-only permissions on the public clinic join package.' }
+    $joinPackageHash = (Get-FileHash -LiteralPath $joinPackage -Algorithm SHA256).Hash
+    $caHash = (Get-FileHash -LiteralPath $rootDerCertificate -Algorithm SHA256).Hash.ToUpperInvariant()
+    $caPin = $caHash.Substring($caHash.Length - 16)
+    Write-Host ''
+    Write-Host '[CLIENT JOIN PACKAGE]' -ForegroundColor Green
+    Write-Host "File: $joinPackage"
+    Write-Host "CA verification code (last 16 SHA-256 characters): $caPin" -ForegroundColor Yellow
+    Write-Host "Package SHA-256: $joinPackageHash"
+    Write-Host 'Copy this ZIP to a trusted USB drive. Employee PC setup will request it and verify the CA code.'
+}
+finally {
+    Remove-Item -LiteralPath $joinWork -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 $hostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 $hostsText = if (Test-Path $hostsFile) { Get-Content -LiteralPath $hostsFile -Raw } else { '' }

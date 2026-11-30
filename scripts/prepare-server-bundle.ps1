@@ -30,7 +30,8 @@ $ScriptNames = @(
     'install-api-task.ps1',
     'load-server-env.ps1',
     'run-api-service.ps1',
-    'allow-lan-api.ps1'
+    'allow-lan-api.ps1',
+    'join-clinic.ps1'
 )
 foreach ($Name in $ScriptNames) {
     $Source = Join-Path $ScriptsSource $Name

@@ -44,7 +44,8 @@ $RequiredPayload = @(
     'apps\server\requirements.txt',
     'scripts\first-run-local-server.ps1',
     'scripts\install-api-task.ps1',
-    'scripts\run-api-service.ps1'
+    'scripts\run-api-service.ps1',
+    'scripts\join-clinic.ps1'
 )
 foreach ($RelativePath in $RequiredPayload) {
     $PayloadFile = Join-Path $ServerPackage $RelativePath

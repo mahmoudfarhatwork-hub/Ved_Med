@@ -1202,6 +1202,23 @@ def create_invoice(payload: InvoiceCreate, request: Request, user: User = Depend
             "status": existing.status, "duplicate_request": True,
         }
 
+    def recover_integrity_conflict(exc: IntegrityError):
+        db.rollback()
+        if payload.idempotency_key:
+            existing = db.scalar(
+                select(Invoice).where(Invoice.idempotency_key == payload.idempotency_key)
+            )
+            if existing:
+                if existing.request_fingerprint != request_fingerprint:
+                    raise HTTPException(
+                        409, "This idempotency key was already used for a different invoice request"
+                    ) from exc
+                return response_for(existing)
+        raise HTTPException(
+            409,
+            "Invoice creation or stock posting conflicted with another transaction; no partial stock change was committed",
+        ) from exc
+
     if payload.idempotency_key:
         existing = db.scalar(select(Invoice).where(Invoice.idempotency_key == payload.idempotency_key))
         if existing:
@@ -1346,7 +1363,10 @@ def create_invoice(payload: InvoiceCreate, request: Request, user: User = Depend
         status="unpaid",
     )
     db.add(invoice)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        return recover_integrity_conflict(exc)
     finalize_code(invoice, "invoice_code", "INV")
 
     prepared_by_line = {id(entry["line"]): entry for entry in prepared_stock_lines}
@@ -1369,7 +1389,10 @@ def create_invoice(payload: InvoiceCreate, request: Request, user: User = Depend
             base_units_per_sale_unit=prepared["factor"] if prepared else None,
         )
         db.add(invoice_item)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            return recover_integrity_conflict(exc)
 
         if not prepared:
             continue
@@ -1381,7 +1404,10 @@ def create_invoice(payload: InvoiceCreate, request: Request, user: User = Depend
             created_by=user.id,
         )
         db.add(dispense)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            return recover_integrity_conflict(exc)
 
         remaining = prepared["base_quantity"]
         allocations = []
@@ -1440,14 +1466,7 @@ def create_invoice(payload: InvoiceCreate, request: Request, user: User = Depend
     try:
         db.commit()
     except IntegrityError as exc:
-        db.rollback()
-        if payload.idempotency_key:
-            existing = db.scalar(select(Invoice).where(Invoice.idempotency_key == payload.idempotency_key))
-            if existing:
-                if existing.request_fingerprint != request_fingerprint:
-                    raise HTTPException(409, "This idempotency key was already used for a different invoice request") from exc
-                return response_for(existing)
-        raise HTTPException(409, "Invoice creation or stock posting conflicted with another transaction; no partial stock change was committed") from exc
+        return recover_integrity_conflict(exc)
 
     return {
         "id": invoice.id, "invoice_code": invoice.invoice_code,

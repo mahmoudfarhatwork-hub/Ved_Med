@@ -112,6 +112,7 @@ foreach ($path in $requiredSource) {
 
 New-Item -ItemType Directory -Force -Path $InstallRoot, $SecretsRoot, $DataRoot | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $InstallRoot 'apps') | Out-Null
+New-Item -ItemType Directory -Force -Path $ServerRoot, $ScriptsRoot | Out-Null
 # The Windows API runs as SYSTEM. Clinic records, uploaded medical files,
 # logs, and credentials are not directly readable by standard employee accounts.
 Set-RestrictedAcl -Path $InstallRoot -Directory
@@ -132,8 +133,8 @@ catch {
     throw "Could not open the protected setup log at ${SetupLog}: $($_.Exception.Message)"
 }
 
-Copy-Item -LiteralPath (Join-Path $PackageRoot 'apps\server') -Destination (Join-Path $InstallRoot 'apps') -Recurse -Force
-Copy-Item -LiteralPath (Join-Path $PackageRoot 'scripts') -Destination $ScriptsRoot -Recurse -Force
+Copy-Item -Path (Join-Path $PackageRoot 'apps\server\*') -Destination $ServerRoot -Recurse -Force
+Copy-Item -Path (Join-Path $PackageRoot 'scripts\*') -Destination $ScriptsRoot -Recurse -Force
 Set-RestrictedAcl -Path $SecretsRoot -Directory
 
 # Install only the dedicated Vet med PostgreSQL service. Never modify another
@@ -159,6 +160,7 @@ if (!$service) {
     $override = '--mode unattended --unattendedmodeui none --superaccount postgres --superpassword ' +
         $pgSuperPassword + ' --servicepassword ' + $pgSuperPassword +
         ' --servicename ' + $PostgresServiceName +
+        ' --serviceaccount VetMedPostgres' +
         ' --serverport ' + $PostgresPort +
         ' --prefix "' + $PostgresPrefix + '" --enable-components server,commandlinetools --disable-components pgAdmin,stackbuilder'
     Write-Host '[Vet med] Installing the dedicated PostgreSQL 17 service...' -ForegroundColor Cyan

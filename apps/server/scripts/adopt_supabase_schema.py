@@ -54,6 +54,14 @@ def include_baseline_0013_object(obj, name, type_, reflected, compare_to) -> boo
             return False
         if table_name == "inventory_dispenses" and "invoice_item_id" in columns:
             return False
+        # InvoiceItem's forward-reference FKs are installed by migration 0014
+        # rather than ORM metadata because 0001 creates invoice_items before the
+        # inventory tables. Keep those database-enforced constraints exempt from
+        # autogenerate drift checks at both the 0013 baseline and 0014 head.
+        if type_ == "foreign_key_constraint" and table_name == "invoice_items" and columns in (
+            {"inventory_item_id"}, {"unit_conversion_id"}
+        ):
+            return False
     return True
 
 

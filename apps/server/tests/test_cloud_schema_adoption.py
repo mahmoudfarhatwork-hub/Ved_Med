@@ -33,7 +33,19 @@ def test_cloud_schema_adoption_excludes_only_0014_objects_for_0013_baseline():
         invoices.c.id, "id", "column", False, None
     ) is True
 
-    invoice_index = Index("ix_invoice_items_inventory_item_id", Column("inventory_item_id", Integer))
+    invoice_items = Table(
+        "invoice_items", MetaData(),
+        Column("inventory_item_id", Integer),
+        Column("unit_conversion_id", Integer),
+    )
+    invoice_index = Index("ix_invoice_items_inventory_item_id", invoice_items.c.inventory_item_id)
     assert include_baseline_0013_object(
         invoice_index, invoice_index.name, "index", False, None
+    ) is False
+    from sqlalchemy import ForeignKeyConstraint
+    inventory_fk = ForeignKeyConstraint(
+        [invoice_items.c.inventory_item_id], ["inventory_items.id"]
+    )
+    assert include_baseline_0013_object(
+        inventory_fk, inventory_fk.name, "foreign_key_constraint", True, None
     ) is False

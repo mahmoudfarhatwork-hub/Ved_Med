@@ -942,6 +942,17 @@ def test_anesthesia_initial_observation_is_atomic_and_report_respects_module_per
     assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True
 
 
+def _use_temporary_local_storage(tmp_path, monkeypatch):
+    from app import main as main_module
+    from app import storage as storage_module
+
+    data_dir = tmp_path / "vetmed-data"
+    monkeypatch.setattr(main_module, "DATA_DIR", data_dir)
+    monkeypatch.setattr(storage_module, "DATA_DIR", data_dir)
+    storage_module.reset_storage_backend()
+    return data_dir
+
+
 def _sample_profile_png() -> bytes:
     from io import BytesIO
     from PIL import Image
@@ -953,8 +964,7 @@ def _sample_profile_png() -> bytes:
 
 def test_admin_can_upload_replace_view_and_delete_staff_profile_photo(client, admin_headers, tmp_path, monkeypatch):
     from pathlib import Path
-    from app import main as main_module
-    monkeypatch.setattr(main_module, "DATA_DIR", tmp_path / "vetmed-data")
+    data_dir = _use_temporary_local_storage(tmp_path, monkeypatch)
     users = client.get("/api/users", headers=admin_headers)
     assert users.status_code == 200, users.text
     staff = next(row for row in users.json() if row["username"] == "staff")
@@ -1010,8 +1020,7 @@ def test_staff_profile_photo_rejects_mismatched_image_format(client, admin_heade
 
 
 def test_attachment_delete_requires_delete_permission_and_removes_file(client, admin_headers, staff_headers, tmp_path, monkeypatch):
-    from app import main as main_module
-    monkeypatch.setattr(main_module, "DATA_DIR", tmp_path / "vetmed-data")
+    data_dir = _use_temporary_local_storage(tmp_path, monkeypatch)
     owner = client.post("/api/owners", headers=admin_headers, json={"full_name": "Delete File Owner", "phone": "+201055555555"}).json()
     pet = client.post(f"/api/owners/{owner['id']}/pets", headers=admin_headers, json={"name": "Delete File Pet", "species": "Dog"}).json()
     upload = client.post(f"/api/pets/{pet['id']}/attachments", headers=admin_headers,
@@ -1023,7 +1032,7 @@ def test_attachment_delete_requires_delete_permission_and_removes_file(client, a
     with factory() as db:
         record = db.get(Attachment, attachment_id)
         stored = record.stored_name
-    stored_path = main_module.DATA_DIR / "uploads" / stored
+    stored_path = data_dir / "uploads" / stored
     assert stored_path.exists()
 
     denied = client.delete(f"/api/attachments/{attachment_id}", headers=staff_headers)
@@ -1036,8 +1045,7 @@ def test_attachment_delete_requires_delete_permission_and_removes_file(client, a
 
 
 def test_owner_and_pet_profile_photos_can_be_deleted_with_module_permissions(client, admin_headers, tmp_path, monkeypatch):
-    from app import main as main_module
-    monkeypatch.setattr(main_module, "DATA_DIR", tmp_path / "vetmed-data")
+    data_dir = _use_temporary_local_storage(tmp_path, monkeypatch)
     owner = client.post("/api/owners", headers=admin_headers, json={"full_name": "Photo Delete Owner", "phone": "+201066666666"}).json()
     pet = client.post(f"/api/owners/{owner['id']}/pets", headers=admin_headers, json={"name": "Photo Delete Pet", "species": "Cat"}).json()
     png = _sample_profile_png()

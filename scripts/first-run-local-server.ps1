@@ -265,7 +265,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not trust the local Vet med HTTPS certif
 
 $hostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 $hostsText = if (Test-Path $hostsFile) { Get-Content -LiteralPath $hostsFile -Raw } else { '' }
-$hostsText = [regex]::Replace($hostsText, '(?im)^\s*\d{1,3}(?:\.\d{1,3}){3}\s+vetmed\.local\s*
+$hostsText = [regex]::Replace($hostsText, '(?im)^\s*\d{1,3}(?:\.\d{1,3}){3}\s+vetmed\.local\s*$', '')
+$hostsText = $hostsText.TrimEnd() + [Environment]::NewLine + "127.0.0.1 vetmed.local" + [Environment]::NewLine
+[IO.File]::WriteAllText($hostsFile, $hostsText, (New-Object System.Text.UTF8Encoding($false)))
 ipconfig.exe /flushdns *> $null
 
 $firewallRule = Get-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -ErrorAction SilentlyContinue

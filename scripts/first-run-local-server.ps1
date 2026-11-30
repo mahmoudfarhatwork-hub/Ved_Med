@@ -157,6 +157,7 @@ Set-RestrictedAcl -Path $SecretsRoot -Directory
 # PostgreSQL instance or reuse an unknown database cluster.
 $service = Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue
 $superSecretFile = Join-Path $SecretsRoot 'postgres-superuser.secret'
+$serviceSecretFile = Join-Path $SecretsRoot 'postgres-service.secret'
 $appSecretFile = Join-Path $SecretsRoot 'database-app.secret'
 if (!$service) {
     $occupied = New-Object System.Net.Sockets.TcpClient
@@ -172,9 +173,15 @@ if (!$service) {
         [IO.File]::WriteAllText($superSecretFile, (New-Secret), [Text.Encoding]::ASCII)
         Set-RestrictedAcl -Path $superSecretFile
     }
+    if (!(Test-Path $serviceSecretFile)) {
+        [IO.File]::WriteAllText($serviceSecretFile, (New-Secret), [Text.Encoding]::ASCII)
+        Set-RestrictedAcl -Path $serviceSecretFile
+    }
     $pgSuperPassword = (Get-Content -LiteralPath $superSecretFile -Raw).Trim()
+    $pgServicePassword = (Get-Content -LiteralPath $serviceSecretFile -Raw).Trim()
+    if (!$pgServicePassword) { throw 'The protected PostgreSQL service-account credential is empty.' }
     $override = '--mode unattended --unattendedmodeui none --superaccount postgres --superpassword ' +
-        $pgSuperPassword + ' --servicepassword ' + $pgSuperPassword +
+        $pgSuperPassword + ' --servicepassword ' + $pgServicePassword +
         ' --servicename ' + $PostgresServiceName +
         ' --serviceaccount VetMedPostgres' +
         ' --enable_acledit 1' +

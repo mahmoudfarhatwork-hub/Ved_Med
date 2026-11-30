@@ -71,7 +71,6 @@ export default function App() {
 
   useEffect(() => { api.publicClinic().then(value => setClinicProfile(current => ({...current, ...value}))).catch(() => undefined); }, []);
   useEffect(() => {
-    if (getToken()) return;
     let active = true;
     api.bootstrapStatus().then(status => {
       if (!active || !status.setup_required) return;
@@ -615,8 +614,7 @@ export default function App() {
       <label>كلمة مرور قوية<input name="password" type="password" required minLength={12}/></label>
       <button className="primary full" disabled={busy}>{busy ? 'جارٍ الإنشاء…' : 'إنشاء المدير الأول'}</button>
     </form>}
-    <button type="button" className="text-button bootstrap-toggle" onClick={() => {setShowBootstrap(v=>!v);setError('');}}>{showBootstrap ? 'العودة لتسجيل الدخول' : 'إعداد المدير لأول مرة'}</button>
-    <small className="muted">للخادم المحلي استخدم الرمز الموجود على جهاز السيرفر. للخادم السحابي استخدم رمز التهيئة الذي ضبطه مسؤول النشر.</small>
+    {showBootstrap && <small className="muted">{bootstrapTokenRequired ? 'أدخل رمز التهيئة الذي أعدّه مسؤول الخادم السحابي.' : 'هذه خطوة إنشاء المدير الرئيسي الوحيدة لهذه العيادة.'}</small>}
   </section></main>;
 
   return <div className="app-shell">

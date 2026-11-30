@@ -18,6 +18,44 @@ from app.database import Base, engine  # noqa: E402
 from app import models  # noqa: F401,E402
 
 CURRENT_REVISION = "0013_primary_admin_policy"
+LATEST_REVISION = "0014_invoice_inventory_posting"
+
+# Fields and their dependent indexes/constraints introduced only in migration
+# 0014. They are intentionally excluded when validating an un-stamped or
+# 0013 Supabase database, so the baseline can be stamped before Alembic runs
+# 0014. Once the database reports 0014, the full current ORM metadata is checked.
+_BASELINE_0014_COLUMNS = {
+    ("invoices", "idempotency_key"),
+    ("invoices", "request_fingerprint"),
+    ("invoice_items", "inventory_item_id"),
+    ("invoice_items", "unit_conversion_id"),
+    ("invoice_items", "inventory_sku_snapshot"),
+    ("invoice_items", "inventory_name_snapshot"),
+    ("invoice_items", "inventory_unit_label"),
+    ("invoice_items", "base_units_per_sale_unit"),
+    ("inventory_dispenses", "invoice_item_id"),
+}
+_BASELINE_0014_INDEXES = {
+    "ix_invoice_items_inventory_item_id",
+    "ix_invoice_items_unit_conversion_id",
+    "ix_inventory_dispenses_invoice_item_id",
+}
+
+
+def include_baseline_0013_object(obj, name, type_, reflected, compare_to) -> bool:
+    if type_ == "column":
+        return (obj.table.name, name) not in _BASELINE_0014_COLUMNS
+    if type_ == "index" and name in _BASELINE_0014_INDEXES:
+        return False
+    if type_ in {"unique_constraint", "foreign_key_constraint"}:
+        table_name = getattr(getattr(obj, "table", None), "name", None)
+        columns = set(getattr(getattr(obj, "columns", None), "keys", lambda: [])())
+        if table_name == "invoices" and "idempotency_key" in columns:
+            return False
+        if table_name == "inventory_dispenses" and "invoice_item_id" in columns:
+            return False
+    return True
+
 
 _APPEND_ONLY_TRIGGER_ACTION = "EXECUTE FUNCTION vetmed_reject_append_only_mutation()"
 REQUIRED_TRIGGER_EVENTS = {
@@ -114,7 +152,7 @@ def _validate_direct_grants(connection) -> list[str]:
     ]
 
 
-def validate_existing_cloud_schema(connection) -> list[str]:
+def validate_existing_cloud_schema(connection, current_revision: str | None = None) -> list[str]:
     inspector = inspect(connection)
     expected_tables = set(Base.metadata.tables)
     actual_tables = set(inspector.get_table_names(schema="public"))
@@ -132,10 +170,14 @@ def validate_existing_cloud_schema(connection) -> list[str]:
     # The application metadata is the source of truth for every column, key,
     # constraint, and model index. Extra hardening indexes are allowed because
     # they improve FK lookup performance and do not alter application behavior.
-    context = MigrationContext.configure(
-        connection,
-        opts={"compare_type": True, "compare_server_default": True},
-    )
+    baseline_0013 = current_revision in (None, CURRENT_REVISION)
+    context_options = {
+        "compare_type": True,
+        "compare_server_default": True,
+    }
+    if baseline_0013:
+        context_options["include_object"] = include_baseline_0013_object
+    context = MigrationContext.configure(connection, opts=context_options)
     diffs = compare_metadata(context, Base.metadata)
     for diff in blocking_schema_diffs(diffs):
         errors.append("Alembic schema mismatch: " + repr(diff)[:700])
@@ -173,7 +215,14 @@ def main() -> int:
     with engine.connect() as connection:
         connection.execute(text("SET search_path TO public"))
         current = _current_revision(connection)
-        errors.extend(validate_existing_cloud_schema(connection))
+        if current not in (None, CURRENT_REVISION, LATEST_REVISION):
+            print(
+                f"Alembic currently reports unsupported revision {current!r}; "
+                f"expected an unstamped baseline, {CURRENT_REVISION}, or {LATEST_REVISION}.",
+                file=sys.stderr,
+            )
+            return 1
+        errors.extend(validate_existing_cloud_schema(connection, current))
 
     if errors:
         print("Cloud schema adoption FAILED; no Alembic version was changed.", file=sys.stderr)
@@ -182,16 +231,15 @@ def main() -> int:
         return 1
 
     print("Cloud schema validation passed.")
-    if current == CURRENT_REVISION:
-        print(f"Alembic is already at {CURRENT_REVISION}; no change needed.")
+    if current == LATEST_REVISION:
+        print(f"Alembic is already at the current head {LATEST_REVISION}; no change needed.")
         return 0
-    if current is not None:
+    if current == CURRENT_REVISION:
         print(
-            f"Alembic currently reports {current!r}, not the expected baseline "
-            f"{CURRENT_REVISION!r}; refusing to stamp.",
-            file=sys.stderr,
+            f"Alembic is at the validated baseline {CURRENT_REVISION}; "
+            "pending migrations will run next."
         )
-        return 1
+        return 0
     if not args.stamp_current:
         print(
             "No alembic_version table exists. Read-only check complete; "

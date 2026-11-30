@@ -10,3 +10,30 @@ def test_cloud_schema_adoption_allows_only_extra_indexes():
         ("modify_nullable", "public", "users", "is_admin", True, False),
     ]
     assert blocking_schema_diffs(diffs) == diffs[1:]
+
+
+
+def test_cloud_schema_adoption_excludes_only_0014_objects_for_0013_baseline():
+    from sqlalchemy import Column, Integer, MetaData, String, Table, UniqueConstraint, Index
+    from scripts.adopt_supabase_schema import include_baseline_0013_object
+
+    invoices = Table(
+        "invoices", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("idempotency_key", String(64), unique=True),
+        Column("request_fingerprint", String(64)),
+    )
+    assert include_baseline_0013_object(
+        invoices.c.idempotency_key, "idempotency_key", "column", False, None
+    ) is False
+    assert include_baseline_0013_object(
+        invoices.c.request_fingerprint, "request_fingerprint", "column", False, None
+    ) is False
+    assert include_baseline_0013_object(
+        invoices.c.id, "id", "column", False, None
+    ) is True
+
+    invoice_index = Index("ix_invoice_items_inventory_item_id", Column("inventory_item_id", Integer))
+    assert include_baseline_0013_object(
+        invoice_index, invoice_index.name, "index", False, None
+    ) is False

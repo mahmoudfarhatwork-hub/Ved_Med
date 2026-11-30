@@ -308,6 +308,53 @@ async def main_async() -> None:
             "Stock-linked invoice detail did not preserve its item and batch allocation snapshot.",
         )
 
+        # Re-submit one identical invoice request concurrently with the same
+        # key. Both callers must receive the same invoice, while stock is
+        # debited once even when one request reaches the unique constraint race.
+        duplicate_start = asyncio.Event()
+        duplicate_key = f"pg-invoice-duplicate-{suffix}"
+        duplicate_body = {
+            "visit_id": visit_ids[0],
+            "items": [{
+                "description": "Concurrent duplicate idempotency probe",
+                "quantity": "1.000",
+                "unit_price": "3.00",
+                "inventory_item_id": invoice_stock_item_id,
+            }],
+            "discount": "0.00",
+            "idempotency_key": duplicate_key,
+        }
+
+        async def duplicate_invoice_request() -> httpx.Response:
+            await duplicate_start.wait()
+            return await client.post(
+                "/api/finance/invoices", headers=headers, json=duplicate_body
+            )
+
+        duplicate_requests = [
+            asyncio.create_task(duplicate_invoice_request()),
+            asyncio.create_task(duplicate_invoice_request()),
+        ]
+        await asyncio.sleep(0)
+        duplicate_start.set()
+        duplicate_responses = await asyncio.gather(*duplicate_requests)
+        require(
+            sorted(response.status_code for response in duplicate_responses) == [200, 200],
+            "Concurrent identical invoice requests must both resolve successfully; "
+            f"received {[response.status_code for response in duplicate_responses]}, "
+            f"bodies={[response.text[:700] for response in duplicate_responses]}",
+        )
+        duplicate_payloads = [response.json() for response in duplicate_responses]
+        require(
+            duplicate_payloads[0]["id"] == duplicate_payloads[1]["id"],
+            "Concurrent duplicate idempotency requests created different invoices.",
+        )
+        require(
+            sorted(bool(payload.get("duplicate_request")) for payload in duplicate_payloads) == [False, True],
+            "Exactly one concurrent idempotency request must be marked as the duplicate.",
+        )
+        print("PostgreSQL 17 concurrent invoice stock posting + idempotent replay: PASS")
+
         # Exercise invoice payment row locking separately. Two simultaneous
         # 2.00 EGP payments race against a 3.00 EGP service invoice:
         # exactly one payment may be accepted and posted to the cashbook.
@@ -391,8 +438,8 @@ async def main_async() -> None:
         )
         require(invoice_stock_batch is not None, "The invoice-linked stock batch was not found.")
         require(
-            Decimal(invoice_stock_batch.remaining_quantity) == Decimal("3.000"),
-            f"Expected 3.000 invoice-linked tablets after one seven-unit sale, found {invoice_stock_batch.remaining_quantity}.",
+            Decimal(invoice_stock_batch.remaining_quantity) == Decimal("2.000"),
+            f"Expected 2.000 invoice-linked tablets after a seven-unit sale and one idempotent unit sale, found {invoice_stock_batch.remaining_quantity}.",
         )
         invoice_dispense_count = db.scalar(
             select(func.count(InventoryDispense.id)).where(
@@ -401,8 +448,8 @@ async def main_async() -> None:
             )
         )
         require(
-            invoice_dispense_count == 1,
-            f"Expected one invoice dispense record after concurrent sales, found {invoice_dispense_count}.",
+            invoice_dispense_count == 2,
+            f"Expected two invoice dispense records (the competing invoice race and one idempotent request), found {invoice_dispense_count}.",
         )
         invoice_movement_total = db.scalar(
             select(func.coalesce(func.sum(StockMovement.quantity), 0)).where(
@@ -413,70 +460,12 @@ async def main_async() -> None:
         ) or Decimal("0")
         require(
             Decimal(invoice_movement_total) == Decimal("8.000"),
-            f"Expected exactly 8.000 invoice-sourced stock movements (7 + 1 idempotent replay), found {invoice_movement_total}.",
+            f"Expected exactly 8.000 invoice-sourced stock movements (7 + 1 idempotent request), found {invoice_movement_total}.",
         )
-
-        # Same idempotency key submitted concurrently must resolve to one
-        # invoice and one physical stock deduction, not two invoices.
-        duplicate_start = asyncio.Event()
-        duplicate_key = f"pg-invoice-duplicate-{suffix}"
-        duplicate_body = {
-            "visit_id": visit_ids[0],
-            "items": [{
-                "description": "Concurrent duplicate idempotency probe",
-                "quantity": "1.000",
-                "unit_price": "3.00",
-                "inventory_item_id": invoice_stock_item_id,
-            }],
-            "discount": "0.00",
-            "idempotency_key": duplicate_key,
-        }
-
-        async def duplicate_invoice_request() -> httpx.Response:
-            await duplicate_start.wait()
-            return await client.post(
-                "/api/finance/invoices", headers=headers, json=duplicate_body
-            )
-
-        duplicate_requests = [
-            asyncio.create_task(duplicate_invoice_request()),
-            asyncio.create_task(duplicate_invoice_request()),
-        ]
-        await asyncio.sleep(0)
-        duplicate_start.set()
-        duplicate_responses = await asyncio.gather(*duplicate_requests)
-        require(
-            sorted(response.status_code for response in duplicate_responses) == [200, 200],
-            "Concurrent identical invoice requests must both resolve successfully; "
-            f"received {[response.status_code for response in duplicate_responses]}, "
-            f"bodies={[response.text[:700] for response in duplicate_responses]}",
+        duplicate_count = db.scalar(
+            select(func.count(Invoice.id)).where(Invoice.idempotency_key == duplicate_key)
         )
-        duplicate_payloads = [response.json() for response in duplicate_responses]
-        require(
-            duplicate_payloads[0]["id"] == duplicate_payloads[1]["id"],
-            "Concurrent duplicate idempotency requests created different invoices.",
-        )
-        require(
-            sorted(bool(payload.get("duplicate_request")) for payload in duplicate_payloads) == [False, True],
-            "Exactly one of the concurrent idempotency requests must be marked as the duplicate.",
-        )
-        with SessionLocal() as verify_db:
-            duplicate_count = verify_db.scalar(
-                select(func.count(Invoice.id)).where(Invoice.idempotency_key == duplicate_key)
-            )
-            require(duplicate_count == 1, f"Expected one invoice for duplicate key, found {duplicate_count}.")
-            duplicate_movement_total = verify_db.scalar(
-                select(func.coalesce(func.sum(StockMovement.quantity), 0)).where(
-                    StockMovement.item_id == invoice_stock_item_id,
-                    StockMovement.source_type == "invoice",
-                    StockMovement.direction == "out",
-                )
-            ) or Decimal("0")
-            require(
-                Decimal(duplicate_movement_total) == Decimal("8.000"),
-                f"Concurrent idempotency replay changed stock more than once: {duplicate_movement_total}.",
-            )
-        print("PostgreSQL 17 concurrent invoice stock posting + idempotent replay: PASS")
+        require(duplicate_count == 1, f"Expected one invoice for duplicate key, found {duplicate_count}.")
 
         supplier_return = db.get(SupplierReturn, supplier_return_id)
         settlements = db.scalars(

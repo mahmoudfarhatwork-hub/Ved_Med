@@ -3112,3 +3112,76 @@ def test_invoice_stock_shortage_does_not_create_invoice_or_partial_movements(cli
         f"/api/inventory/movements?item_id={item['id']}", headers=admin_headers
     ).json()
     assert not any(row["source_type"] == "invoice" for row in movements)
+
+
+
+def test_invoice_inventory_posting_uses_selected_package_conversion(client, admin_headers):
+    item = _create_inventory_item(
+        client, admin_headers, sku="INV-PACK-001", name="Invoice Package Antibiotic"
+    )
+    conversion_response = client.post(
+        f"/api/inventory/items/{item['id']}/unit-conversions",
+        headers=admin_headers,
+        json={"unit_label": "علبة", "base_units_per_package": "5.000000"},
+    )
+    assert conversion_response.status_code == 200, conversion_response.text
+    conversion = conversion_response.json()
+
+    receipt = client.post(
+        "/api/inventory/receipts",
+        headers=admin_headers,
+        json={
+            "supplier": "Package invoice supplier",
+            "paid": False,
+            "items": [{
+                "inventory_item_id": item["id"],
+                "unit_conversion_id": conversion["id"],
+                "batch_number": "PACKAGE-INVOICE-LOT",
+                "expiry_date": "2027-12-31",
+                "quantity": "2.000",
+                "unit_cost": "10.00",
+            }],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    assert receipt.json()["batches"][0]["quantity"] == "10.000"
+
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices",
+        headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": "Invoice Package Antibiotic (علبة)",
+                "quantity": "2.000",
+                "unit_price": "45.00",
+                "inventory_item_id": item["id"],
+                "unit_conversion_id": conversion["id"],
+            }],
+            "discount": "0",
+            "idempotency_key": "invoice-package-conversion-001",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    allocation = invoice.json()["stock_allocations"][0]
+    assert allocation["sale_unit"] == "علبة"
+    assert allocation["sale_quantity"] == "2.000"
+    assert allocation["base_quantity"] == "10.000"
+    assert allocation["stock_unit"] == item["stock_unit"]
+    assert sum(Decimal(row["quantity"]) for row in allocation["allocations"]) == Decimal("10.000")
+
+    batches = client.get(
+        f"/api/inventory/batches?item_id={item['id']}&include_depleted=true",
+        headers=admin_headers,
+    ).json()
+    assert batches[0]["remaining_quantity"] == "0.000"
+
+    detail = client.get(f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers)
+    assert detail.status_code == 200, detail.text
+    line = detail.json()["items"][0]
+    assert line["inventory_item_id"] == item["id"]
+    assert line["inventory_unit_label"] == "علبة"
+    assert Decimal(line["base_units_per_sale_unit"]) == Decimal("5.000000")
+    assert sum(Decimal(row["quantity"]) for row in line["stock_allocations"]) == Decimal("10.000")
+    assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True

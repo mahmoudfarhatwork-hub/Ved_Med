@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $Installer = (Resolve-Path -LiteralPath $InstallerPath).Path
-$InstallDir = Join-Path $env:LOCALAPPDATA 'Vet med'
+$InstallDir = Join-Path $env:ProgramFiles 'Vet med'
 $Uninstaller = Join-Path $InstallDir 'uninstall.exe'
 
 if (Test-Path -LiteralPath $InstallDir) {
@@ -19,7 +19,15 @@ if (Test-Path -LiteralPath $InstallDir) {
 }
 
 Write-Host "Installing silently: $Installer" -ForegroundColor Cyan
-$InstallProcess = Start-Process -FilePath $Installer -ArgumentList '/S' -Wait -PassThru
+$previousSetupFlag = $env:VETMED_SKIP_SERVER_SETUP
+$env:VETMED_SKIP_SERVER_SETUP = '1'
+try {
+    $InstallProcess = Start-Process -FilePath $Installer -ArgumentList '/S' -Wait -PassThru
+}
+finally {
+    if ($null -eq $previousSetupFlag) { Remove-Item Env:VETMED_SKIP_SERVER_SETUP -ErrorAction SilentlyContinue }
+    else { $env:VETMED_SKIP_SERVER_SETUP = $previousSetupFlag }
+}
 if ($InstallProcess.ExitCode -ne 0) {
     throw "NSIS installer failed with exit code $($InstallProcess.ExitCode)."
 }

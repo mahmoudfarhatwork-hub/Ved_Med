@@ -149,8 +149,8 @@ The three modes are separate deployment choices, not three labels for the same d
 
 | Mode | Database | File storage | API location | Current status |
 |---|---|---|---|---|
-| Local | PostgreSQL on the clinic server | Local protected data directory | FastAPI on the clinic server; clients connect over clinic LAN/HTTPS | Core local API and LAN scripts exist. PostgreSQL must currently be installed/provisioned separately; the Windows desktop installer does not install the server stack. |
-| Cloud | Supabase PostgreSQL | Private Supabase Storage buckets | FastAPI web service on Render | Supabase schema/buckets exist; the feature branch adds the storage adapter, guarded bootstrap and schema-adoption validation. No Render API service or end-to-end deployment has been accepted. |
+| Local | PostgreSQL on the clinic server | Local protected data directory | FastAPI on the clinic server; clients connect over clinic LAN/HTTPS | Core local API and LAN scripts exist. The new `scripts/install-local-server.ps1` entry point can provision PostgreSQL 17 with Docker Compose or use an existing PostgreSQL server, then register the API with Windows Task Scheduler. It is script-led and not a separate signed server EXE; the Windows desktop installer remains the client only. |
+| Cloud | Supabase PostgreSQL | Private Supabase Storage buckets | FastAPI web service on Render | Supabase schema/buckets exist; the Cloud base branch adds the storage adapter, guarded bootstrap and schema-adoption validation; `work/cloud-readiness-2026-11-30` adds HTTPS enforcement, desktop server selection and a corrected Render migration startup command. These commits are still untested and unmerged. No Render API service or end-to-end deployment has been accepted. |
 | Hybrid | Local PostgreSQL as the local-first operational store, with a separately managed cloud counterpart | Local files plus private cloud objects | Local API remains available; cloud API handles remote access/sync | Not implemented. No record-sync engine, conflict-resolution workflow, or source-switch control exists yet. |
 
 ### Cloud foundation currently prepared
@@ -158,7 +158,7 @@ The three modes are separate deployment choices, not three labels for the same d
 - Supabase contains 37 public application tables; RLS is enabled on all 37, with a deny policy for direct `anon`/`authenticated` table access.
 - The required append-only/immutability trigger events are installed and checked by the adoption validator.
 - The three application Storage buckets are private and have explicit file-size/MIME limits.
-- The Cloud feature branch validates bucket privacy/limits, PostgreSQL driver selection, schema compatibility, RLS, direct table grants and trigger-function bindings before it stamps the existing schema at Alembic revision `0013_primary_admin_password_policy`.
+- The Cloud feature branch validates bucket privacy/limits, PostgreSQL driver selection, schema compatibility, RLS, direct table grants and trigger-function bindings before it stamps the existing schema at Alembic revision `0013_primary_admin_policy`.
 - The adoption check is designed to validate the existing schema before stamping; it must not replay historical migrations over the pre-created Supabase schema.
 - Cloud backup endpoints remain disabled until one encrypted backup/restore package contains both the PostgreSQL database and every referenced private Storage object.
 

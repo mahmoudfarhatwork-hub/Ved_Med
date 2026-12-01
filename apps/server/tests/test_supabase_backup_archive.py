@@ -172,6 +172,6 @@ def test_supabase_archive_store_enforces_file_and_total_storage_caps(tmp_path, m
 
 def test_supabase_archive_store_requires_private_bucket_and_chunk_size(monkeypatch):
     store, storage = make_store(monkeypatch)
-    storage.bucket_limit = 1024
+    storage.bucket_limit = 2
     with pytest.raises(BackupArchiveError, match="8 MiB"):
         store.check_read_health()

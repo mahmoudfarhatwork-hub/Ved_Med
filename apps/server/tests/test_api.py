@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.audit import verify_audit_chain
 from app.database import get_db
+from app import main
 from app.main import app
 from app.models import InventoryUnitConversion
 
@@ -21,6 +22,39 @@ def test_health(client):
     assert ready.json()["status"] == "ready"
     assert ready.json()["database"] == "reachable"
     assert ready.json()["storage"] == "writable"
+
+
+def test_backup_download_requires_view_permission_and_is_audited(
+    client, admin_headers, staff_headers, tmp_path, monkeypatch
+):
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    filename = "VetMed_20261201_123456_123456.vmbak"
+    payload = b"encrypted-backup-placeholder"
+    (backup_dir / filename).write_bytes(payload)
+
+    monkeypatch.setattr(main, "BACKUP_DIR", backup_dir)
+    monkeypatch.setattr(main, "BACKUP_DIR_CONFIGURED", True)
+    monkeypatch.setattr(main, "APP_ENV", "development")
+    monkeypatch.setattr(main, "_cloud_backup_is_supported", lambda: True)
+
+    denied = client.get(f"/api/backups/{filename}/download", headers=staff_headers)
+    assert denied.status_code == 403
+
+    response = client.get(f"/api/backups/{filename}/download", headers=admin_headers)
+    assert response.status_code == 200, response.text
+    assert response.content == payload
+    assert filename in response.headers.get("content-disposition", "")
+    assert response.headers.get("cache-control") == "no-store"
+
+    events = client.get("/api/audit/events?limit=100", headers=admin_headers)
+    assert events.status_code == 200, events.text
+    assert any(
+        row.get("action") == "BACKUP_DOWNLOAD"
+        and row.get("entity_type") == "backup"
+        and row.get("entity_id") == filename
+        for row in events.json()
+    )
 
 
 def test_owner_pet_visit_clinical_flow(client, staff_headers):

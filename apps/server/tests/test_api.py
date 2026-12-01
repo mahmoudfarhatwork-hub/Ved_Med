@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import uuid
 
 import pytest
 from sqlalchemy import delete, select, update
@@ -10,7 +11,8 @@ from app.audit import verify_audit_chain
 from app.database import get_db
 from app import main
 from app.main import app
-from app.models import InventoryUnitConversion
+from app.models import InventoryUnitConversion, Owner, SyncInbox, SyncCursor
+from app.main import app
 
 
 def test_health(client):
@@ -3315,3 +3317,147 @@ def test_invoice_inventory_posting_uses_selected_package_conversion(client, admi
     assert Decimal(line["base_units_per_sale_unit"]) == Decimal("5.000000")
     assert sum(Decimal(row["quantity"]) for row in line["stock_allocations"]) == Decimal("10.000")
     assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True
+
+
+def test_sync_peer_pairing_outbox_ack_and_idempotent_inbox(client, admin_headers):
+    peer_uid = str(uuid.uuid4())
+    created = client.post(
+        "/api/sync/peers",
+        headers=admin_headers,
+        json={
+            "peer_node_uid": peer_uid,
+            "display_name": "Cloud node",
+            "allow_push": True,
+            "allow_pull": True,
+        },
+    )
+    assert created.status_code == 200, created.text
+    token = created.json()["token"]
+    assert len(token) >= 48
+    assert "token_hash" not in created.text
+
+    peers = client.get("/api/sync/peers", headers=admin_headers)
+    assert peers.status_code == 200, peers.text
+    local_uid = peers.json()["node_uid"]
+    assert local_uid != peer_uid
+    assert peers.json()["peers"][0]["peer_node_uid"] == peer_uid
+    assert "token_hash" not in peers.text
+    assert token not in peers.text
+
+    with app.state.test_session_factory() as db:
+        owner = Owner(
+            owner_code="OWN-SYNC-API-001",
+            full_name="Sync API Owner",
+            phone="+201000000007",
+        )
+        db.add(owner)
+        db.commit()
+
+    peer_headers = {
+        "Authorization": f"Bearer {token}",
+        "X-VetMed-Sync-Node": peer_uid,
+    }
+    exported = client.get("/api/sync/v1/outbox", headers=peer_headers)
+    assert exported.status_code == 200, exported.text
+    assert exported.json()["source_node_uid"] == local_uid
+    events = exported.json()["events"]
+    assert any(
+        row["entity_type"] == "owners"
+        and row["payload"]["fields"]["owner_code"] == "OWN-SYNC-API-001"
+        for row in events
+    )
+    last_source_id = events[-1]["source_event_id"]
+
+    ack = client.post(
+        "/api/sync/v1/ack",
+        headers=peer_headers,
+        json={"last_event_id": last_source_id},
+    )
+    assert ack.status_code == 200, ack.text
+    empty = client.get("/api/sync/v1/outbox", headers=peer_headers)
+    assert empty.status_code == 200
+    assert empty.json()["events"] == []
+
+    inbound = {
+        "source_event_id": 1,
+        "event_uid": str(uuid.uuid4()),
+        "source_node_uid": peer_uid,
+        "entity_type": "owners",
+        "sync_uid": str(uuid.uuid4()),
+        "revision": 1,
+        "operation": "upsert",
+        "payload": {
+            "source_local_id": 91,
+            "fields": {
+                "owner_code": "OWN-REMOTE-001",
+                "full_name": "Remote Owner",
+                "phone": "+201000000008",
+                "email": None,
+                "address": None,
+                "notes": None,
+                "archived": False,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+        },
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+    }
+    received = client.post(
+        "/api/sync/v1/inbox",
+        headers=peer_headers,
+        json={"events": [inbound]},
+    )
+    assert received.status_code == 200, received.text
+    assert received.json()["accepted"] == 1
+    assert received.json()["status"] == "staged_not_applied"
+
+    duplicate = client.post(
+        "/api/sync/v1/inbox",
+        headers=peer_headers,
+        json={"events": [inbound]},
+    )
+    assert duplicate.status_code == 200, duplicate.text
+    assert duplicate.json()["accepted"] == 0
+    assert duplicate.json()["duplicates"] == 1
+
+    with app.state.test_session_factory() as db:
+        row = db.query(SyncInbox).filter_by(
+            source_node_uid=peer_uid,
+            event_uid=inbound["event_uid"],
+        ).one()
+        assert row.status == "received"
+        assert row.payload["sync_uid"] == inbound["sync_uid"]
+        cursor = db.query(SyncCursor).filter_by(
+            peer_node_uid=peer_uid,
+            direction="pull",
+        ).one()
+        assert cursor.last_event_id == 1
+
+
+def test_sync_transport_rejects_wrong_peer_identity_and_future_ack(client, admin_headers):
+    peer_uid = str(uuid.uuid4())
+    created = client.post(
+        "/api/sync/peers",
+        headers=admin_headers,
+        json={"peer_node_uid": peer_uid, "display_name": "Trusted peer"},
+    )
+    assert created.status_code == 200
+    token = created.json()["token"]
+
+    wrong_identity = client.get(
+        "/api/sync/v1/outbox",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "X-VetMed-Sync-Node": str(uuid.uuid4()),
+        },
+    )
+    assert wrong_identity.status_code == 401
+
+    future_ack = client.post(
+        "/api/sync/v1/ack",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "X-VetMed-Sync-Node": peer_uid,
+        },
+        json={"last_event_id": 999999},
+    )
+    assert future_ack.status_code == 409

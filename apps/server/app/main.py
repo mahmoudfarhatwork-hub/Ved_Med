@@ -65,7 +65,10 @@ from .storage import (
     ATTACHMENTS_BUCKET, PROFILE_PHOTOS_BUCKET, USER_PROFILE_PHOTOS_BUCKET,
     StorageError, StorageObjectNotFound, get_storage_backend,
 )
-from .sync import SYNC_ENTITY_TABLES, get_sync_node_for_session, register_sync_capture
+from .sync import (
+    SYNC_ENTITY_CLASSES, SYNC_ENTITY_TABLES, get_sync_node_for_session,
+    register_sync_capture,
+)
 
 register_sync_capture()
 
@@ -176,7 +179,7 @@ app.add_middleware(
     allow_origins=["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "X-Device-ID", "X-Bootstrap-Token"],
+    allow_headers=["Authorization", "Content-Type", "X-Device-ID", "X-Bootstrap-Token", "X-VetMed-Sync-Node"],
 )
 
 
@@ -389,6 +392,20 @@ def _sync_peer_auth(request: Request, db: Session, *, direction: str) -> SyncPee
     return peer
 
 
+def _sync_peer_can_pull(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> SyncPeer:
+    return _sync_peer_auth(request, db, direction="pull")
+
+
+def _sync_peer_can_push(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> SyncPeer:
+    return _sync_peer_auth(request, db, direction="push")
+
+
 def _sync_cursor_for_peer(db: Session, peer_node_uid: str, direction: str) -> SyncCursor:
     cursor = db.scalar(
         select(SyncCursor)
@@ -516,7 +533,7 @@ def deactivate_sync_peer(
 def export_sync_outbox(
     request: Request,
     limit: int = 200,
-    peer: SyncPeer = Depends(lambda request, db=Depends(get_db): _sync_peer_auth(request, db, direction="pull")),
+    peer: SyncPeer = Depends(_sync_peer_can_pull),
     db: Session = Depends(get_db),
 ):
     limit = max(1, min(int(limit), 500))
@@ -560,7 +577,7 @@ def export_sync_outbox(
 def acknowledge_sync_outbox(
     payload: SyncAckIn,
     request: Request,
-    peer: SyncPeer = Depends(lambda request, db=Depends(get_db): _sync_peer_auth(request, db, direction="pull")),
+    peer: SyncPeer = Depends(_sync_peer_can_pull),
     db: Session = Depends(get_db),
 ):
     node = get_sync_node_for_session(db)
@@ -585,7 +602,7 @@ def acknowledge_sync_outbox(
 def receive_sync_inbox(
     payload: SyncInboxBatchIn,
     request: Request,
-    peer: SyncPeer = Depends(lambda request, db=Depends(get_db): _sync_peer_auth(request, db, direction="push")),
+    peer: SyncPeer = Depends(_sync_peer_can_push),
     db: Session = Depends(get_db),
 ):
     encoded_size = len(payload.model_dump_json().encode("utf-8"))
@@ -611,7 +628,7 @@ def receive_sync_inbox(
         if event_payload.operation == "upsert":
             if not isinstance(fields, dict):
                 raise HTTPException(422, "Upsert events require a fields object")
-            model = next((item for item in __import__("app.sync", fromlist=["SYNC_ENTITY_CLASSES"]).SYNC_ENTITY_CLASSES if item.__tablename__ == event_payload.entity_type), None)
+            model = next((item for item in SYNC_ENTITY_CLASSES if item.__tablename__ == event_payload.entity_type), None)
             allowed = {column.key for column in model.__table__.columns if not column.primary_key} if model else set()
             if set(fields) - allowed:
                 raise HTTPException(422, "Sync event contains unsupported model fields")

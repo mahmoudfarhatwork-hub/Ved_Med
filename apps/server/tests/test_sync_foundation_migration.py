@@ -68,3 +68,32 @@ def test_0015_sync_foundation_backfills_stable_ids_without_creating_outbox_event
         assert len(nodes) == 1 and nodes[0][0] == 1 and nodes[0][1]
     finally:
         engine.dispose()
+
+
+def test_0016_sync_peer_transport_adds_peer_tokens_and_inbox_payload_columns(
+    tmp_path, monkeypatch
+):
+    from app import config as app_config
+
+    database_url = f"sqlite:///{tmp_path / 'sync-peer-migration.db'}"
+    monkeypatch.setattr(app_config, "DATABASE_URL", database_url)
+    cfg = _config(database_url)
+    command.upgrade(cfg, "0015_sync_foundation")
+    command.upgrade(cfg, "head")
+
+    engine = create_engine(database_url)
+    try:
+        inspector = inspect(engine)
+        assert inspector.has_table("sync_peers")
+        inbox_columns = {item["name"] for item in inspector.get_columns("sync_inbox")}
+        assert {"source_event_id", "payload"} <= inbox_columns
+        peer_columns = {item["name"] for item in inspector.get_columns("sync_peers")}
+        assert {
+            "peer_node_uid", "display_name", "token_hash",
+            "allow_push", "allow_pull", "is_active",
+        } <= peer_columns
+        assert "uq_sync_inbox_source_event_id" in {
+            item["name"] for item in inspector.get_indexes("sync_inbox")
+        }
+    finally:
+        engine.dispose()

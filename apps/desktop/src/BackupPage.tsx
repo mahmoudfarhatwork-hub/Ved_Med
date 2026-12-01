@@ -99,7 +99,9 @@ export default function BackupPage({canCreate,canVerify}:{canCreate:boolean;canV
     {!snapshot.configured && <div className="notice warning backup-config-notice">
       <b>إعداد وجهة النسخ مطلوب قبل الاستخدام</b>
       {remoteBackupStore ? <>
-        <p>اضبط متغيرات S3-compatible على الخادم فقط، ولا تضع مفاتيح الوصول داخل Desktop أو GitHub.</p>
+        {snapshot.backup_supported === false
+          ? <p>خادم Cloud لا يحتوي أدوات PostgreSQL 17 المطلوبة للنسخ والاستعادة، أو أن موصل قاعدة البيانات غير جاهز.</p>
+          : <p>اضبط متغيرات S3-compatible على الخادم فقط، ولا تضع مفاتيح الوصول داخل Desktop أو GitHub.</p>}
         <pre>VETMED_BACKUP_STORAGE_BACKEND=s3
 VETMED_BACKUP_S3_ENDPOINT_URL=https://ACCOUNT_ID.r2.cloudflarestorage.com
 VETMED_BACKUP_S3_BUCKET=your-private-bucket

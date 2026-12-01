@@ -288,3 +288,27 @@ def test_cloud_backup_manifest_rejects_non_integer_object_sizes(tmp_path):
         cloud_backup._validated_supabase_manifest(
             payload, {"files": [{"path": relative_path}]}
         )
+
+
+def test_cloud_restore_requires_explicit_confirmation_before_touching_cloud(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    backup = tmp_path / "existing.vmbak"
+    backup.write_bytes(b"not-read-without-confirmation")
+
+    def unexpected_backup(*args, **kwargs):
+        raise AssertionError("A recovery snapshot must not start before confirmation")
+
+    monkeypatch.setattr(
+        cloud_backup, "create_supabase_backup", unexpected_backup
+    )
+    with pytest.raises(RuntimeError, match="destructive"):
+        cloud_backup.restore_supabase_backup(
+            backup,
+            "postgresql+psycopg://postgres:secret@localhost:5432/vetmed",
+            "Long-Backup-Passphrase-2026",
+            False,
+            _FakeSupabaseStorage(),
+        )

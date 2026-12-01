@@ -176,17 +176,15 @@ https://vetmed.local:8765/health/ready
 
 ## 8. حالة البناء والاختبارات الحالية
 
-آخر نسخة مرشحة للتجربة هي `0.4.21` على المستودع الاحتياطي `mahmoudfarhatwork-hub/Ved_Med`، والفرع `work/cloud-readiness-2026-11-30`.
+**آخر مثبت متاح:** `Vet.med_0.4.21_x64-setup.exe` من [Draft Release المرتبط بـPR #2](https://github.com/mahmoudfarhatwork-hub/Ved_Med/releases/tag/untagged-8c3a8c223826781d28ef). هذا ملف اختبار قديم نسبيًا، مبني من commit `7572bf56cc83f49701314224c5a71eaa979dc8a0` على الفرع `work/cloud-readiness-2026-11-30`، ولا يحتوي تغييرات فرع `work/cloud-backup-restore-2026-12-01`.
 
 - PR #2 مفتوح كـ Draft ولم يُدمج.
-- CI رقم [46437886662](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46437886662) اجتاز 6/6 بوابات على commit `f840b85e9b527f372d1967acc27d184701a40c64`.
-- 129 اختبار Backend ناجح.
-- PostgreSQL 17 migrations/append-only، concurrency، encrypted backup/restore اجتازت.
-- Windows NSIS build + install/launch/uninstall smoke test اجتازت.
-- مثبت الاختبار موجود في [Draft Release](https://github.com/mahmoudfarhatwork-hub/Ved_Med/releases/tag/untagged-2d1b9e244f686130e00b).
-- ملف `Vet.med_0.4.21_x64-setup.exe` بحجم 2,056,375 بايت. SHA-256: `7875db174ebbdf387f61d053c8721b352c2469f63e8e93df4685d6a0e2337ee0`.
+- آخر CI مكتمل [Run #38](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46540584841) اجتاز 6/6 مهام على commit السابق.
+- تضمنت المهام نجاح Backend/Migrations، Desktop Build، PostgreSQL 17 migration، concurrent inventory/finance، encrypted backup/restore، وWindows NSIS install/launch/uninstall.
+- ملف EXE الحالي لا يُعد النسخة الجديدة المنتظرة، ولا يثبت جاهزية Local first-run أو Cloud/R2/Hybrid المضافة في فرعنا الحالي.
+- رأس فرع التطوير الحالي `7e13e33c7708008b295ff9b85f545d1f8725e4ab` لم يُشغّل عليه CI بعد، ولا يوجد EXE مبني منه.
 
-**مهم:** المثبت هو برنامج Desktop client فقط، ولا يثبت PostgreSQL أو FastAPI server. لا تستخدم بيانات مرضى أو بيانات مالية حقيقية؛ نجاح CI لا يثبت قبول شبكة العيادة.
+**مهم:** لا تعتمد على ملف 0.4.21 القديم لتجربة التثبيت التلقائي الجديد. انتظر المثبت الذي سيُبنى من فرع التطوير بعد تشغيل CI واجتيازه؛ اختبار الأجهزة داخل العيادة سيأتي بعد ذلك.
 
 ## 9. سيناريو قبول الفاتورة والمخزون
 
@@ -205,10 +203,11 @@ https://vetmed.local:8765/health/ready
 ## 10. ما لم يُعتمد بعد
 
 - تجربة Local الفعلية على Windows 10/11 وLAN بجهازين.
-- TLS وشهادة موثوقة وFirewall وACLs على أجهزة العيادة.
-- Cloud FastAPI end-to-end ورفع/تنزيل Storage من Desktop.
-- Cloud backup/restore الكامل لقاعدة البيانات والمرفقات.
-- Hybrid sync/conflict handling/automatic failover.
+- Cloud API منشور ومتصل فعليًا بـSupabase، وتجربة login/bootstrap وعمليات Storage من Desktop.
+- ضبط Bucket R2 ومفاتيحه على الخادم؛ خيار S3/R2 موجود في الكود فقط ولم يُنشأ المورد.
+- اختبار Cloud backup/restore عمليًا على staging؛ مسار الاستعادة مدمّر ويظل عبر أداة الخادم بعد إيقاف API.
+- Hybrid: الموجود حاليًا أساس هويات وOutbox/Inbox وواجهات نقل تستقبل الأحداث في قائمة انتظار فقط. لا توجد مزامنة ثنائية الاتجاه تطبق البيانات تلقائيًا، ولا محرك تعارضات أو UI مراجعة مدير.
+- Cutover وFailover والعودة الآمنة بين Local وCloud.
 - اختبار استعادة من وسيط منفصل وقبول العيادة.
 
 لا تعتبر النسخة معتمدة للإنتاج حتى تغلق هذه البنود ويعتمدها مسؤول العيادة.

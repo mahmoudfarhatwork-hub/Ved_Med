@@ -167,3 +167,10 @@ def test_backup_extractor_rejects_path_traversal(tmp_path):
     with pytest.raises(ValueError, match="Unsafe path"):
         _extract_verified_tar(archive_path, tmp_path / "extracted")
     assert not (tmp_path / "escape.txt").exists()
+
+
+def test_postgresql_restore_and_rollback_are_single_transaction():
+    import inspect
+
+    source = inspect.getsource(backup_tool.restore_backup)
+    assert source.count('"--single-transaction"') == 2

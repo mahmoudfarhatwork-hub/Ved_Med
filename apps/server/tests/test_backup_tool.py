@@ -288,3 +288,27 @@ def test_postgresql_restore_and_rollback_are_single_transaction():
 
     source = inspect.getsource(backup_tool.restore_backup)
     assert source.count('"--single-transaction"') == 2
+
+
+def test_backup_refuses_insufficient_destination_space_without_publishing_partial_archive(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    (payload / "records.txt").write_text("clinic backup payload", encoding="utf-8")
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    output = destination / "VetMed_20261201_123456_123456.vmbak"
+
+    monkeypatch.setattr(
+        backup_tool.shutil,
+        "disk_usage",
+        lambda _path: SimpleNamespace(total=1024, used=1024, free=0),
+    )
+
+    with pytest.raises(RuntimeError, match="Insufficient free space on the backup destination"):
+        backup_tool.pack_backup(PASSPHRASE, payload, output)
+
+    assert not output.exists()
+    assert list(destination.glob(f".{output.name}.*.tmp")) == []
+

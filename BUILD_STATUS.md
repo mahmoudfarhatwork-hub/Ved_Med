@@ -7,7 +7,7 @@
 **النسخة التالية المستهدفة بعد اكتمال المراجعة ونجاح CI:** `0.4.22` (مخططة فقط؛ لم تُبنَ بعد)  
 **الحالة:** Local auto-setup, Cloud backup/restore, S3/R2 archive storage, and the first Hybrid sync foundation are under development; not production-certified and the new branch has not been CI-tested.
 
-**رأس الفرع الحالي:** `1a075432df161921f96dabb8033566e9a5918c34` — متقدم 75 commit عن `main` دون commits خلفه. لم يُفتح PR لهذا الفرع بعد.
+**رأس الفرع الحالي:** `7a6d36b5169c82f04c45c392d0b03a432271552f` — متقدم 76 commit عن `main` دون commits خلفه. لم يُفتح PR لهذا الفرع بعد.
 
 ## الحالة التنفيذية
 
@@ -88,14 +88,21 @@
 
 ## Hybrid / Sync / Failover
 
-غير منفذة بعد:
-- Outbox للأحداث وSync cursors وretry/backoff وidempotent replay.
-- معرفات ثابتة ومصدر/إصدار السجل وtombstones.
-- مزامنة ملفات مع checksums واستكمال النقل عند الانقطاع.
-- شاشة تعارضات ومراجعة المدير، خاصة للماليات والمخزون والملفات الطبية.
-- Cutover مضبوط بين Local وCloud، ومنع split-brain، وrollback وautomatic failover.
+**المنفذ برمجيًا كأساس فقط — لم يُختبر ولم يبدأ نقل بيانات فعلي:**
+- UUID ثابتة للسجلات وNode ID مستقل لكل قاعدة.
+- Transactional Outbox وInbox وcursors وtombstones وسجل تعارضات.
+- تسجيل Peer بمفتاح bearer عشوائي لا يُحفظ إلا كـhash.
+- Endpoints لسحب الأحداث وتأكيدها واستقبالها مع منع التكرار والفجوات وإعادة استخدام الحدث بمحتوى مختلف.
+- الأحداث الواردة تُحفظ في inbox بحالة received فقط؛ لا يتم تطبيقها على بيانات العيادة.
 
-لا تبدأ هذه المرحلة قبل اكتمال Local وCloud backup/restore.
+**غير منفذ بعد:**
+- عميل/عامل نقل فعلي يتصل بالعقد الأخرى تلقائيًا ويعيد المحاولة مع backoff.
+- تطبيق الأحداث الواردة وترتيب علاقات FK وmapping حسابات الموظفين.
+- مزامنة المرفقات والصور مع checksums والاستكمال بعد انقطاع الاتصال.
+- واجهة تعارضات وموافقة المدير، خاصة للماليات والمخزون والملفات الطبية.
+- مزامنة ثنائية الاتجاه تعمل فعليًا، وCutover/Failover ومنع split-brain والرجوع الآمن.
+
+لا تُفعّل المزامنة على بيانات حقيقية قبل اجتياز اختبارات Cloud وLocal ثم اختبار staging.
 
 ## الأعمال التالية حسب ترتيب الأولوية
 

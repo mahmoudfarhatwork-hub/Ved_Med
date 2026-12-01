@@ -312,3 +312,44 @@ def test_cloud_restore_requires_explicit_confirmation_before_touching_cloud(
             False,
             _FakeSupabaseStorage(),
         )
+
+
+
+def test_cloud_restore_uploads_recovery_snapshot_before_applying_restore(tmp_path, monkeypatch):
+    backup = tmp_path / "incoming.vmbak"
+    backup.write_bytes(b"encrypted-source")
+    recovery = tmp_path / "recovery.vmbak"
+    recovery.write_bytes(b"encrypted-pre-restore-snapshot")
+    events = []
+
+    monkeypatch.setattr(cloud_backup, "decrypt_backup", lambda *args, **kwargs: {"files": []})
+    monkeypatch.setattr(cloud_backup, "verify_supabase_backup_payload", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(
+        cloud_backup, "create_supabase_backup",
+        lambda *args, **kwargs: recovery,
+    )
+    monkeypatch.setattr(cloud_backup, "coordinated_backup_lock", lambda *args: nullcontext())
+    monkeypatch.setattr(
+        cloud_backup, "_apply_supabase_backup_payload",
+        lambda *args, **kwargs: events.append("restore_applied"),
+    )
+
+    class _Storage(_FakeSupabaseStorage):
+        def check_health(self):
+            events.append("storage_checked")
+
+    def persist_recovery(path):
+        assert path == recovery
+        events.append("recovery_uploaded")
+
+    result = cloud_backup.restore_supabase_backup(
+        backup,
+        "postgresql+psycopg://postgres:secret@localhost:5432/vetmed",
+        "Long-Backup-Passphrase-2026",
+        True,
+        _Storage(),
+        recovery_snapshot_callback=persist_recovery,
+    )
+
+    assert result == recovery
+    assert events == ["storage_checked", "recovery_uploaded", "restore_applied"]

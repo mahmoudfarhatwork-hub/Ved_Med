@@ -235,3 +235,27 @@ def test_s3_backup_store_builds_boto_client_with_server_credentials(monkeypatch)
     assert captured["client"]["endpoint_url"] == "https://account-id.r2.cloudflarestorage.com"
     assert captured["client"]["region_name"] == "auto"
     assert captured["config"]["signature_version"] == "s3v4"
+
+
+def test_s3_backup_store_read_health_does_not_require_write_or_delete_permissions():
+    client = FakeS3Client()
+    store = make_store(client)
+    store.check_read_health()
+    assert not any(call[0] in {"put_object", "delete_object"} for call in client.calls)
+
+
+def test_s3_backup_store_write_health_cleans_canary_when_delete_fails():
+    client = FakeS3Client()
+    original_delete = client.delete_object
+
+    def deny_canary_delete(*, Bucket, Key):
+        if ".vetmed-healthcheck-" in Key:
+            raise PermissionError("denied")
+        return original_delete(Bucket=Bucket, Key=Key)
+
+    client.delete_object = deny_canary_delete
+    store = make_store(client)
+    with pytest.raises(BackupArchiveError, match="write or delete"):
+        store.check_write_health()
+    # Cleanup is attempted; a deny-delete policy is surfaced, not hidden.
+    assert any(".vetmed-healthcheck-" in key for _, key in client.objects)

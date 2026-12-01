@@ -110,30 +110,44 @@ class S3CompatibleBackupStore:
     def destination(self) -> str:
         return f"s3://{self.bucket}/{self.prefix}"
 
-    def check_health(self) -> None:
-        client = self._client_instance()
-        key = self.prefix + ".vetmed-healthcheck-" + uuid.uuid4().hex
+    def check_read_health(self) -> None:
         try:
+            client = self._client_instance()
             client.head_bucket(Bucket=self.bucket)
             client.list_objects_v2(Bucket=self.bucket, Prefix=self.prefix, MaxKeys=1)
-            # A read-only bucket is not a valid backup destination. Verify the
-            # exact put/delete permissions required by real encrypted archives,
-            # then remove the harmless canary even when a later check fails.
+        except Exception:
+            raise BackupArchiveError(
+                "The configured backup bucket is unavailable or list access was denied"
+            ) from None
+
+    def check_write_health(self) -> None:
+        self.check_read_health()
+        client = self._client_instance()
+        key = self.prefix + ".vetmed-healthcheck-" + uuid.uuid4().hex
+        created = False
+        try:
             client.put_object(
                 Bucket=self.bucket,
                 Key=key,
                 Body=b"vetmed-backup-storage-healthcheck",
                 ContentType="application/octet-stream",
             )
+            created = True
             client.delete_object(Bucket=self.bucket, Key=key)
+            created = False
         except Exception:
-            try:
-                client.delete_object(Bucket=self.bucket, Key=key)
-            except Exception:
-                pass
+            if created:
+                try:
+                    client.delete_object(Bucket=self.bucket, Key=key)
+                except Exception:
+                    pass
             raise BackupArchiveError(
-                "The configured backup bucket is unavailable or lacks required list, write, or delete permissions"
+                "The configured backup bucket lacks required write or delete permissions"
             ) from None
+
+    def check_health(self) -> None:
+        """Backward-compatible full write/read/delete check."""
+        self.check_write_health()
 
     def list_backups(self) -> list[dict]:
         try:

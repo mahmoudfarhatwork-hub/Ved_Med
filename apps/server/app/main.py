@@ -400,7 +400,10 @@ def _require_backup_storage(*, require_write: bool = True):
     if BACKUP_STORAGE_BACKEND == "s3":
         store = _get_s3_backup_store()
         try:
-            store.check_health()
+            if require_write:
+                store.check_write_health()
+            else:
+                store.check_read_health()
         except BackupArchiveError as exc:
             raise HTTPException(503, str(exc)) from exc
         return store
@@ -439,7 +442,7 @@ def list_backups(user: User = Depends(require_permission("backups.view"))):
         if configured and backup_supported:
             try:
                 store = _get_s3_backup_store()
-                store.check_health()
+                store.check_read_health()
                 items = store.list_backups()
                 available = writable = True
                 destination = store.destination

@@ -47,7 +47,7 @@ from .models import (
     InventoryItem, InventoryDispense, InventoryReceipt, InventoryUnitConversion, SupplierCreditSettlement, SupplierReturn, SupplierReturnLine, StockMovement, ClinicProfile, Invoice, InvoiceItem, LoginAttempt,
     Owner, Payment, Pet, Prescription, ProcedureRecord, ProfilePhoto, User, UserPermission,
     UserProfilePhoto, Vaccination, Visit, VitalSign, SyncNode, SyncPeer, SyncInbox,
-    SyncOutbox, SyncCursor,
+    SyncOutbox, SyncCursor, SyncConflict,
 )
 from .schemas import (
     AnesthesiaObservationIn, AnesthesiaRecordCreateIn, AnesthesiaRecordIn, AnesthesiaRecordOut, BootstrapIn, ClinicProfileUpdate, DiagnosisIn, DiagnosticTestIn, DischargeIn, FollowUpIn, HospitalizationIn,
@@ -457,6 +457,51 @@ def _sync_cursor_for_peer(db: Session, peer_node_uid: str, direction: str) -> Sy
     if cursor is None:
         raise RuntimeError("Could not initialize the sync cursor for this peer")
     return cursor
+
+
+@app.get("/api/sync/status")
+def sync_status(
+    user: User = Depends(require_permission("sync.view")),
+    db: Session = Depends(get_db),
+):
+    """Expose truthful sync queue health; inbound events are staged, not applied."""
+    node = get_sync_node_for_session(db)
+    peer_count = db.scalar(select(func.count(SyncPeer.id))) or 0
+    active_peer_count = db.scalar(
+        select(func.count(SyncPeer.id)).where(SyncPeer.is_active.is_(True))
+    ) or 0
+    outbox_pending = db.scalar(
+        select(func.count(SyncOutbox.id)).where(SyncOutbox.published_at.is_(None))
+    ) or 0
+    outbox_published = db.scalar(
+        select(func.count(SyncOutbox.id)).where(SyncOutbox.published_at.is_not(None))
+    ) or 0
+    open_conflicts = db.scalar(
+        select(func.count(SyncConflict.id)).where(SyncConflict.status == "open")
+    ) or 0
+    inbox_counts = {key: 0 for key in ("received", "applied", "conflict", "rejected")}
+    for status_value, count_value in db.execute(
+        select(SyncInbox.status, func.count(SyncInbox.id)).group_by(SyncInbox.status)
+    ).all():
+        if status_value in inbox_counts:
+            inbox_counts[status_value] = int(count_value)
+    latest_outbox_at = db.scalar(select(func.max(SyncOutbox.occurred_at)))
+    latest_peer_seen_at = db.scalar(select(func.max(SyncPeer.last_seen_at)))
+    db.commit()
+    return {
+        "node_uid": node.node_uid,
+        "node_name": node.node_name,
+        "created_at": node.created_at,
+        "peer_count": int(peer_count),
+        "active_peer_count": int(active_peer_count),
+        "outbox_pending": int(outbox_pending),
+        "outbox_published": int(outbox_published),
+        "inbox_counts": inbox_counts,
+        "open_conflicts": int(open_conflicts),
+        "latest_outbox_at": latest_outbox_at,
+        "latest_peer_seen_at": latest_peer_seen_at,
+        "transport_mode": "staging_only",
+    }
 
 
 @app.get("/api/sync/peers")

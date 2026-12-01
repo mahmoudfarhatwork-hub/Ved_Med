@@ -6,12 +6,13 @@ import UsersPage from './UsersPage';
 import FinancePage from './FinancePage';
 import InventoryPage from './InventoryPage';
 import BackupPage from './BackupPage';
+import SyncPage from './SyncPage';
 import ClinicalEntryPanel from './ClinicalEntryPanel';
 import ClinicalRecordsPanel from './ClinicalRecordsPanel';
 import ClinicSettingsPage from './ClinicSettingsPage';
 import PatientTimeline from './PatientTimeline';
 
-type Section = 'overview' | 'owners' | 'cases' | 'audit' | 'users' | 'finance' | 'inventory' | 'backups' | 'settings';
+type Section = 'overview' | 'owners' | 'cases' | 'audit' | 'users' | 'finance' | 'inventory' | 'sync' | 'backups' | 'settings';
 
 function ErrorNotice({ children }: {children: ReactNode}) {
   return <div className="notice error" role="alert">{children}</div>;
@@ -26,7 +27,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [permissionsReady, setPermissionsReady] = useState(false);
   const [serverOnline, setServerOnline] = useState(false);
-  const [serverStorageBackend, setServerStorageBackend] = useState<'local' | 'supabase' | null>(null);
+  const [serverStorageBackend, setServerStorageBackend] = useState<'local' | 'supabase' | 's3' | 'disabled' | null>(null);
   const [error, setError] = useState('');
   const [owners, setOwners] = useState<Owner[]>([]);
   const [ownersLoading, setOwnersLoading] = useState(false);
@@ -629,6 +630,7 @@ export default function App() {
         {can('users.view') && <button type="button" className={section === 'users' ? 'nav active' : 'nav'} onClick={() => navigate('users')}><span>♙</span> المستخدمون والصلاحيات</button>}
         {can('finance.view') && <button type="button" className={section === 'finance' ? 'nav active' : 'nav'} onClick={() => navigate('finance')}><span>💰</span> المالية</button>}
         {can('inventory.view') && <button type="button" className={section === 'inventory' ? 'nav active' : 'nav'} onClick={() => navigate('inventory')}><span>💊</span> المخزون والأدوية</button>}
+        {can('sync.view') && <button type="button" className={section === 'sync' ? 'nav active' : 'nav'} onClick={() => navigate('sync')}><span>⇄</span> المزامنة والأجهزة</button>}
         {can('backups.view') && <button type="button" className={section === 'backups' ? 'nav active' : 'nav'} onClick={() => navigate('backups')}><span>▣</span> النسخ الاحتياطي</button>}
         {can('clinic.manage') && <button type="button" className={section === 'settings' ? 'nav active' : 'nav'} onClick={() => navigate('settings')}><span>⚙</span> إعدادات العيادة</button>}
       </nav>
@@ -636,13 +638,13 @@ export default function App() {
     </aside>
     {mobileNavOpen && <button type="button" className="mobile-nav-backdrop" aria-label="إغلاق القائمة" onClick={() => setMobileNavOpen(false)} />}
     <main className="main-area">
-      <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label={mobileNavOpen ? "إغلاق القائمة" : "فتح القائمة"} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(v => !v)}><span aria-hidden="true">{mobileNavOpen ? '×' : '☰'}</span></button><div><span className="crumb">Vet med / </span><b>{section === 'overview' ? 'نظرة عامة' : section === 'owners' ? 'أصحاب الحيوانات' : section === 'cases' ? 'الملفات الطبية' : section === 'audit' ? 'سجل التدقيق' : section === 'users' ? 'المستخدمون والصلاحيات' : section === 'inventory' ? 'المخزون والأدوية' : section === 'backups' ? 'النسخ الاحتياطي والاستعادة' : section === 'settings' ? 'إعدادات العيادة' : 'المالية'}</b></div><div className="top-meta"><span className={serverOnline ? "status-dot" : "status-dot offline"}></span> {serverOnline ? (serverStorageBackend === 'supabase' ? "متصل — Supabase Storage" : "متصل — Local Storage") : "الخادم غير متصل"} <span className="top-divider"></span><span>{new Date().toLocaleDateString('ar-EG')}</span></div></header>
+      <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label={mobileNavOpen ? "إغلاق القائمة" : "فتح القائمة"} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(v => !v)}><span aria-hidden="true">{mobileNavOpen ? '×' : '☰'}</span></button><div><span className="crumb">Vet med / </span><b>{section === 'overview' ? 'نظرة عامة' : section === 'owners' ? 'أصحاب الحيوانات' : section === 'cases' ? 'الملفات الطبية' : section === 'audit' ? 'سجل التدقيق' : section === 'users' ? 'المستخدمون والصلاحيات' : section === 'inventory' ? 'المخزون والأدوية' : section === 'sync' ? 'المزامنة والأجهزة' : section === 'backups' ? 'النسخ الاحتياطي والاستعادة' : section === 'settings' ? 'إعدادات العيادة' : 'المالية'}</b></div><div className="top-meta"><span className={serverOnline ? "status-dot" : "status-dot offline"}></span> {serverOnline ? (serverStorageBackend === 'supabase' ? "API متصل · أرشيف Supabase" : serverStorageBackend === 's3' ? "API متصل · أرشيف S3/R2" : serverStorageBackend === 'disabled' ? "API متصل · النسخ معطلة" : "API متصل · أرشيف محلي") : "الخادم غير متصل"} <span className="top-divider"></span><span>{new Date().toLocaleDateString('ar-EG')}</span></div></header>
       <div className="content">
         {error && <ErrorNotice>{error}</ErrorNotice>}
         <div className="page-transition" key={section}>
         {section === 'overview' && <>
           <div className="page-heading"><div><p className="eyebrow">CLINIC OVERVIEW</p><h1>مرحبًا، {user.full_name.split(' ')[0]}</h1><p className="muted">ملخص سريع لحركة العيادة والملفات المسجلة.</p></div>{can('owners.create') && <button type="button" className="primary" onClick={() => {navigate('owners'); setShowOwnerForm(true);}}>＋ إضافة مالك جديد</button>}</div>
-          <div className="stats-grid"><div className="stat-card"><span>إجمالي المالكين الظاهرين</span><strong>{owners.length}</strong><small>حسب صلاحيات حسابك</small></div><div className="stat-card"><span>حالة النظام</span><strong className={serverOnline ? "online-text" : "offline-text"}>{serverOnline ? "متصل" : "غير متصل"}</strong><small>{serverOnline ? (serverStorageBackend === 'supabase' ? "API السحابي يستجيب" : "API المحلي يستجيب") : "تعذر الوصول إلى API"}</small></div><div className="stat-card"><span>نوع التخزين</span><strong>{serverOnline && serverStorageBackend === 'supabase' ? "Cloud" : "Local / LAN"}</strong><small>{serverOnline && serverStorageBackend === 'supabase' ? "المرفقات محفوظة في Supabase Storage" : "الملفات محفوظة على خادم العيادة"}</small></div></div>
+          <div className="stats-grid"><div className="stat-card"><span>إجمالي المالكين الظاهرين</span><strong>{owners.length}</strong><small>حسب صلاحيات حسابك</small></div><div className="stat-card"><span>حالة النظام</span><strong className={serverOnline ? "online-text" : "offline-text"}>{serverOnline ? "متصل" : "غير متصل"}</strong><small>{serverOnline ? (serverStorageBackend === 'supabase' ? "API السحابي يستجيب" : "API المحلي يستجيب") : "تعذر الوصول إلى API"}</small></div><div className="stat-card"><span>وجهة النسخ الاحتياطي</span><strong>{serverOnline ? (serverStorageBackend === 'supabase' ? "Supabase" : serverStorageBackend === 's3' ? "S3 / R2" : serverStorageBackend === 'disabled' ? "معطّلة" : "محلية") : "—"}</strong><small>نوع مخزن النسخ الذي يبلّغ عنه API، وليس وضع تشغيل Local / Cloud / Hybrid.</small></div></div>
           {can('owners.view') ? <section className="panel"><div className="panel-heading"><div><h2>أحدث ملفات المالكين</h2><p className="muted">انتقل إلى ملف المالك لعرض الحيوانات المرتبطة به.</p></div><div className="heading-actions"><button type="button" className="secondary" onClick={() => void refreshOwners()} disabled={ownersLoading}>{ownersLoading ? 'جارٍ التحديث…' : 'تحديث ↻'}</button><button type="button" className="text-button" onClick={() => navigate('owners')}>عرض الكل ←</button></div></div>{ownersLoading ? <div className="timeline-loading"><span className="loading-spinner"/> جاري تحميل المالكين…</div> : <OwnerTable owners={owners.slice(0,6)} onOpen={openOwner}/>}</section> : <section className="panel"><p className="muted">لا يملك حسابك صلاحية عرض ملفات المالكين. اطلب من المدير منح owners.view عند الحاجة.</p></section>}
         </>}
         {section === 'owners' && <>
@@ -683,6 +685,7 @@ export default function App() {
         {section === 'users' && <><div className="page-heading"><div><p className="eyebrow">TEAM & PERMISSIONS</p><h1>المستخدمون والصلاحيات</h1><p className="muted">تحكم في كل صلاحية بصورة مستقلة لكل مستخدم.</p></div></div><UsersPage isAdmin={user.is_admin} isPrimaryAdmin={user.is_primary_admin} canViewPermissions={user.is_admin || permissions.includes('permissions.view')}/></>}
         {section === 'finance' && <><div className="page-heading"><div><p className="eyebrow">FINANCIAL CONTROL</p><h1>المالية</h1><p className="muted">الفواتير والمدفوعات والمصروفات ودفتر حركة الخزينة.</p></div></div><FinancePage canCreate={can('finance.create')} canPay={can('finance.create')} canRefund={can('finance.manage')} canPrint={can('finance.print')} canCreateExpense={can('expenses.create')} canSetOpeningBalance={can('finance.manage')} canViewInventory={can('inventory.view') && can('inventory.create')} clinicProfile={clinicProfile}/></>}
         {section === 'inventory' && <InventoryPage canCreate={can('inventory.create')} canManage={can('inventory.manage')} canPay={can('finance.create')} canViewFinance={can('finance.view')}/>}
+        {section === 'sync' && <SyncPage canManage={can('sync.manage')}/>}
         {section === 'backups' && <BackupPage canCreate={can('backups.create')} canVerify={can('backups.verify')}/>}
         {section === 'settings' && <><div className="page-heading"><div><p className="eyebrow">CLINIC CONFIGURATION</p><h1>إعدادات العيادة</h1><p className="muted">بيانات الهوية التي تظهر في التقارير والإيصالات.</p></div></div><ClinicSettingsPage onSaved={setClinicProfile}/></>}
         {section === 'audit' && <>

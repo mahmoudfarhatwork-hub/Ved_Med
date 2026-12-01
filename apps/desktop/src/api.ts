@@ -1,4 +1,4 @@
-import type { ClinicProfile, Invoice, InvoiceDetail, Owner, Pet, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryUnitConversion, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement } from './types';
+import type { ClinicProfile, Invoice, InvoiceDetail, Owner, Pet, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryUnitConversion, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement, SyncStatusSnapshot, SyncPeersSnapshot, SyncPeerCreateResult, SyncInboxEvent } from './types';
 
 const TOKEN_KEY = 'vetmed.access_token';
 const API_BASE_KEY = 'vetmed.api_base_url';
@@ -288,6 +288,12 @@ export const api = {
     }
   },
   verifyAudit: () => request<{valid:boolean;first_invalid_event_id:number|null}>('/api/audit/verify'),
+  syncStatus: () => request<SyncStatusSnapshot>('/api/sync/status'),
+  syncPeers: () => request<SyncPeersSnapshot>('/api/sync/peers'),
+  createSyncPeer: (body:{peer_node_uid:string;display_name:string;allow_push:boolean;allow_pull:boolean}) => request<SyncPeerCreateResult>('/api/sync/peers',{method:'POST',body:JSON.stringify(body)}),
+  rotateSyncPeerToken: (peerNodeUid:string) => request<{peer_node_uid:string;token:string;token_display:'shown_once'}>(`/api/sync/peers/${encodeURIComponent(peerNodeUid)}/rotate-token`,{method:'POST'}),
+  deactivateSyncPeer: (peerNodeUid:string) => request<{ok:boolean}>(`/api/sync/peers/${encodeURIComponent(peerNodeUid)}`,{method:'DELETE'}),
+  syncInbox: () => request<SyncInboxEvent[]>('/api/sync/inbox?limit=100'),
   backups: () => request<BackupsSnapshot>('/api/backups'),
   createBackup: (passphrase:string) => request<{filename:string;size_bytes:number;sha256:string;modified_at:string}>('/api/backups',{method:'POST',body:JSON.stringify({passphrase})}),
   verifyBackup: (filename:string,passphrase:string) => request<BackupVerifyResult>(`/api/backups/${encodeURIComponent(filename)}/verify`,{method:'POST',body:JSON.stringify({passphrase})}),

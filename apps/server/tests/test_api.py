@@ -3325,6 +3325,62 @@ def test_invoice_inventory_posting_uses_selected_package_conversion(client, admi
     assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True
 
 
+def test_sync_status_reports_outbox_and_staged_inbox_without_claiming_active_sync(client, admin_headers):
+    initial = client.get("/api/sync/status", headers=admin_headers)
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["transport_mode"] == "staging_only"
+    assert initial.json()["outbox_pending"] == 0
+    local_uid = initial.json()["node_uid"]
+
+    peer_uid = str(uuid.uuid4())
+    created = client.post(
+        "/api/sync/peers",
+        headers=admin_headers,
+        json={"peer_node_uid": peer_uid, "display_name": "Status peer"},
+    )
+    assert created.status_code == 200, created.text
+    peer_token = created.json()["token"]
+
+    with app.state.test_session_factory() as db:
+        db.add(Owner(
+            owner_code="OWN-SYNC-STATUS-001",
+            full_name="Outbox Status Owner",
+            phone="+201000000019",
+        ))
+        db.commit()
+
+    staged_event = {
+        "source_event_id": 1,
+        "event_uid": str(uuid.uuid4()),
+        "source_node_uid": peer_uid,
+        "entity_type": "owners",
+        "sync_uid": str(uuid.uuid4()),
+        "revision": 1,
+        "operation": "delete",
+        "payload": {"source_local_id": 7},
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+    }
+    received = client.post(
+        "/api/sync/v1/inbox",
+        headers={
+            "Authorization": f"Bearer {peer_token}",
+            "X-VetMed-Sync-Node": peer_uid,
+        },
+        json={"events": [staged_event]},
+    )
+    assert received.status_code == 200, received.text
+
+    status_response = client.get("/api/sync/status", headers=admin_headers)
+    assert status_response.status_code == 200, status_response.text
+    data = status_response.json()
+    assert data["node_uid"] == local_uid
+    assert data["peer_count"] == 1
+    assert data["active_peer_count"] == 1
+    assert data["outbox_pending"] >= 1
+    assert data["inbox_counts"]["received"] == 1
+    assert data["transport_mode"] == "staging_only"
+
+
 def test_sync_peer_pairing_outbox_ack_and_idempotent_inbox(client, admin_headers):
     peer_uid = str(uuid.uuid4())
     created = client.post(

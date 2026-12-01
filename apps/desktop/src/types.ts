@@ -1,5 +1,12 @@
 export type BackupEntry = { filename:string; size_bytes:number; modified_at:string };
 export type BackupsSnapshot = { configured:boolean; backup_supported?:boolean; storage_backend?:'local'|'supabase'|'s3'|'disabled'; destination:string|null; directory_available:boolean; directory_writable:boolean; items:BackupEntry[] };
+export type SyncInboxStatus = 'received'|'applied'|'conflict'|'rejected';
+export type SyncPeer = { peer_node_uid:string; display_name:string; allow_push:boolean; allow_pull:boolean; is_active:boolean; created_at:string; last_seen_at:string|null };
+export type SyncPeersSnapshot = { node_uid:string; peers:SyncPeer[] };
+export type SyncInboxEvent = { source_node_uid:string; source_event_id:number|null; event_uid:string; entity_type:string; sync_uid:string; status:SyncInboxStatus; received_at:string; error:string|null };
+export type SyncStatusSnapshot = { node_uid:string; node_name:string; created_at:string; peer_count:number; active_peer_count:number; outbox_pending:number; outbox_published:number; inbox_counts:Record<SyncInboxStatus,number>; open_conflicts:number; latest_outbox_at:string|null; latest_peer_seen_at:string|null; transport_mode:'staging_only'|'active' };
+export type SyncPeerCreateResult = { peer_node_uid:string; display_name:string; token:string; token_display:'shown_once' };
+
 export type BackupVerifyResult = { valid:boolean; created_at:string; file_count:number; database_engine:string; size_bytes:number; sha256:string };
 
 export type User = {

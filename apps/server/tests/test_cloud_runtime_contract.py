@@ -114,3 +114,15 @@ def test_supabase_to_r2_migration_round_trip_verifies_before_optional_delete():
     assert "--delete-source-after-verify" in backup_tool
     assert "source_store.delete(name)" in backup_tool
     assert "sha256(destination_check) != source_digest" in backup_tool
+
+
+
+def test_cloud_readiness_checks_temporary_supabase_archive_bucket():
+    main_source = (
+        _repository_root() / "apps" / "server" / "app" / "main.py"
+    ).read_text(encoding="utf-8")
+    readiness = main_source.split('@app.get("/health/ready")', 1)[1].split(
+        "\n\n", 1
+    )[0]
+    assert 'BACKUP_STORAGE_BACKEND == "supabase"' in readiness
+    assert "_get_supabase_backup_store().check_read_health()" in readiness

@@ -31,6 +31,7 @@
 - النسخ المحلي: PostgreSQL + المرفقات في حزمة مشفرة، واختبارات إنشاء/تحقق/استعادة.
 - Windows Desktop: بناء NSIS واختبار التثبيت والتشغيل والإزالة بنجاح.
 - Local first-run: المثبت يضم server payload، ويجهز PostgreSQL 17 وPython 3.12، role/database وsecrets، TLS، firewall محدودًا إلى Private/LocalSubnet، وScheduled Task للـAPI؛ ثم يفتح شاشة المدير الأول مباشرة.
+- تحسين Local في فرع التطوير: تمرير كلمات مرور PostgreSQL عبر option file محمي مؤقتًا بدل سطر أوامر winget، وفحص إصدار PostgreSQL client/server وملكية قاعدة vetmed واتصال مستخدم التطبيق.
 - إعداد أجهزة الموظفين: جهاز الاستضافة ينشئ ZIP عامًّا يحتوي CA certificate وIP/hostname فقط. يختاره العميل أثناء التثبيت، ويقارن 16 خانة من SHA-256 قبل تثبيت CA وإضافة DNS محليًا. لا يحتوي ZIP أي مفاتيح خاصة.
 - الإعداد المحلي لا يحتاج نسخ bootstrap token؛ الخادم يسمح به فقط من loopback وTauri Origin موثوق، ويمنعه نهائيًا بعد إنشاء أول مستخدم.
 - مجلدات التطبيق والبيانات والمفاتيح في ProgramData مقيدة إلى SYSTEM وAdministrators بصلاحيات recursive، ويُكتب سجل إعداد محمي في C:\ProgramData\VetMed\setup.log؛ إزالة Desktop يجب ألا تحذف بيانات العيادة.

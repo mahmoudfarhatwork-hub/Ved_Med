@@ -180,21 +180,38 @@ if (!$service) {
     $pgSuperPassword = (Get-Content -LiteralPath $superSecretFile -Raw).Trim()
     $pgServicePassword = (Get-Content -LiteralPath $serviceSecretFile -Raw).Trim()
     if (!$pgServicePassword) { throw 'The protected PostgreSQL service-account credential is empty.' }
-    $override = '--mode unattended --unattendedmodeui none --superaccount postgres --superpassword ' +
-        $pgSuperPassword + ' --servicepassword ' + $pgServicePassword +
-        ' --servicename ' + $PostgresServiceName +
-        ' --serviceaccount VetMedPostgres' +
-        ' --enable_acledit 1' +
-        ' --serverport ' + $PostgresPort +
-        ' --prefix "' + $PostgresPrefix + '" --enable-components server,commandlinetools --disable-components pgAdmin,stackbuilder'
+    # Keep installer credentials out of the WinGet/EDB process command line.
+    # The EDB option file is stored under ProgramData with SYSTEM/Admin-only ACLs
+    # and is removed immediately after the installer exits.
+    $postgresOptionFile = Join-Path $SecretsRoot 'postgres-install-options.ini'
+    $optionLines = @(
+        'mode=unattended',
+        'unattendedmodeui=none',
+        'superaccount=postgres',
+        "superpassword=$pgSuperPassword",
+        "servicepassword=$pgServicePassword",
+        "servicename=$PostgresServiceName",
+        'serviceaccount=VetMedPostgres',
+        'enable_acledit=1',
+        "serverport=$PostgresPort",
+        "prefix=$PostgresPrefix",
+        'enable-components=server,commandlinetools',
+        'disable-components=pgAdmin,stackbuilder'
+    )
+    [IO.File]::WriteAllLines($postgresOptionFile, $optionLines, [Text.Encoding]::ASCII)
+    Set-RestrictedAcl -Path $postgresOptionFile
     Write-Host '[Vet med] Installing the dedicated PostgreSQL 17 service...' -ForegroundColor Cyan
-    & winget.exe install --id PostgreSQL.PostgreSQL.17 --exact --scope machine --silent --accept-source-agreements --accept-package-agreements --override $override
-    if ($LASTEXITCODE -ne 0) {
-        Remove-Item -LiteralPath (Join-Path $env:TEMP 'install-postgresql.log') -Force -ErrorAction SilentlyContinue
-        throw "PostgreSQL 17 could not be installed automatically (winget exit code $LASTEXITCODE)."
+    try {
+        & winget.exe install --id PostgreSQL.PostgreSQL.17 --exact --scope machine --silent --accept-source-agreements --accept-package-agreements --override ("--optionfile " + $postgresOptionFile)
+        if ($LASTEXITCODE -ne 0) {
+            throw "PostgreSQL 17 could not be installed automatically (winget exit code $LASTEXITCODE)."
+        }
     }
-    # EDB's installer log may contain the database superuser password.
-    Remove-Item -LiteralPath (Join-Path $env:TEMP 'install-postgresql.log') -Force -ErrorAction SilentlyContinue
+    finally {
+        Remove-Item -LiteralPath $postgresOptionFile -Force -ErrorAction SilentlyContinue
+        # EDB's installer log may contain the database superuser password.
+        Remove-Item -LiteralPath (Join-Path $env:TEMP 'install-postgresql.log') -Force -ErrorAction SilentlyContinue
+    }
     Refresh-ProcessPath
     $service = Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue
     if (!$service) { throw 'PostgreSQL installer completed but the dedicated Vet med service was not registered.' }
@@ -204,6 +221,10 @@ if (!$service) {
     }
 }
 if (!(Test-Path $Psql)) { throw "PostgreSQL command-line tools were not found at $Psql." }
+$psqlClientVersion = (& $Psql --version).Trim()
+if ($LASTEXITCODE -ne 0 -or $psqlClientVersion -notmatch '\(PostgreSQL\)\s+17\.') {
+    throw "Vet med requires PostgreSQL 17 client tools. Detected: $psqlClientVersion"
+}
 
 $pgSuperPassword = (Get-Content -LiteralPath $superSecretFile -Raw).Trim()
 if (!$pgSuperPassword) { throw 'The protected PostgreSQL setup credential is empty.' }
@@ -217,6 +238,10 @@ for ($attempt = 1; $attempt -le 60; $attempt++) {
     Start-Sleep -Seconds 3
 }
 if (!$databaseReady) { throw 'The PostgreSQL service did not become ready within three minutes.' }
+$serverVersionText = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc 'SHOW server_version_num').Trim()
+if ($LASTEXITCODE -ne 0 -or !$serverVersionText -or [int]$serverVersionText -lt 170000 -or [int]$serverVersionText -ge 180000) {
+    throw "Vet med requires a PostgreSQL 17 server. Detected server_version_num: $serverVersionText"
+}
 
 if (!(Test-Path $appSecretFile)) {
     [IO.File]::WriteAllText($appSecretFile, (New-Secret), [Text.Encoding]::ASCII)
@@ -248,7 +273,17 @@ if ($dbExists -ne '1') {
     & (Join-Path $PostgresBin 'createdb.exe') -h 127.0.0.1 -p $PostgresPort -U postgres -O vetmed vetmed
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the Vet med database.' }
 }
+$dbOwner = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'vetmed'").Trim()
+if ($LASTEXITCODE -ne 0 -or $dbOwner -cne 'vetmed') {
+    throw "The existing Vet med database is not owned by the dedicated vetmed role. Setup stopped without changing its ownership (detected owner: $dbOwner)."
+}
+$env:PGPASSWORD = $appPassword
+$appConnection = (& $Psql -h 127.0.0.1 -p $PostgresPort -U vetmed -d vetmed -v ON_ERROR_STOP=1 -tAc 'SELECT current_user').Trim()
+$appConnectionExit = $LASTEXITCODE
 $env:PGPASSWORD = ''
+if ($appConnectionExit -ne 0 -or $appConnection -cne 'vetmed') {
+    throw 'The Vet med application database account could not connect to its own database.'
+}
 
 Install-PythonRuntime
 Refresh-ProcessPath

@@ -24,6 +24,22 @@ _STORAGE_MANIFEST_FORMAT = "VetMedSupabaseStorageBackup"
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
 
 
+def cloud_backup_tools_available() -> bool:
+    """The hosted Cloud backup path requires PostgreSQL client tools for PG17."""
+    versions = []
+    for executable in ("pg_dump", "pg_restore"):
+        if not shutil.which(executable):
+            return False
+        result = subprocess.run(
+            [executable, "--version"], check=False, capture_output=True, text=True
+        )
+        match = re.search(r"\(PostgreSQL\)\s+(\d+)", result.stdout or result.stderr)
+        if result.returncode != 0 or not match:
+            return False
+        versions.append(int(match.group(1)))
+    return all(version >= 17 for version in versions)
+
+
 def _safe_key_parts(name: str) -> tuple[str, ...]:
     if not isinstance(name, str) or not name or name.startswith("/") or "\\" in name or "\x00" in name:
         raise ValueError("Invalid Supabase object key")

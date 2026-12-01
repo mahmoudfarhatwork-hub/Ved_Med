@@ -2,13 +2,14 @@
 
 **آخر تحديث:** 1 ديسمبر 2026  
 **المستودع المعتمد للعمل:** `mahmoudfarhatwork-hub/Ved_Med` — الحساب الاحتياطي  
-**فرع العمل:** `work/cloud-readiness-2026-11-30`  
+**فرع العمل الجاري:** `work/cloud-backup-restore-2026-12-01`  
 **النسخة المرشحة:** `0.4.21`  
-**الحالة:** Auto-setup implementation is in review/CI; not yet production-certified.
+**الحالة:** Local auto-setup and Cloud backup/restore code are under development; not production-certified and the new branch has not been CI-tested.
 
 ## الحالة التنفيذية
 
 - PR #2 مفتوح كـ Draft ولم يُدمج. لا تغييرات على `main`.
+- تطوير Cloud Backup/Restore الجديد منفصل في الفرع الجاري؛ لم يتم تشغيل CI أو دمج التغييرات.
 - آخر تقييم آلي: CI run [46535041358](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46535041358) على commit `3cfaa5a0212bdabd1018cf7423d98e88561b718e`.
 - Backend tests، Desktop frontend build، PostgreSQL 17 migrations/append-only، concurrency، encrypted backup/restore، وفحص PowerShell syntax ظهرت جميعها **success** في ذلك التشغيل.
 - Windows NSIS build في التشغيل نفسه لم يظهر له نجاح نهائي وقت آخر تحديث؛ لذلك لا نعتمد المثبّت أو checksum حتى يصدر حكم CI النهائي.
@@ -56,9 +57,14 @@
 - لا توجد سجلات عيادة أو مستخدمون؛ لم يتم إنشاء المدير الأول.
 - Performance Advisor يعرض 88 ملاحظة INFO عن فهارس غير مستخدمة؛ لا تُحذف قبل ظهور workload فعلي وقياسه.
 
-**المتبقي:** نشر/تشغيل FastAPI متصل بـSupabase، اختبار Bootstrap/Login والصلاحيات ورفع/تنزيل/حذف الملفات من Desktop، ثم Cloud backup/restore مشفر لقاعدة البيانات وكل ملفات Storage في حزمة واحدة. لا توجد خدمة Render حاليًا؛ لا تنشأ موارد قد ترتب تكلفة قبل موافقة صريحة على الخطة والتكلفة.
+**ما أضيف في فرع التطوير المنفصل (غير مختبر عبر CI بعد):**
+- إنشاء VMBK02 مشفر يضم مخطط/بيانات `public` الخاص بالتطبيق وملفات المخازن الخاصة الثلاثة.
+- جرد ملفات Storage عبر اتصال PostgreSQL موثوق، مع استبعاد إدخالات المجلدات، وفحص الحجم وSHA-256 وثبات قائمة الملفات أثناء النسخ.
+- الاستعادة تستهدف `public` فقط ولا تعيد إنشاء مخططات Supabase الداخلية؛ يعاد رفع ملفات Storage عبر واجهة Supabase مع حذف الملفات الزائدة.
+- قبل الاستعادة تُنشأ نسخة رجوع مشفرة كاملة، وتُستخدم تلقائيًا عند فشل الاستعادة.
+- فحص النسخة في API وCLI يتحقق من manifest وقاعدة البيانات وملفات Storage، لا من سلامة التشفير وحدها.
 
-Cloud backup/restore ما زال مغلقًا عمدًا في API حتى يدعم قاعدة البيانات والتخزين معًا.
+**المتبقي:** تشغيل FastAPI متصلًا بـSupabase، واختبارات PostgreSQL/Storage حقيقية على بيئة staging، واختبار rollback عملي. يلزم توفر `pg_dump` و`pg_restore` بإصدار 17 أو أحدث، وضبط `VETMED_BACKUP_DIR` على وحدة تخزين دائمة ومنفصلة. لا توجد خدمة Render منشورة حاليًا، ولا تم إنشاء موارد سحابية أو تعديل بيانات المشروع الحي.
 
 ## Hybrid / Sync / Failover
 

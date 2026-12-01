@@ -553,8 +553,15 @@ def main() -> None:
     elif args.command == "verify":
         with tempfile.TemporaryDirectory(prefix="vetmed-verify-") as temp:
             manifest = decrypt_backup(args.file, first, Path(temp))
+            payload = Path(temp) / "payload"
+            info = json.loads((payload / "backup-info.json").read_text(encoding="utf-8"))
+            storage_count = None
+            if info.get("storage_backend") == "supabase":
+                from .cloud_backup import verify_supabase_backup_payload
+                storage_count = verify_supabase_backup_payload(payload, manifest)
         record_backup_audit("BACKUP_VERIFY", args.file)
-        print(f"Backup valid. Created: {manifest['created_at']}; files: {len(manifest['files'])}")
+        suffix = f"; private Storage objects: {storage_count}" if storage_count is not None else ""
+        print(f"Backup valid. Created: {manifest['created_at']}; files: {len(manifest['files'])}{suffix}")
     elif args.command == "restore":
         from .storage import get_storage_backend
         backend = get_storage_backend()

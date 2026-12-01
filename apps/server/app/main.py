@@ -27,7 +27,9 @@ from .database import SessionLocal
 
 from .audit import append_audit, verify_audit_chain
 from .backup_tool import create_backup as create_encrypted_backup, decrypt_backup, sha256 as backup_sha256
-from .cloud_backup import create_supabase_backup
+from .cloud_backup import (
+    cloud_backup_tools_available, create_supabase_backup, verify_supabase_backup_payload,
+)
 from .config import (
     APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
@@ -357,7 +359,11 @@ def _cloud_backup_is_supported() -> bool:
         backend = get_storage_backend()
         if backend.is_local:
             return True
-        return backend.backend_name == "supabase" and callable(getattr(backend, "list_objects", None))
+        return (
+            backend.backend_name == "supabase"
+            and callable(getattr(backend, "list_objects", None))
+            and cloud_backup_tools_available()
+        )
     except StorageError:
         return False
 
@@ -467,8 +473,12 @@ def verify_backup_route(
     try:
         with tempfile.TemporaryDirectory(prefix="vetmed-verify-") as temp:
             manifest = decrypt_backup(path, payload.passphrase, Path(temp))
-            info_path = Path(temp) / "payload" / "backup-info.json"
+            payload_root = Path(temp) / "payload"
+            info_path = payload_root / "backup-info.json"
             info = json.loads(info_path.read_text(encoding="utf-8"))
+            storage_object_count = None
+            if info.get("storage_backend") == "supabase":
+                storage_object_count = verify_supabase_backup_payload(payload_root, manifest)
         result = {
             "valid": True,
             "created_at": manifest.get("created_at"),
@@ -477,6 +487,8 @@ def verify_backup_route(
             "size_bytes": path.stat().st_size,
             "sha256": backup_sha256(path),
         }
+        if storage_object_count is not None:
+            result["storage_object_count"] = storage_object_count
     except Exception as exc:
         log_event(db, request, user, "BACKUP_VERIFY_FAILED", "backup", filename, new_value={"error_type": type(exc).__name__})
         db.commit()

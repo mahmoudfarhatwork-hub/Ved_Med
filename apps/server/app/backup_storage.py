@@ -265,9 +265,9 @@ class S3CompatibleBackupStore:
 
 
 _SUPABASE_ARCHIVE_FILENAME = re.compile(
-    r"VetMed_[0-9]{8}_[0-9]{6}_[0-9]{6}\\.vmbak\\Z"
+    r"VetMed_[0-9]{8}_[0-9]{6}_[0-9]{6}\.vmbak\Z"
 )
-_SUPABASE_ARCHIVE_PART = re.compile(r"[0-9]{8}\\.part\\Z")
+_SUPABASE_ARCHIVE_PART = re.compile(r"[0-9]{8}\.part\Z")
 _SUPABASE_ARCHIVE_CHUNK_BYTES = 8 * 1024 * 1024
 _SUPABASE_ARCHIVE_MAX_FILE_BYTES = 512 * 1024 * 1024
 _SUPABASE_ARCHIVE_MAX_TOTAL_BYTES = 768 * 1024 * 1024

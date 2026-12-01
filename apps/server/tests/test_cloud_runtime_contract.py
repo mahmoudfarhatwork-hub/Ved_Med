@@ -79,3 +79,13 @@ def test_sync_security_migration_revokes_public_api_access():
     assert "REVOKE ALL PRIVILEGES ON TABLE" in migration
     assert "ENABLE ROW LEVEL SECURITY" in migration
     assert "TO anon, authenticated USING (false) WITH CHECK (false)" in migration
+
+
+
+def test_backup_page_shows_maintenance_restore_commands_for_cloud_and_local():
+    page = (
+        _repository_root() / "apps" / "desktop" / "src" / "BackupPage.tsx"
+    ).read_text(encoding="utf-8")
+    assert "--from-archive --confirm-destructive" in page
+    assert "python -m app.backup_tool restore" in page
+    assert "scripts\\\\restore-backup.ps1" not in page

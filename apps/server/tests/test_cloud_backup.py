@@ -154,3 +154,68 @@ def test_cloud_backup_tools_require_postgres_17_or_newer(monkeypatch):
         ),
     )
     assert cloud_backup.cloud_backup_tools_available() is False
+
+
+def test_cloud_backup_rejects_storage_inventory_changes_during_snapshot(tmp_path):
+    import pytest
+
+    storage = _FakeSupabaseStorage()
+    original_list = storage.list_objects
+    calls = {"count": 0}
+
+    def changing_inventory(database_url):
+        calls["count"] += 1
+        rows = original_list(database_url)
+        if calls["count"] == 2:
+            rows[0]["updated_at"] = "2026-12-01T00:00:01+00:00"
+        return rows
+
+    storage.list_objects = changing_inventory
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    with pytest.raises(RuntimeError, match="changed during backup"):
+        cloud_backup._download_supabase_objects(
+            storage,
+            "postgresql+psycopg://postgres:secret@localhost:5432/vetmed",
+            payload,
+        )
+
+
+def test_cloud_backup_rejects_object_content_that_does_not_match_metadata(tmp_path):
+    import pytest
+
+    class _WrongSizeStorage(_FakeSupabaseStorage):
+        def get(self, bucket, name):
+            return b"truncated"
+
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    with pytest.raises(RuntimeError, match="object size changed"):
+        cloud_backup._download_supabase_objects(
+            _WrongSizeStorage(),
+            "postgresql+psycopg://postgres:secret@localhost:5432/vetmed",
+            payload,
+        )
+
+
+def test_cloud_restore_rejects_wrong_passphrase_before_creating_recovery_snapshot(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    backup = tmp_path / "damaged.vmbak"
+    backup.write_bytes(b"not-a-vetmed-backup")
+    storage = _FakeSupabaseStorage()
+
+    def unexpected_recovery(*args, **kwargs):
+        raise AssertionError("Recovery snapshot must not start before preflight")
+
+    monkeypatch.setattr(cloud_backup, "create_supabase_backup", unexpected_recovery)
+    with pytest.raises(ValueError):
+        cloud_backup.restore_supabase_backup(
+            backup,
+            "postgresql+psycopg://postgres:secret@localhost:5432/vetmed",
+            "Long-Backup-Passphrase-2026",
+            True,
+            storage,
+        )

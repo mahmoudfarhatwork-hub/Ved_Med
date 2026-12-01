@@ -10,6 +10,8 @@
 
 - PR #2 مفتوح كـ Draft ولم يُدمج. لا تغييرات على `main`.
 - تطوير Cloud Backup/Restore الجديد منفصل في الفرع الجاري؛ لم يتم تشغيل CI أو دمج التغييرات.
+**وثائق Cloud Backup/Restore:** `docs/CLOUD_BACKUP_RESTORE_AR.md` — توضح المكونات والقيود ومتطلبات أدوات PostgreSQL ووجهة التخزين الدائمة.
+
 - آخر CI مكتمل ومؤكد قبل فرع Cloud Backup الجديد هو [run #38](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46540584841) على commit `7572bf56cc83f49701314224c5a71eaa979dc8a0`.
 - جميع البوابات الست في ذلك التشغيل نجحت: Backend/Migrations، Desktop Build، PostgreSQL 17 migration، concurrency، encrypted backup/restore، وWindows NSIS install/launch/uninstall.
 - هذا النجاح يخص رأس الفرع السابق فقط؛ لم يتم تشغيل CI على `work/cloud-backup-restore-2026-12-01` بعد، وبالتالي لا ننسب نجاح run #38 إلى تعديلات Cloud Backup الجديدة.

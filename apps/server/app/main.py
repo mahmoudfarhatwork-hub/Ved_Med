@@ -507,6 +507,19 @@ def create_sync_peer(
         created_by_id=user.id,
     )
     db.add(peer)
+    db.flush()
+    # Initialize both directional checkpoints when the peer is registered.
+    # A rejected first batch must not roll back the peer's zero-position cursor.
+    db.add_all([
+        SyncCursor(
+            peer_node_uid=payload.peer_node_uid,
+            direction=direction,
+            last_event_id=0,
+            last_offered_event_id=0,
+            updated_at=utcnow(),
+        )
+        for direction in ("push", "pull")
+    ])
     log_event(
         db, request, user, "SYNC_PEER_CREATE", "sync_peer", payload.peer_node_uid,
         new_value={"display_name": peer.display_name, "allow_push": peer.allow_push, "allow_pull": peer.allow_pull},

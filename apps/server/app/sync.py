@@ -258,6 +258,11 @@ def _clear_sync_pending_after_rollback(session: Session, previous_transaction) -
     session.info.pop("vetmed_sync_pending", None)
 
 
+def get_sync_node_for_session(session: Session) -> SyncNode:
+    """Return the local sync identity, creating it safely when absent."""
+    return _node_for_session(session)
+
+
 def register_sync_capture() -> None:
     """Enable transactional outbox capture once per process."""
     global _REGISTERED

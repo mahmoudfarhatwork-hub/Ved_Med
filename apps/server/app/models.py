@@ -759,21 +759,44 @@ class SyncOutbox(Base):
 
 
 class SyncInbox(Base):
-    """Deduplicates inbound events by their originating node and event UUID."""
+    """Deduplicates and durably stages inbound events before a separate apply phase."""
     __tablename__ = "sync_inbox"
     __table_args__ = (
         UniqueConstraint("source_node_uid", "event_uid", name="uq_sync_inbox_source_event"),
+        Index("uq_sync_inbox_source_event_id", "source_node_uid", "source_event_id", unique=True),
         CheckConstraint("status IN ('received', 'applied', 'conflict', 'rejected')", name="ck_sync_inbox_status"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     source_node_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    source_event_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     event_uid: Mapped[str] = mapped_column(String(36), nullable=False)
     entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
     sync_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="received", nullable=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SyncPeer(Base):
+    """A mutually registered sync node with a one-way stored bearer-token hash."""
+    __tablename__ = "sync_peers"
+    __table_args__ = (
+        UniqueConstraint("peer_node_uid", name="uq_sync_peer_node_uid"),
+        UniqueConstraint("token_hash", name="uq_sync_peer_token_hash"),
+        CheckConstraint("allow_push OR allow_pull", name="ck_sync_peer_has_scope"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    peer_node_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    allow_push: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    allow_pull: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class SyncCursor(Base):

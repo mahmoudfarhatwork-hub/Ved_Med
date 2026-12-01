@@ -45,11 +45,13 @@ from .models import (
     Diagnosis, DiagnosticTest, Expense, FollowUp, Hospitalization, InventoryAdjustment, InventoryBatch,
     InventoryItem, InventoryDispense, InventoryReceipt, InventoryUnitConversion, SupplierCreditSettlement, SupplierReturn, SupplierReturnLine, StockMovement, ClinicProfile, Invoice, InvoiceItem, LoginAttempt,
     Owner, Payment, Pet, Prescription, ProcedureRecord, ProfilePhoto, User, UserPermission,
-    UserProfilePhoto, Vaccination, Visit, VitalSign,
+    UserProfilePhoto, Vaccination, Visit, VitalSign, SyncNode, SyncPeer, SyncInbox,
+    SyncOutbox, SyncCursor,
 )
 from .schemas import (
     AnesthesiaObservationIn, AnesthesiaRecordCreateIn, AnesthesiaRecordIn, AnesthesiaRecordOut, BootstrapIn, ClinicProfileUpdate, DiagnosisIn, DiagnosticTestIn, DischargeIn, FollowUpIn, HospitalizationIn,
     BackupPassphraseIn, ExpenseCreate, InventoryAdjustmentCreate, InventoryItemCreate, InventoryItemUpdate, InventoryUnitConversionCreate, InventoryReceiptCreate, InventoryReceiptPay, InventoryStocktake, SupplierCreditSettlementCreate, SupplierReturnCreate,
+    SyncPeerCreateIn, SyncInboxBatchIn, SyncAckIn,
     InvoiceCreate, ChangePasswordIn, LoginIn, MedicalHistoryIn, OpeningBalanceCreate, OwnerCreate, OwnerOut, PaymentIn, PetCreate,
     PetOut, PermissionIn, PrescriptionIn, ProcedureIn, RefundIn, UserCreate, UserOut,
     VaccinationIn, VisitCreate, VisitOut, VitalIn,
@@ -63,7 +65,7 @@ from .storage import (
     ATTACHMENTS_BUCKET, PROFILE_PHOTOS_BUCKET, USER_PROFILE_PHOTOS_BUCKET,
     StorageError, StorageObjectNotFound, get_storage_backend,
 )
-from .sync import register_sync_capture
+from .sync import SYNC_ENTITY_TABLES, get_sync_node_for_session, register_sync_capture
 
 register_sync_capture()
 
@@ -356,6 +358,336 @@ def readiness():
         "database": "reachable", "storage": storage_status,
         "storage_backend": storage.backend_name,
     }
+
+
+def _sync_peer_auth(request: Request, db: Session, *, direction: str) -> SyncPeer:
+    if APP_ENV == "production" and request.url.scheme.lower() != "https":
+        raise HTTPException(400, "Peer synchronization requires HTTPS")
+    authorization = request.headers.get("authorization", "")
+    scheme, _, token = authorization.partition(" ")
+    peer_uid = request.headers.get("X-VetMed-Sync-Node", "").strip()
+    if scheme.lower() != "bearer" or not token or len(token) > 256:
+        raise HTTPException(401, "Sync peer authentication required")
+    try:
+        peer_uid = str(uuid.UUID(peer_uid))
+    except ValueError:
+        raise HTTPException(401, "Registered sync peer identity is required") from None
+    peer = db.scalar(
+        select(SyncPeer).where(
+            SyncPeer.peer_node_uid == peer_uid,
+            SyncPeer.token_hash == token_digest(token),
+            SyncPeer.is_active.is_(True),
+        )
+    )
+    if not peer:
+        raise HTTPException(401, "Sync peer token is invalid or revoked")
+    if direction == "push" and not peer.allow_push:
+        raise HTTPException(403, "This peer is not allowed to push sync events")
+    if direction == "pull" and not peer.allow_pull:
+        raise HTTPException(403, "This peer is not allowed to pull sync events")
+    peer.last_seen_at = utcnow()
+    return peer
+
+
+def _sync_cursor_for_peer(db: Session, peer_node_uid: str, direction: str) -> SyncCursor:
+    cursor = db.scalar(
+        select(SyncCursor)
+        .where(
+            SyncCursor.peer_node_uid == peer_node_uid,
+            SyncCursor.direction == direction,
+        )
+        .with_for_update()
+    )
+    if cursor is None:
+        cursor = SyncCursor(
+            peer_node_uid=peer_node_uid,
+            direction=direction,
+            last_event_id=0,
+        )
+        db.add(cursor)
+        db.flush()
+    return cursor
+
+
+@app.get("/api/sync/peers")
+def list_sync_peers(
+    request: Request,
+    user: User = Depends(require_permission("sync.view")),
+    db: Session = Depends(get_db),
+):
+    node = get_sync_node_for_session(db)
+    peers = db.scalars(select(SyncPeer).order_by(SyncPeer.created_at.desc())).all()
+    db.commit()
+    return {
+        "node_uid": node.node_uid,
+        "peers": [
+            {
+                "peer_node_uid": peer.peer_node_uid,
+                "display_name": peer.display_name,
+                "allow_push": peer.allow_push,
+                "allow_pull": peer.allow_pull,
+                "is_active": peer.is_active,
+                "created_at": peer.created_at,
+                "last_seen_at": peer.last_seen_at,
+            }
+            for peer in peers
+        ],
+    }
+
+
+@app.post("/api/sync/peers")
+def create_sync_peer(
+    payload: SyncPeerCreateIn,
+    request: Request,
+    user: User = Depends(require_permission("sync.manage")),
+    db: Session = Depends(get_db),
+):
+    node = get_sync_node_for_session(db)
+    if payload.peer_node_uid == node.node_uid:
+        raise HTTPException(422, "A sync node cannot register itself as a peer")
+    if db.scalar(select(SyncPeer.id).where(SyncPeer.peer_node_uid == payload.peer_node_uid)):
+        raise HTTPException(409, "This sync peer is already registered")
+    token = secrets.token_urlsafe(48)
+    peer = SyncPeer(
+        peer_node_uid=payload.peer_node_uid,
+        display_name=payload.display_name,
+        token_hash=token_digest(token),
+        allow_push=payload.allow_push,
+        allow_pull=payload.allow_pull,
+        created_by_id=user.id,
+    )
+    db.add(peer)
+    log_event(
+        db, request, user, "SYNC_PEER_CREATE", "sync_peer", payload.peer_node_uid,
+        new_value={"display_name": peer.display_name, "allow_push": peer.allow_push, "allow_pull": peer.allow_pull},
+    )
+    db.commit()
+    return {
+        "peer_node_uid": peer.peer_node_uid,
+        "display_name": peer.display_name,
+        "token": token,
+        "token_display": "shown_once",
+    }
+
+
+@app.post("/api/sync/peers/{peer_node_uid}/rotate-token")
+def rotate_sync_peer_token(
+    peer_node_uid: str,
+    request: Request,
+    user: User = Depends(require_permission("sync.manage")),
+    db: Session = Depends(get_db),
+):
+    try:
+        peer_node_uid = str(uuid.UUID(peer_node_uid))
+    except ValueError:
+        raise HTTPException(422, "Invalid peer UUID") from None
+    peer = db.scalar(select(SyncPeer).where(SyncPeer.peer_node_uid == peer_node_uid).with_for_update())
+    if not peer:
+        raise HTTPException(404, "Sync peer not found")
+    token = secrets.token_urlsafe(48)
+    peer.token_hash = token_digest(token)
+    peer.is_active = True
+    log_event(db, request, user, "SYNC_PEER_TOKEN_ROTATE", "sync_peer", peer_node_uid)
+    db.commit()
+    return {"peer_node_uid": peer_node_uid, "token": token, "token_display": "shown_once"}
+
+
+@app.delete("/api/sync/peers/{peer_node_uid}")
+def deactivate_sync_peer(
+    peer_node_uid: str,
+    request: Request,
+    user: User = Depends(require_permission("sync.manage")),
+    db: Session = Depends(get_db),
+):
+    try:
+        peer_node_uid = str(uuid.UUID(peer_node_uid))
+    except ValueError:
+        raise HTTPException(422, "Invalid peer UUID") from None
+    peer = db.scalar(select(SyncPeer).where(SyncPeer.peer_node_uid == peer_node_uid).with_for_update())
+    if not peer:
+        raise HTTPException(404, "Sync peer not found")
+    peer.is_active = False
+    log_event(db, request, user, "SYNC_PEER_DEACTIVATE", "sync_peer", peer_node_uid)
+    db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/sync/v1/outbox")
+def export_sync_outbox(
+    request: Request,
+    limit: int = 200,
+    peer: SyncPeer = Depends(lambda request, db=Depends(get_db): _sync_peer_auth(request, db, direction="pull")),
+    db: Session = Depends(get_db),
+):
+    limit = max(1, min(int(limit), 500))
+    node = get_sync_node_for_session(db)
+    cursor = _sync_cursor_for_peer(db, peer.peer_node_uid, "push")
+    events = db.scalars(
+        select(SyncOutbox)
+        .where(
+            SyncOutbox.source_node_uid == node.node_uid,
+            SyncOutbox.id > cursor.last_event_id,
+        )
+        .order_by(SyncOutbox.id)
+        .limit(limit)
+    ).all()
+    payload = [
+        {
+            "source_event_id": row.id,
+            "event_uid": row.event_uid,
+            "source_node_uid": row.source_node_uid,
+            "entity_type": row.entity_type,
+            "sync_uid": row.sync_uid,
+            "revision": row.revision,
+            "operation": row.operation,
+            "payload": row.payload,
+            "occurred_at": row.occurred_at,
+        }
+        for row in events
+    ]
+    db.commit()
+    next_after = events[-1].id if events else cursor.last_event_id
+    return {
+        "source_node_uid": node.node_uid,
+        "after_event_id": cursor.last_event_id,
+        "next_after_event_id": next_after,
+        "has_more": len(events) == limit,
+        "events": payload,
+    }
+
+
+@app.post("/api/sync/v1/ack")
+def acknowledge_sync_outbox(
+    payload: SyncAckIn,
+    request: Request,
+    peer: SyncPeer = Depends(lambda request, db=Depends(get_db): _sync_peer_auth(request, db, direction="pull")),
+    db: Session = Depends(get_db),
+):
+    node = get_sync_node_for_session(db)
+    cursor = _sync_cursor_for_peer(db, peer.peer_node_uid, "push")
+    if payload.last_event_id < cursor.last_event_id:
+        raise HTTPException(409, "Sync acknowledgement cannot move backwards")
+    if payload.last_event_id > cursor.last_event_id:
+        exists = db.scalar(
+            select(SyncOutbox.id).where(
+                SyncOutbox.id == payload.last_event_id,
+                SyncOutbox.source_node_uid == node.node_uid,
+            )
+        )
+        if not exists:
+            raise HTTPException(409, "Sync acknowledgement is beyond the last exported event")
+        cursor.last_event_id = payload.last_event_id
+    db.commit()
+    return {"last_event_id": cursor.last_event_id}
+
+
+@app.post("/api/sync/v1/inbox")
+def receive_sync_inbox(
+    payload: SyncInboxBatchIn,
+    request: Request,
+    peer: SyncPeer = Depends(lambda request, db=Depends(get_db): _sync_peer_auth(request, db, direction="push")),
+    db: Session = Depends(get_db),
+):
+    encoded_size = len(payload.model_dump_json().encode("utf-8"))
+    if encoded_size > 8 * 1024 * 1024:
+        raise HTTPException(413, "Sync batch exceeds the 8 MB limit")
+    local_node = get_sync_node_for_session(db)
+    cursor = _sync_cursor_for_peer(db, peer.peer_node_uid, "pull")
+    new_events = [item for item in payload.events if item.source_event_id > cursor.last_event_id]
+    if new_events and any(
+        left.source_event_id >= right.source_event_id
+        for left, right in zip(new_events, new_events[1:])
+    ):
+        raise HTTPException(422, "Sync events must be ordered by source event ID")
+    accepted = 0
+    duplicates = 0
+    conflict_count = 0
+    for event_payload in payload.events:
+        if event_payload.source_node_uid != peer.peer_node_uid:
+            raise HTTPException(403, "Sync event source does not match the authenticated peer")
+        if event_payload.entity_type not in SYNC_ENTITY_TABLES:
+            raise HTTPException(422, "Sync event contains an unsupported entity type")
+        fields = event_payload.payload.get("fields")
+        if event_payload.operation == "upsert":
+            if not isinstance(fields, dict):
+                raise HTTPException(422, "Upsert events require a fields object")
+            model = next((item for item in __import__("app.sync", fromlist=["SYNC_ENTITY_CLASSES"]).SYNC_ENTITY_CLASSES if item.__tablename__ == event_payload.entity_type), None)
+            allowed = {column.key for column in model.__table__.columns if not column.primary_key} if model else set()
+            if set(fields) - allowed:
+                raise HTTPException(422, "Sync event contains unsupported model fields")
+        existing_uid = db.scalar(
+            select(SyncInbox).where(
+                SyncInbox.source_node_uid == peer.peer_node_uid,
+                SyncInbox.event_uid == event_payload.event_uid,
+            )
+        )
+        existing_source_id = db.scalar(
+            select(SyncInbox).where(
+                SyncInbox.source_node_uid == peer.peer_node_uid,
+                SyncInbox.source_event_id == event_payload.source_event_id,
+            )
+        )
+        if existing_uid or existing_source_id:
+            if (
+                not existing_uid or not existing_source_id
+                or existing_uid.id != existing_source_id.id
+                or existing_uid.sync_uid != event_payload.sync_uid
+            ):
+                raise HTTPException(409, "Sync event identity was reused with different content")
+            duplicates += 1
+            continue
+        if event_payload.source_event_id <= cursor.last_event_id:
+            raise HTTPException(409, "Sync event is older than the accepted peer cursor")
+        inbox_row = SyncInbox(
+            source_node_uid=event_payload.source_node_uid,
+            source_event_id=event_payload.source_event_id,
+            event_uid=event_payload.event_uid,
+            entity_type=event_payload.entity_type,
+            sync_uid=event_payload.sync_uid,
+            payload=event_payload.model_dump(mode="json"),
+            status="received",
+        )
+        db.add(inbox_row)
+        accepted += 1
+    if accepted:
+        cursor.last_event_id = max(item.source_event_id for item in new_events)
+        cursor.updated_at = utcnow()
+    peer.last_seen_at = utcnow()
+    append_audit(
+        db, actor=None, action="SYNC_INBOX_RECEIVED", entity_type="sync_peer",
+        entity_id=peer.peer_node_uid,
+        new_value={"accepted": accepted, "duplicates": duplicates, "conflicts": conflict_count},
+        device_id=f"SYNC:{peer.peer_node_uid}", ip_address=request.client.host if request.client else "unknown",
+    )
+    db.commit()
+    return {"accepted": accepted, "duplicates": duplicates, "conflicts": conflict_count, "status": "staged_not_applied"}
+
+
+@app.get("/api/sync/inbox")
+def list_sync_inbox(
+    limit: int = 100,
+    status_filter: str | None = None,
+    user: User = Depends(require_permission("sync.view")),
+    db: Session = Depends(get_db),
+):
+    limit = max(1, min(int(limit), 500))
+    statement = select(SyncInbox).order_by(SyncInbox.received_at.desc()).limit(limit)
+    if status_filter in {"received", "applied", "conflict", "rejected"}:
+        statement = statement.where(SyncInbox.status == status_filter)
+    rows = db.scalars(statement).all()
+    return [
+        {
+            "source_node_uid": row.source_node_uid,
+            "source_event_id": row.source_event_id,
+            "event_uid": row.event_uid,
+            "entity_type": row.entity_type,
+            "sync_uid": row.sync_uid,
+            "status": row.status,
+            "received_at": row.received_at,
+            "error": row.error,
+        }
+        for row in rows
+    ]
 
 
 _BACKUP_FILENAME_PATTERN = re.compile(r"VetMed_[0-9]{8}_[0-9]{6}_[0-9]{6}\.vmbak\Z")

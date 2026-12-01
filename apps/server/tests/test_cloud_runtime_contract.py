@@ -54,3 +54,17 @@ def test_cloud_readiness_checks_configured_remote_archive_store():
     )[0]
     assert 'BACKUP_STORAGE_BACKEND == "s3"' in readiness
     assert "_get_s3_backup_store().check_read_health()" in readiness
+
+
+
+def test_cloud_restore_cli_supports_r2_download_and_remote_recovery_upload():
+    backup_tool = (
+        _repository_root() / "apps" / "server" / "app" / "backup_tool.py"
+    ).read_text(encoding="utf-8")
+    cloud_backup = (
+        _repository_root() / "apps" / "server" / "app" / "cloud_backup.py"
+    ).read_text(encoding="utf-8")
+    assert 'restore.add_argument("--from-archive"' in backup_tool
+    assert "archive_store.download_file(args.file.name, source_file)" in backup_tool
+    assert "recovery_snapshot_callback=" in backup_tool
+    assert "recovery_snapshot_callback(recovery)" in cloud_backup

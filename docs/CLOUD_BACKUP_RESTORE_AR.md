@@ -16,12 +16,17 @@
 1. توجيه FastAPI إلى PostgreSQL 17.12 الخاص بمشروع Supabase.
 2. ضبط `VETMED_STORAGE_BACKEND=supabase` و`SUPABASE_URL` و`SUPABASE_SERVICE_ROLE_KEY` على الخادم فقط.
 3. تثبيت أدوات عميل PostgreSQL `pg_dump` و`pg_restore` بإصدار 17 أو أحدث على خادم FastAPI. صورة Docker الخاصة بالمشروع تثبّت `postgresql-client-17` من مستودع PostgreSQL الرسمي.
-4. اختيار وجهة الأرشيف: `VETMED_BACKUP_STORAGE_BACKEND=local` مع `VETMED_BACKUP_DIR` على قرص دائم منفصل، أو `VETMED_BACKUP_STORAGE_BACKEND=s3` مع Bucket خاص متوافق مع S3.
-5. في وضع S3/R2 اضبط على الخادم فقط: `VETMED_BACKUP_S3_ENDPOINT_URL` و`VETMED_BACKUP_S3_BUCKET` و`VETMED_BACKUP_S3_ACCESS_KEY_ID` و`VETMED_BACKUP_S3_SECRET_ACCESS_KEY`. المنطقة في R2 هي `auto` والبادئة الافتراضية `vetmed-backups`.
-6. امنح مفتاح التخزين صلاحيات القراءة والكتابة وحذف الكائنات على الـBucket المحدد فقط. فحص الجاهزية الدوري يتحقق من الوصول والقراءة/العرض (Head/List) فقط؛ وعند إنشاء نسخة احتياطية ينفذ الخادم فحص canary مؤقتًا للتحقق من List/Put/Delete ثم يحذفه.
-7. لا تضع مفاتيح R2 في تطبيق Desktop أو Git أو داخل ملف المثبت. ولا تنشئ الخدمة أو الـBucket تلقائيًا من الكود.
+4. اختيار وجهة الأرشيف:
+   - `VETMED_BACKUP_STORAGE_BACKEND=supabase` لاستخدام Bucket مؤقت خاص اسمه `vetmed-backup-archives`. يعتمد على `SUPABASE_URL` و`SUPABASE_SERVICE_ROLE_KEY` الموجودين أصلًا على الخادم، ولا يحتاج مفاتيح تخزين إضافية.
+   - `VETMED_BACKUP_STORAGE_BACKEND=s3` لاستخدام Bucket خاص متوافق مع S3 مثل Cloudflare R2.
+   - `VETMED_BACKUP_STORAGE_BACKEND=local` مع `VETMED_BACKUP_DIR` على قرص دائم منفصل.
+5. في وضع R2 اضبط على الخادم فقط: `VETMED_BACKUP_S3_ENDPOINT_URL` و`VETMED_BACKUP_S3_BUCKET` و`VETMED_BACKUP_S3_ACCESS_KEY_ID` و`VETMED_BACKUP_S3_SECRET_ACCESS_KEY`. المنطقة في R2 هي `auto` والبادئة الافتراضية `vetmed-backups`.
+6. Bucket Supabase المؤقت يجب أن يكون Private، باسم `vetmed-backup-archives` وحدّ الملف فيه 8 MiB وأنواع الملفات `application/octet-stream` و`application/json`. الخادم يقسم كل نسخة إلى أجزاء 8 MiB، بحد 512 MiB للنسخة و768 MiB إجماليًا لهذه الوجهة؛ ويترك مساحة من حصة المشروع للملفات الأخرى.
+7. حد Supabase Free المنشور حاليًا هو 1 GB إجمالي Storage، والحد العام للملف الواحد على الخطة المجانية 50 MB. تقسيم الأرشيف يتفادى حد الملف الفردي، لكنه لا يرفع الحصة الإجمالية. راقب الاستهلاك ولا تستخدم هذه الوجهة كمخزن طويل الأجل.
+8. في وضع R2 امنح مفتاح التخزين صلاحيات القراءة والكتابة وحذف الكائنات على الـBucket المحدد فقط. فحص الجاهزية الدوري يتحقق من القراءة فقط؛ وعند إنشاء النسخة ينفذ الخادم فحص كتابة/حذف مؤقتًا.
+9. لا تضع مفاتيح الخدمة أو R2 في تطبيق Desktop أو Git أو داخل ملف المثبت. ولا ينشئ الكود Bucket أو مفاتيح R2 تلقائيًا.
 
-**تنبيه الاستضافة:** وجود `render.yaml` أو Dockerfile لا يعني أن الخدمة منشورة. أُضيف في هذا الفرع خيار تخزين S3-compatible للنسخ المشفرة؛ يمكن استخدام Cloudflare R2 عبر endpoint الحساب وregion=`auto`. لا يحتوي المستودع على Bucket أو مفاتيح فعلية، ولم يتم إنشاء أي مورد في Cloudflare أو Render. عند استخدام Render يجب ضبط متغيرات R2 السرية في إعدادات الخدمة قبل النشر؛ التخزين المؤقت داخل الحاوية يستخدم فقط أثناء بناء/رفع أو تنزيل النسخة ولا يُعد وجهة دائمة.
+**تنبيه الاستضافة:** وجود `render.yaml` أو Dockerfile لا يعني أن الخدمة منشورة. الإعداد الحالي يستخدم Supabase Storage مؤقتًا، ثم يمكن التحويل إلى R2 بعد أن ينشئ صاحب العيادة Bucket ومفتاحه. التخزين المؤقت داخل حاوية Render ليس وجهة أرشيف دائمة.
 
 ## إنشاء النسخة والتحقق منها
 
@@ -32,6 +37,25 @@
 - التحقق من النسخة يفك التشفير في مجلد مؤقت ثم يفحص قاعدة البيانات وManifest وكل ملف Storage، ولا يكتفي بفحص كلمة المرور.
 - يمكن حفظ ملف VMBK02 النهائي محليًا أو رفعه إلى Bucket S3-compatible بعد التشفير. تنزيل الأرشيف البعيد يتحقق من الحجم وSHA-256 قبل تقديمه للمدير.
 - Endpoint التنزيل يتطلب `backups.view` ويسجل بصمة الملف وحجمه في سجل التدقيق.
+
+## الانتقال من Supabase المؤقت إلى R2
+
+بعد إنشاء Bucket ومفاتيح R2، اضبط متغيرات R2 على جهاز صيانة موثوق مع بقاء `VETMED_BACKUP_STORAGE_BACKEND=supabase` كمصدر النسخ المؤقت. لا تحذف المصدر عند أول تشغيل:
+
+```powershell
+Set-Location apps/server
+python -m app.backup_tool migrate-archive
+```
+
+الأمر ينزّل كل أرشيف من Supabase، ويرفعه إلى R2، ثم ينزّل نسخة R2 مرة أخرى ويقارن الحجم وبصمة SHA-256. الافتراضي أن يحتفظ بنسخ Supabase كما هي.
+
+بعد مراجعة نتيجة النقل والتأكد من وجود كل النسخ في R2، يمكن تنظيف المصدر في تشغيل منفصل وصريح:
+
+```powershell
+python -m app.backup_tool migrate-archive --delete-source-after-verify
+```
+
+لا ينفذ الحذف إلا لكل ملف اكتمل رفعه إلى R2 واجتاز تنزيلًا كاملًا ومقارنة SHA-256. النقل يثبت تطابق البايتات؛ وبعده استخدم أمر `verify` بكلمة مرور الأرشيف لفحص مصادقة VMBK02 وManifest. احتفظ بنسخة مستقلة خارج مزودي التخزين قبل تنظيف المصدر.
 
 ## الاستعادة
 
@@ -57,16 +81,16 @@ python -m app.backup_tool verify --file "E:\VetMedBackups\VetMed_YYYYMMDD_HHMMSS
 python -m app.backup_tool restore --file "E:\VetMedBackups\VetMed_YYYYMMDD_HHMMSS_ffffff.vmbak" --confirm-destructive
 ```
 
-وللاستعادة مباشرة من أرشيف R2 دون تنزيل يدوي:
+وللاستعادة مباشرة من مخزن الأرشيف الحالي (Supabase مؤقتًا أو R2) دون تنزيل يدوي:
 
 ```powershell
 python -m app.backup_tool restore --file "VetMed_YYYYMMDD_HHMMSS_ffffff.vmbak" --from-archive --confirm-destructive
 ```
 
-يتطلب الخيار `--from-archive` ضبط `VETMED_BACKUP_STORAGE_BACKEND=s3` ومتغيرات R2 السرية على جهاز الصيانة، إضافة إلى `VETMED_STORAGE_BACKEND=supabase` وبيانات اتصال Supabase، وتوفر PostgreSQL 17 `pg_dump` و`pg_restore`. الأداة تنزّل الأرشيف إلى مجلد مؤقت، وتنشئ نسخة رجوع مشفرة، وترفعها إلى R2 قبل لمس البيانات. إذا فشل رفع نسخة الرجوع تتوقف العملية قبل الاستعادة. احتفظ كذلك بنسخة محلية مستقلة من أهم الأرشيفات.
+يتطلب الخيار `--from-archive` ضبط وجهة الأرشيف نفسها على جهاز الصيانة، مع `VETMED_STORAGE_BACKEND=supabase` وبيانات اتصال Supabase، وتوفر PostgreSQL 17 `pg_dump` و`pg_restore`. في وضع Supabase المؤقت يستخدم Bucket `vetmed-backup-archives`، وفي وضع R2 يستخدم إعدادات S3. الأداة تنزّل الأرشيف إلى مجلد مؤقت، وتنشئ نسخة رجوع مشفرة، وتحفظها في وجهة الأرشيف قبل لمس البيانات. إذا فشل حفظ نسخة الرجوع تتوقف العملية قبل الاستعادة. احتفظ كذلك بنسخة محلية مستقلة من أهم الأرشيفات.
 
 يجب إجراء تجربة استعادة أولًا في بيئة staging معزولة. لا تُجرّب الاستعادة على مشروع العيادة الوحيد.
 
 ## حالة التنفيذ
 
-هذا المستند يصف الكود الجاري في الفرع `work/cloud-backup-restore-2026-12-01`. لم يتم تشغيل CI عليه بعد، ولم تُجرَ تجربة استعادة فعلية على مشروع Supabase أو خادم Cloud، ولم تُضبط أي بيانات اعتماد R2. لا يوجد إنشاء تلقائي لنسخ دورية أو سياسة احتفاظ/تنظيف تلقائية حتى الآن. لا تعتبر الميزة معتمدة للإنتاج إلى أن تنجح اختبارات CI واختبار staging الكامل.
+هذا المستند يصف الكود الجاري في الفرع `work/cloud-backup-restore-2026-12-01`. لم يتم تشغيل CI عليه بعد، ولم تُجرَ تجربة استعادة فعلية على مشروع Supabase أو خادم Cloud. تم تجهيز كود Supabase المؤقت، ولم تُشغّل اختبارات الفرع بعد، ولم يُنشأ Bucket المؤقت أو تُنشر الخدمة بعد. لا توجد بيانات اعتماد R2. لا يوجد إنشاء تلقائي لنسخ دورية أو سياسة احتفاظ/تنظيف تلقائية حتى الآن. لا تعتبر الميزة معتمدة للإنتاج إلى أن تنجح اختبارات CI واختبار staging الكامل.

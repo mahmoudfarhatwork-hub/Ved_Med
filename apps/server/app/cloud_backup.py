@@ -17,7 +17,7 @@ from .backup_tool import (
     pack_backup,
     pg_env,
 )
-from .storage import REQUIRED_BUCKETS, StorageError
+from .storage import REQUIRED_BUCKETS, StorageError, _validate_object_name
 
 _STORAGE_MANIFEST_NAME = "supabase-storage-manifest.json"
 _STORAGE_MANIFEST_FORMAT = "VetMedSupabaseStorageBackup"
@@ -41,12 +41,7 @@ def cloud_backup_tools_available() -> bool:
 
 
 def _safe_key_parts(name: str) -> tuple[str, ...]:
-    if not isinstance(name, str) or not name or name.startswith("/") or "\\" in name or "\x00" in name:
-        raise ValueError("Invalid Supabase object key")
-    parts = tuple(name.split("/"))
-    if any(part in {"", ".", ".."} for part in parts):
-        raise ValueError("Invalid Supabase object key")
-    return parts
+    return tuple(_validate_object_name(name).split("/"))
 
 
 def _object_file_path(root: Path, bucket: str, name: str) -> Path:

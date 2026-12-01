@@ -10,9 +10,9 @@
 
 - PR #2 مفتوح كـ Draft ولم يُدمج. لا تغييرات على `main`.
 - تطوير Cloud Backup/Restore الجديد منفصل في الفرع الجاري؛ لم يتم تشغيل CI أو دمج التغييرات.
-- آخر تقييم آلي: CI run [46535041358](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46535041358) على commit `3cfaa5a0212bdabd1018cf7423d98e88561b718e`.
-- Backend tests، Desktop frontend build، PostgreSQL 17 migrations/append-only، concurrency، encrypted backup/restore، وفحص PowerShell syntax ظهرت جميعها **success** في ذلك التشغيل.
-- Windows NSIS build في التشغيل نفسه لم يظهر له نجاح نهائي وقت آخر تحديث؛ لذلك لا نعتمد المثبّت أو checksum حتى يصدر حكم CI النهائي.
+- آخر CI مكتمل ومؤكد قبل فرع Cloud Backup الجديد هو [run #38](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46540584841) على commit `7572bf56cc83f49701314224c5a71eaa979dc8a0`.
+- جميع البوابات الست في ذلك التشغيل نجحت: Backend/Migrations، Desktop Build، PostgreSQL 17 migration، concurrency، encrypted backup/restore، وWindows NSIS install/launch/uninstall.
+- هذا النجاح يخص رأس الفرع السابق فقط؛ لم يتم تشغيل CI على `work/cloud-backup-restore-2026-12-01` بعد، وبالتالي لا ننسب نجاح run #38 إلى تعديلات Cloud Backup الجديدة.
 - تم الاحتفاظ بمثبت `0.4.21` السابق كـDraft قديم فقط؛ لا يضم إعداد الخادم التلقائي الجديد.
 - التعديلات الجديدة تضيف حزمة Server ومigrations داخل موارد المثبت، إعداد Local first-run على جهاز العيادة الرئيسي، وbootstrap للمدير من التطبيق دون نسخ رمز محلي.
 - لم يتم دمج PR #2، ولم يتم تعديل `main`، ولم يتم نشر Render أو Cloud API.

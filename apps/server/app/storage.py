@@ -32,6 +32,11 @@ BUCKET_CONFIGURATION = {
     },
 }
 REQUIRED_BUCKETS = frozenset(BUCKET_CONFIGURATION)
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{number}" for number in range(1, 10)}
+    | {f"LPT{number}" for number in range(1, 10)}
+)
 
 
 class StorageError(RuntimeError):
@@ -49,6 +54,15 @@ def _validate_object_name(name: str) -> str:
     parts = name.split("/")
     if any(part in {"", ".", ".."} for part in parts):
         raise ValueError("Invalid storage object name")
+    for part in parts:
+        device_name = part.rstrip(" .").split(".", 1)[0].upper()
+        if (
+            ":" in part
+            or part.endswith((" ", "."))
+            or any(ord(character) < 32 for character in part)
+            or device_name in _WINDOWS_RESERVED_NAMES
+        ):
+            raise ValueError("Storage object key is not safe on Windows")
     return name
 
 

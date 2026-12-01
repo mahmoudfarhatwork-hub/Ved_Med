@@ -96,6 +96,10 @@ def test_cloud_backup_rejects_unsafe_nested_storage_keys(tmp_path):
         cloud_backup._safe_key_parts("folder//empty.pdf")
     with pytest.raises(ValueError):
         cloud_backup._safe_key_parts("folder\\escape.pdf")
+    with pytest.raises(ValueError):
+        cloud_backup._safe_key_parts("CON/report.pdf")
+    with pytest.raises(ValueError):
+        cloud_backup._safe_key_parts("patient-1/report.pdf:stream")
 
 
 def test_cloud_restore_reconciles_objects_and_removes_stale_files(tmp_path):

@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-_FILENAME_PATTERN = re.compile(r"VetMed_[0-9]{8}_[0-9]{6}_[0-9]{6}\.vmbak\\Z")
-_BUCKET_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\\Z")
+_FILENAME_PATTERN = re.compile(r"VetMed_[0-9]{8}_[0-9]{6}_[0-9]{6}\.vmbak\Z")
+_BUCKET_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\Z")
 
 
 class BackupArchiveError(RuntimeError):
@@ -73,6 +73,8 @@ class S3CompatibleBackupStore:
         self.bucket = bucket
         self.prefix = clean_prefix + "/"
         self.region = region or "auto"
+        self.access_key_id = access_key_id
+        self.secret_access_key = secret_access_key
         self._client = client
 
     def _client_instance(self):
@@ -85,7 +87,8 @@ class S3CompatibleBackupStore:
             self._client = boto3.client(
                 service_name="s3",
                 endpoint_url=self.endpoint_url,
-                aws_access_key_id="redacted-in-memory-placeholder",
+                aws_access_key_id=self.access_key_id,
+                aws_secret_access_key=self.secret_access_key,
                 region_name=self.region,
                 config=Config(
                     signature_version="s3v4",
@@ -95,9 +98,6 @@ class S3CompatibleBackupStore:
                     s3={"addressing_style": "path"},
                 ),
             )
-            # Avoid placing the secret in boto3's constructor signature captured by
-            # debug instrumentation: provide it to the credential provider directly.
-            # The standard boto3 client above intentionally does not use ambient keys.
         return self._client
 
     def _key(self, filename: str) -> str:

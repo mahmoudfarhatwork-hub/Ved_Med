@@ -798,6 +798,8 @@ def _require_backup_storage(*, require_write: bool = True):
     if not _cloud_backup_is_supported():
         raise HTTPException(503, "The configured application database or file storage does not support complete encrypted backups")
 
+    if BACKUP_STORAGE_BACKEND == "disabled":
+        raise HTTPException(503, "Encrypted archive storage is disabled until the clinic configures its approved backup destination")
     if BACKUP_STORAGE_BACKEND == "s3":
         store = _get_s3_backup_store()
         try:
@@ -832,6 +834,16 @@ def _require_backup_storage(*, require_write: bool = True):
 @app.get("/api/backups")
 def list_backups(user: User = Depends(require_permission("backups.view"))):
     backup_supported = _cloud_backup_is_supported()
+    if BACKUP_STORAGE_BACKEND == "disabled":
+        return {
+            "configured": False,
+            "backup_supported": backup_supported,
+            "storage_backend": "disabled",
+            "destination": None,
+            "directory_available": False,
+            "directory_writable": False,
+            "items": [],
+        }
     if BACKUP_STORAGE_BACKEND == "s3":
         configured = bool(
             BACKUP_S3_ENDPOINT_URL and BACKUP_S3_BUCKET

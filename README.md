@@ -6,7 +6,7 @@
 
 Vet med is built around a longitudinal medical record for every animal, linked to its owner. Client PCs connect to the API; only the server connects to PostgreSQL. Do not share a live SQLite file across PCs.
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist. See [الوثيقة المرجعية للمتطلبات وحالة التنفيذ](MASTER_REQUIREMENTS_AR.md) لمعرفة نطاق المنتج وحالة كل ميزة ومعايير قبولها وترتيب التنفيذ. عند التعارض، تكون هذه الوثيقة أحدث مرجع لحالة التنفيذ.
 
 > **Release status (27 November 2026):** `v0.4.20` is the latest published Windows installer. Source candidate `0.4.21` includes merged PR #14 (inventory catalogue selection in invoice drafts) and PR #15 (permission-checked image/PDF attachment previews). The 0.4.21 release is not published yet. Production acceptance is still pending; use dummy data until the clinic acceptance gates pass.
 

@@ -28,7 +28,7 @@ from .database import SessionLocal
 
 from .audit import append_audit, verify_audit_chain
 from .backup_tool import create_backup as create_encrypted_backup, decrypt_backup, sha256 as backup_sha256
-from .backup_storage import BackupArchiveError, S3CompatibleBackupStore
+from .backup_storage import BackupArchiveError, S3CompatibleBackupStore, SupabaseBackupArchiveStore
 from .cloud_backup import (
     cloud_backup_tools_available, create_supabase_backup, verify_supabase_backup_payload,
 )
@@ -36,6 +36,7 @@ from .config import (
     APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BACKUP_STORAGE_BACKEND,
     BACKUP_S3_ENDPOINT_URL, BACKUP_S3_BUCKET, BACKUP_S3_ACCESS_KEY_ID,
     BACKUP_S3_SECRET_ACCESS_KEY, BACKUP_S3_REGION, BACKUP_S3_PREFIX,
+    BACKUP_SUPABASE_BUCKET,
     BOOTSTRAP_TOKEN, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
 )
@@ -356,10 +357,13 @@ def readiness():
         storage = get_storage_backend()
         storage.check_health()
         if BACKUP_STORAGE_BACKEND == "s3":
-            # Cloud readiness includes read access to the remote encrypted archive
-            # bucket. Write/delete permissions are checked on backup operations,
-            # not on every periodic health probe.
+            # Remote R2 read access is checked at startup; writes are validated
+            # only when creating an archive.
             _get_s3_backup_store().check_read_health()
+        elif BACKUP_STORAGE_BACKEND == "supabase":
+            # Temporary encrypted archives share the project's private Storage
+            # service, but use a dedicated bucket separate from patient files.
+            _get_supabase_backup_store().check_read_health()
     except Exception:
         raise HTTPException(503, "Vet med is not ready: database or file storage unavailable")
     storage_status = "writable" if storage.is_local else "connected"
@@ -794,12 +798,36 @@ def _get_s3_backup_store() -> S3CompatibleBackupStore:
         ) from None
 
 
+def _get_supabase_backup_store() -> SupabaseBackupArchiveStore:
+    try:
+        return SupabaseBackupArchiveStore(
+            storage_backend=get_storage_backend(),
+            database_url=DATABASE_URL,
+            bucket=BACKUP_SUPABASE_BUCKET,
+        )
+    except (ValueError, StorageError):
+        raise HTTPException(
+            503,
+            "Temporary Supabase archive storage requires the configured private Supabase bucket and server credentials",
+        ) from None
+
+
 def _require_backup_storage(*, require_write: bool = True):
     if not _cloud_backup_is_supported():
         raise HTTPException(503, "The configured application database or file storage does not support complete encrypted backups")
 
     if BACKUP_STORAGE_BACKEND == "disabled":
         raise HTTPException(503, "Encrypted archive storage is disabled until the clinic configures its approved backup destination")
+    if BACKUP_STORAGE_BACKEND == "supabase":
+        store = _get_supabase_backup_store()
+        try:
+            if require_write:
+                store.check_write_health()
+            else:
+                store.check_read_health()
+        except BackupArchiveError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return store
     if BACKUP_STORAGE_BACKEND == "s3":
         store = _get_s3_backup_store()
         try:
@@ -844,6 +872,33 @@ def list_backups(user: User = Depends(require_permission("backups.view"))):
             "directory_writable": False,
             "items": [],
         }
+    if BACKUP_STORAGE_BACKEND == "supabase":
+        items = []
+        available = writable = False
+        destination = None
+        try:
+            store = _get_supabase_backup_store()
+            store.check_read_health()
+            items = store.list_backups()
+            available = True
+            destination = store.destination
+            try:
+                store.check_write_health()
+                writable = True
+            except (HTTPException, BackupArchiveError):
+                writable = False
+        except (HTTPException, BackupArchiveError):
+            available = writable = False
+        return {
+            "configured": bool(BACKUP_SUPABASE_BUCKET) and backup_supported,
+            "backup_supported": backup_supported,
+            "storage_backend": "supabase",
+            "destination": destination,
+            "directory_available": available,
+            "directory_writable": writable,
+            "items": items,
+        }
+
     if BACKUP_STORAGE_BACKEND == "s3":
         configured = bool(
             BACKUP_S3_ENDPOINT_URL and BACKUP_S3_BUCKET

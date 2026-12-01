@@ -273,3 +273,35 @@ def test_supabase_storage_supports_explicit_upsert_and_nested_keys(monkeypatch):
         "/storage/v1/object/medical-attachments/patient-1/lab%20report.pdf"
     )
     assert calls[0].get_header("X-upsert") == "true"
+
+
+@pytest.mark.parametrize(
+    "content_type,size_bytes",
+    [
+        ("text/html", 12),
+        ("application/pdf", 25 * 1024 * 1024 + 1),
+    ],
+)
+def test_supabase_storage_rejects_objects_outside_bucket_policy(
+    monkeypatch, content_type, size_bytes
+):
+    import sys
+    import types
+
+    class FakeConnection:
+        def __enter__(self):
+            return self
+        def __exit__(self, exc_type, exc, tb):
+            return False
+        def execute(self, query, params):
+            return self
+        def fetchall(self):
+            return [(ATTACHMENTS_BUCKET, "patient-1/report.pdf", content_type, size_bytes, "object-1", "2026-12-01T00:00:00+00:00")]
+
+    monkeypatch.setitem(
+        sys.modules, "psycopg",
+        types.SimpleNamespace(connect=lambda dsn: FakeConnection()),
+    )
+    storage = SupabaseStorage("https://project.supabase.co", "server-only-secret")
+    with pytest.raises(StorageError):
+        storage.list_objects("postgresql+psycopg://postgres:secret@localhost:5432/vetmed")

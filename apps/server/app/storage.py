@@ -240,10 +240,16 @@ class SupabaseStorage:
                 raise StorageError("Supabase returned an unsafe Storage object key") from None
             if not isinstance(size_bytes, int) or size_bytes < 0:
                 raise StorageError("Supabase returned invalid Storage object metadata")
+            bucket_policy = BUCKET_CONFIGURATION[bucket]
+            normalized_content_type = (content_type or "application/octet-stream").split(";", 1)[0].strip().lower()
+            if size_bytes > bucket_policy["file_size_limit"]:
+                raise StorageError("Supabase returned an object that exceeds its bucket size limit")
+            if normalized_content_type not in bucket_policy["allowed_mime_types"]:
+                raise StorageError("Supabase returned an object with a disallowed content type")
             objects.append({
                 "bucket": bucket,
                 "name": safe_name,
-                "content_type": content_type or "application/octet-stream",
+                "content_type": normalized_content_type,
                 "size_bytes": size_bytes,
                 "object_id": object_id,
                 "updated_at": updated_at,

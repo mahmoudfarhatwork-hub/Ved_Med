@@ -226,3 +226,36 @@ def test_cloud_restore_rejects_wrong_passphrase_before_creating_recovery_snapsho
             True,
             storage,
         )
+
+
+def test_cloud_backup_manifest_rejects_mime_or_size_policy_violations(tmp_path):
+    import pytest
+
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    content = b"unsafe"
+    relative_path = "supabase-storage/medical-attachments/pet-1/unsafe.html"
+    object_path = payload / relative_path
+    object_path.parent.mkdir(parents=True, exist_ok=True)
+    object_path.write_bytes(content)
+    entry = {
+        "bucket": "medical-attachments",
+        "name": "pet-1/unsafe.html",
+        "content_type": "text/html",
+        "size_bytes": len(content),
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "file_path": relative_path,
+    }
+    (payload / cloud_backup._STORAGE_MANIFEST_NAME).write_text(
+        json.dumps({
+            "format": cloud_backup._STORAGE_MANIFEST_FORMAT,
+            "version": 1,
+            "object_count": 1,
+            "objects": [entry],
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="MIME or size policy"):
+        cloud_backup._validated_supabase_manifest(
+            payload, {"files": [{"path": relative_path}]}
+        )

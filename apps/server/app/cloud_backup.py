@@ -18,7 +18,9 @@ from .backup_tool import (
     pg_env,
     MAX_EXTRACTED_BYTES,
 )
-from .storage import REQUIRED_BUCKETS, StorageError, _validate_object_name
+from .storage import (
+    BUCKET_CONFIGURATION, REQUIRED_BUCKETS, StorageError, _validate_object_name,
+)
 
 _STORAGE_MANIFEST_NAME = "supabase-storage-manifest.json"
 _STORAGE_MANIFEST_FORMAT = "VetMedSupabaseStorageBackup"
@@ -82,6 +84,13 @@ def _list_supabase_objects(storage_backend, database_url: str) -> list[dict]:
         size = item.get("size_bytes")
         if not isinstance(size, int) or size < 0:
             raise StorageError("Supabase Storage returned invalid object size metadata")
+        policy = BUCKET_CONFIGURATION[bucket]
+        content_type = (item.get("content_type") or "application/octet-stream").split(";", 1)[0].strip().lower()
+        if size > policy["file_size_limit"]:
+            raise StorageError("Supabase Storage returned an object above the bucket size limit")
+        if content_type not in policy["allowed_mime_types"]:
+            raise StorageError("Supabase Storage returned a disallowed object content type")
+        item["content_type"] = content_type
     return objects
 
 
@@ -225,6 +234,10 @@ def _validated_supabase_manifest(payload: Path, outer_manifest: dict) -> list[di
         digest = item.get("sha256")
         if bucket not in REQUIRED_BUCKETS or not isinstance(content_type, str) or not content_type:
             raise RuntimeError("Cloud Storage backup contains invalid object metadata")
+        policy = BUCKET_CONFIGURATION[bucket]
+        normalized_content_type = content_type.split(";", 1)[0].strip().lower()
+        if size > policy["file_size_limit"] or normalized_content_type not in policy["allowed_mime_types"]:
+            raise RuntimeError("Cloud Storage backup object exceeds its bucket MIME or size policy")
         try:
             _safe_key_parts(name)
         except ValueError:
@@ -249,7 +262,7 @@ def _validated_supabase_manifest(payload: Path, outer_manifest: dict) -> list[di
                 content_hash.update(block)
         if content_size != size or content_hash.hexdigest() != digest:
             raise RuntimeError("Cloud Storage backup object failed integrity verification")
-        entries.append({**item, "absolute_path": object_path})
+        entries.append({**item, "content_type": normalized_content_type, "absolute_path": object_path})
     return entries
 
 

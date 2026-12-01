@@ -23,7 +23,7 @@ def test_postgres_installer_credentials_are_written_to_a_protected_option_file()
 
 def test_local_setup_requires_postgresql_17_client_and_server():
     script = _first_run_script()
-    assert "$psqlClientVersion -notmatch '\\(PostgreSQL\\)\\s+17\\.'" in script
+    assert r"$psqlClientVersion -notmatch '\(PostgreSQL\)\s+17\.'" in script
     assert "SHOW server_version_num" in script
     assert "[int]$serverVersionText -lt 170000" in script
     assert "[int]$serverVersionText -ge 180000" in script

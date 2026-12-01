@@ -34,6 +34,10 @@ def test_0012_migration_backfills_legacy_batches_and_restores_ledger_guards(tmp_
     engine = create_engine(database_url)
     try:
         with Session(engine) as db:
+            # This is a historical pre-sync schema. Disable the process-wide
+            # transactional outbox hook so ORM writes do not query sync_nodes
+            # before migrations 0015+ create that table.
+            db.info["vetmed_sync_capture_disabled"] = True
             user = User(
                 username="migration-legacy-user",
                 full_name="Migration Legacy User",

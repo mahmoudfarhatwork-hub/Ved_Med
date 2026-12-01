@@ -32,15 +32,26 @@ def normalize_database_url(value: str) -> str:
 DATABASE_URL = normalize_database_url(
     os.getenv("VETMED_DATABASE_URL", f"sqlite:///{DATA_DIR / 'vetmed_dev.db'}")
 )
+BACKUP_STORAGE_BACKEND = os.getenv("VETMED_BACKUP_STORAGE_BACKEND", "local").strip().lower()
+if BACKUP_STORAGE_BACKEND not in {"local", "s3"}:
+    raise RuntimeError("VETMED_BACKUP_STORAGE_BACKEND must be either 'local' or 's3'")
+
 _backup_dir_value = os.getenv("VETMED_BACKUP_DIR", "").strip()
 BACKUP_DIR_CONFIGURED = bool(_backup_dir_value)
 if _backup_dir_value:
     _backup_path = Path(_backup_dir_value).expanduser()
     BACKUP_DIR = _backup_path if _backup_path.is_absolute() else (BASE_DIR / _backup_path).resolve()
 else:
-    # Shown for setup guidance only. API writes are disabled until an operator
-    # explicitly configures a dedicated backup destination in the server .env.
+    # Used only for guidance in Local mode. Cloud deployments may store encrypted
+    # backup archives in an S3-compatible bucket instead of an ephemeral disk.
     BACKUP_DIR = DATA_DIR / "backups"
+
+BACKUP_S3_ENDPOINT_URL = os.getenv("VETMED_BACKUP_S3_ENDPOINT_URL", "").strip()
+BACKUP_S3_BUCKET = os.getenv("VETMED_BACKUP_S3_BUCKET", "").strip()
+BACKUP_S3_ACCESS_KEY_ID = os.getenv("VETMED_BACKUP_S3_ACCESS_KEY_ID", "").strip()
+BACKUP_S3_SECRET_ACCESS_KEY = os.getenv("VETMED_BACKUP_S3_SECRET_ACCESS_KEY", "")
+BACKUP_S3_REGION = os.getenv("VETMED_BACKUP_S3_REGION", "auto").strip() or "auto"
+BACKUP_S3_PREFIX = os.getenv("VETMED_BACKUP_S3_PREFIX", "vetmed-backups").strip()
 SESSION_TTL_HOURS = int(os.getenv("VETMED_SESSION_TTL_HOURS", "12"))
 BOOTSTRAP_TOKEN_FILE = Path(os.getenv("VETMED_BOOTSTRAP_TOKEN_FILE", DATA_DIR / "bootstrap.token"))
 BOOTSTRAP_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)

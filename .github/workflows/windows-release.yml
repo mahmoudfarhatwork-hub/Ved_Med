@@ -6,7 +6,7 @@ on:
     branches: [main, master]
     tags: ['v*']
   pull_request:
-    branches: [main, master, phase-3/postgres-17-acceptance]
+    branches: [main, master, phase-3/postgres-17-acceptance, work/cloud-backup-restore-2026-12-01]
 
 permissions:
   contents: read

@@ -24,16 +24,4 @@ services:
       - key: VETMED_BOOTSTRAP_TOKEN
         sync: false
       - key: VETMED_BACKUP_STORAGE_BACKEND
-        value: s3
-      - key: VETMED_BACKUP_S3_ENDPOINT_URL
-        sync: false
-      - key: VETMED_BACKUP_S3_BUCKET
-        sync: false
-      - key: VETMED_BACKUP_S3_ACCESS_KEY_ID
-        sync: false
-      - key: VETMED_BACKUP_S3_SECRET_ACCESS_KEY
-        sync: false
-      - key: VETMED_BACKUP_S3_REGION
-        value: auto
-      - key: VETMED_BACKUP_S3_PREFIX
-        value: vetmed-backups
+        value: disabled

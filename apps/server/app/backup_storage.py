@@ -434,7 +434,7 @@ class SupabaseBackupArchiveStore:
         rows = self._query(
             "SELECT name, COALESCE((metadata->>'size')::bigint, 0)::bigint, updated_at "
             "FROM storage.objects WHERE bucket_id = %s "
-            "AND name ~ '^VetMed_[0-9]{8}_[0-9]{6}_[0-9]{6}\\\\.vmbak/(manifest\\\\.json|[0-9]{8}\\\\.part)$' "
+            "AND name ~ '^VetMed_[0-9]{8}_[0-9]{6}_[0-9]{6}\\.vmbak/(manifest\\.json|[0-9]{8}\\.part)$' "
             "ORDER BY name",
             (self.bucket,),
         )

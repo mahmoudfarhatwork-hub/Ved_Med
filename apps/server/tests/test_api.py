@@ -77,6 +77,12 @@ def test_s3_backup_archive_store_create_list_and_download_api(
         def check_health(self):
             return None
 
+        def check_read_health(self):
+            return None
+
+        def check_write_health(self):
+            return None
+
         def upload_file(self, source):
             data = Path(source).read_bytes()
             name = Path(source).name

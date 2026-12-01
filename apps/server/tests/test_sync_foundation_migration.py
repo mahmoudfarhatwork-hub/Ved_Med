@@ -58,11 +58,13 @@ def test_0015_sync_foundation_backfills_stable_ids_without_creating_outbox_event
                 )
             ).all()
             outbox_count = connection.execute(text("SELECT COUNT(*) FROM sync_outbox")).scalar_one()
+            nodes = connection.execute(text("SELECT id, node_uid FROM sync_nodes")).all()
         mapping = {(row[0], row[1]): row[2] for row in identities}
         assert ("owners", 1) in mapping
         assert ("pets", 1) in mapping
         assert mapping[("owners", 1)] != mapping[("pets", 1)]
         assert all(row[3] == 0 for row in identities)
         assert outbox_count == 0
+        assert len(nodes) == 1 and nodes[0][0] == 1 and nodes[0][1]
     finally:
         engine.dispose()

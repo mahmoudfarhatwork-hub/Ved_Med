@@ -61,6 +61,7 @@
 - أضيفت جداول SyncNode / SyncIdentity / SyncOutbox / SyncInbox / SyncCursor / SyncConflict / SyncTombstone.
 - ترحيل 0015 يضيف UUID ثابتًا لكل سجل تجاري قائم دون توليد أحداث outbox قديمة.
 - يتم التقاط create/update/delete في outbox داخل نفس transaction، مع تحويل مفاتيح FK إلى sync_uid حيث يكون الكيان من نطاق المزامنة.
+- قفل صفوف الهوية بترتيب ثابت عند تحديث revision، ومعالجة عدة flushes داخل المعاملة نفسها، وتنظيف الأحداث المعلقة عند rollback؛ أضيفت اختبارات لهذه الحالات.
 - حسابات الموظفين، الجلسات، الصلاحيات، إعدادات العيادة وسلسلة audit مستبعدة من الالتقاط التلقائي.
 - يجب تدوير Node UUID لنسخة قاعدة البيانات المستنسخة قبل فصلها، وبعد معالجة outbox/tombstones غير المؤكدة.
 

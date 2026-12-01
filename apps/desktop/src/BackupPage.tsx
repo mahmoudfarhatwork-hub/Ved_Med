@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { api } from './api';
 import type { BackupEntry, BackupsSnapshot, BackupVerifyResult } from './types';
 
-const emptySnapshot:BackupsSnapshot = {configured:false,destination:null,directory_available:false,directory_writable:false,items:[]};
+const emptySnapshot:BackupsSnapshot = {configured:false,storage_backend:'local',destination:null,directory_available:false,directory_writable:false,items:[]};
 
 function formatBytes(value:number) {
   if (value < 1024) return `${value} بايت`;
@@ -26,6 +26,7 @@ export default function BackupPage({canCreate,canVerify}:{canCreate:boolean;canV
   const [verification,setVerification] = useState<BackupVerifyResult|null>(null);
   const [error,setError] = useState('');
   const [message,setMessage] = useState('');
+  const remoteBackupStore = snapshot.storage_backend === 's3';
 
   async function load() {
     setLoading(true); setError('');
@@ -91,23 +92,36 @@ export default function BackupPage({canCreate,canVerify}:{canCreate:boolean;canV
 
     <div className="stats-grid">
       <div className="stat-card"><span>النسخ المسجلة</span><strong>{snapshot.items.length}</strong><small>في وجهة النسخ المحددة على الخادم</small></div>
-      <div className="stat-card"><span>وجهة النسخ</span><strong className={snapshot.directory_available?'online-text':'danger-text'}>{snapshot.directory_available?'متاحة':'غير متاحة'}</strong><small>{snapshot.configured?'تم ضبط المسار في إعدادات الخادم':'لم يتم ضبط VETMED_BACKUP_DIR'}</small></div>
+      <div className="stat-card"><span>وجهة النسخ</span><strong className={snapshot.directory_available?'online-text':'danger-text'}>{snapshot.directory_available?'متاحة':'غير متاحة'}</strong><small>{snapshot.configured?(remoteBackupStore?'تم ضبط مخزن S3/R2 على الخادم':'تم ضبط مسار النسخ على الخادم'):(remoteBackupStore?'إعدادات مخزن S3/R2 غير مكتملة':'لم يتم ضبط VETMED_BACKUP_DIR')}</small></div>
       <div className="stat-card"><span>الصيغة</span><strong>VMBK02</strong><small>AES-256-GCM · Scrypt · SHA-256 manifest</small></div>
     </div>
 
     {!snapshot.configured && <div className="notice warning backup-config-notice">
       <b>إعداد وجهة النسخ مطلوب قبل الاستخدام</b>
-      <p>اضبط المتغير <code>VETMED_BACKUP_DIR</code> في ملف <code>apps/server/.env</code> إلى مجلد موجود على قرص منفصل أو وحدة USB موثوقة، ثم أعد تشغيل خدمة Vet med API.</p>
-      <pre>VETMED_BACKUP_DIR=E:/VetMedBackups</pre>
-      <p>أنشئ المجلد مسبقًا وامنح حساب خدمة الخادم صلاحية الكتابة. لا تترك المسار فارغًا ولا تعتمد على مجلد قاعدة البيانات نفسه كنسخة خارجية.</p>
+      {remoteBackupStore ? <>
+        <p>اضبط متغيرات S3-compatible على الخادم فقط، ولا تضع مفاتيح الوصول داخل Desktop أو GitHub.</p>
+        <pre>VETMED_BACKUP_STORAGE_BACKEND=s3
+VETMED_BACKUP_S3_ENDPOINT_URL=https://ACCOUNT_ID.r2.cloudflarestorage.com
+VETMED_BACKUP_S3_BUCKET=your-private-bucket
+VETMED_BACKUP_S3_ACCESS_KEY_ID=server-secret
+VETMED_BACKUP_S3_SECRET_ACCESS_KEY=server-secret
+VETMED_BACKUP_S3_REGION=auto
+VETMED_BACKUP_S3_PREFIX=vetmed-backups</pre>
+        <p>أنشئ Bucket خاصًا ومفتاحًا مقيّدًا به، ثم أعد تشغيل خدمة Vet med API.</p>
+      </> : <>
+        <p>اضبط المتغير <code>VETMED_BACKUP_DIR</code> في ملف <code>apps/server/.env</code> إلى مجلد موجود على قرص منفصل أو وحدة USB موثوقة، ثم أعد تشغيل خدمة Vet med API.</p>
+        <pre>VETMED_BACKUP_STORAGE_BACKEND=local
+VETMED_BACKUP_DIR=E:/VetMedBackups</pre>
+        <p>أنشئ المجلد مسبقًا وامنح حساب خدمة الخادم صلاحية الكتابة. لا تترك المسار فارغًا ولا تعتمد على مجلد قاعدة البيانات نفسه كنسخة خارجية.</p>
+      </>}
     </div>}
     {snapshot.configured && !snapshot.directory_available && <div className="notice warning backup-config-notice">
       <b>وجهة النسخ غير متاحة</b>
-      <p>المسار المحدد غير موجود أو غير قابل للقراءة. تحقق من توصيل القرص أو الـ USB وصلاحيات حساب خدمة الخادم. النظام لن يحوّل النسخ تلقائيًا إلى قرص النظام.</p>
+      <p>{remoteBackupStore?'خادم التخزين البعيد غير متاح أو أن صلاحية قراءة/عرض الملفات غير مكتملة. تحقق من عنوان الخدمة وبيانات الوصول واسم الـBucket.':'المسار المحدد غير موجود أو غير قابل للقراءة. تحقق من توصيل القرص أو الـ USB وصلاحيات حساب خدمة الخادم. النظام لن يحوّل النسخ تلقائيًا إلى قرص النظام.'}</p>
       <small>{snapshot.destination}</small>
     </div>}
     {snapshot.directory_available && !snapshot.directory_writable && <div className="notice warning backup-config-notice"><b>وجهة النسخ للقراءة فقط</b><p>يمكن عرض الملفات والتحقق منها، لكن حساب خدمة الخادم لا يملك صلاحية الكتابة لإنشاء نسخة جديدة. راجع صلاحيات المجلد على الخادم.</p></div>}
-    {snapshot.directory_available && <div className="panel backup-destination"><b>وجهة النسخ الحالية</b><code dir="ltr">{snapshot.destination}</code><small className="muted">الخادم يكتب إلى هذا المسار فقط. تأكد أن الوجهة على وسيط منفصل وأن لديك نسخة إضافية خارج العيادة.</small></div>}
+    {snapshot.directory_available && <div className="panel backup-destination"><b>وجهة النسخ الحالية</b><code dir="ltr">{snapshot.destination}</code><small className="muted">{remoteBackupStore?'يتم رفع ملفات VMBK02 المشفرة إلى Bucket خاص باستخدام مفاتيح خادم فقط.':'الخادم يكتب إلى هذا المسار فقط. تأكد أن الوجهة على وسيط منفصل وأن لديك نسخة إضافية خارج العيادة.'}</small></div>}
 
     {showCreate && canCreate && snapshot.directory_available && <section className="panel backup-create-panel">
       <div className="panel-heading"><div><h2>إنشاء نسخة احتياطية مشفرة</h2><p className="muted">يتم تضمين قاعدة البيانات ومجلد المرفقات في ملف واحد مشفر.</p></div><button type="button" className="text-button" onClick={()=>{setShowCreate(false);setPassphrase('');setConfirmPassphrase('');}} disabled={creating}>إغلاق</button></div>

@@ -10,6 +10,7 @@ from io import BytesIO
 import re
 import uuid
 from contextlib import asynccontextmanager
+from starlette.background import BackgroundTask
 from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -27,11 +28,15 @@ from .database import SessionLocal
 
 from .audit import append_audit, verify_audit_chain
 from .backup_tool import create_backup as create_encrypted_backup, decrypt_backup, sha256 as backup_sha256
+from .backup_storage import BackupArchiveError, S3CompatibleBackupStore
 from .cloud_backup import (
     cloud_backup_tools_available, create_supabase_backup, verify_supabase_backup_payload,
 )
 from .config import (
-    APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
+    APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BACKUP_STORAGE_BACKEND,
+    BACKUP_S3_ENDPOINT_URL, BACKUP_S3_BUCKET, BACKUP_S3_ACCESS_KEY_ID,
+    BACKUP_S3_SECRET_ACCESS_KEY, BACKUP_S3_REGION, BACKUP_S3_PREFIX,
+    BOOTSTRAP_TOKEN, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
 )
 from .database import Base, engine, get_db
@@ -368,14 +373,37 @@ def _cloud_backup_is_supported() -> bool:
         return False
 
 
-def _require_backup_storage(*, require_write: bool = True) -> None:
-    # Cloud snapshots include the public application schema and every vetted private
-    # Storage object. An unsupported storage adapter fails closed.
+def _get_s3_backup_store() -> S3CompatibleBackupStore:
+    try:
+        return S3CompatibleBackupStore(
+            endpoint_url=BACKUP_S3_ENDPOINT_URL,
+            bucket=BACKUP_S3_BUCKET,
+            access_key_id=BACKUP_S3_ACCESS_KEY_ID,
+            secret_access_key=BACKUP_S3_SECRET_ACCESS_KEY,
+            region=BACKUP_S3_REGION,
+            prefix=BACKUP_S3_PREFIX,
+        )
+    except ValueError:
+        raise HTTPException(
+            503,
+            "S3-compatible backup storage is selected but its endpoint, bucket, or server credentials are incomplete",
+        ) from None
+
+
+def _require_backup_storage(*, require_write: bool = True):
     if not _cloud_backup_is_supported():
-        raise HTTPException(503, "The configured storage backend does not support complete encrypted backups")
-    # Never fall back to the application data disk when an external target is
-    # missing. A disconnected USB target must fail closed rather than silently
-    # creating a second copy on the same system disk.
+        raise HTTPException(503, "The configured application database or file storage does not support complete encrypted backups")
+
+    if BACKUP_STORAGE_BACKEND == "s3":
+        store = _get_s3_backup_store()
+        try:
+            store.check_health()
+        except BackupArchiveError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return store
+
+    if BACKUP_STORAGE_BACKEND != "local":
+        raise HTTPException(503, "Unsupported backup archive storage backend")
     if not BACKUP_DIR_CONFIGURED:
         raise HTTPException(503, "Configure VETMED_BACKUP_DIR on the server before creating or verifying backups")
     if not BACKUP_DIR.is_dir():
@@ -390,12 +418,40 @@ def _require_backup_storage(*, require_write: bool = True) -> None:
         except OSError as exc:
             raise HTTPException(503, "Could not verify that the backup destination is on a separate volume") from exc
         if same_volume:
-            raise HTTPException(503, "Production backups must be stored on a separate filesystem from the clinic data directory")
+            raise HTTPException(503, "Production local backups must be stored on a separate filesystem from the clinic data directory")
+    return None
 
 
 @app.get("/api/backups")
 def list_backups(user: User = Depends(require_permission("backups.view"))):
     backup_supported = _cloud_backup_is_supported()
+    if BACKUP_STORAGE_BACKEND == "s3":
+        configured = bool(
+            BACKUP_S3_ENDPOINT_URL and BACKUP_S3_BUCKET
+            and BACKUP_S3_ACCESS_KEY_ID and BACKUP_S3_SECRET_ACCESS_KEY
+        )
+        items = []
+        available = writable = False
+        destination = None
+        if configured and backup_supported:
+            try:
+                store = _get_s3_backup_store()
+                store.check_health()
+                items = store.list_backups()
+                available = writable = True
+                destination = store.destination
+            except (HTTPException, BackupArchiveError):
+                available = writable = False
+        return {
+            "configured": configured and backup_supported,
+            "backup_supported": backup_supported,
+            "storage_backend": "s3",
+            "destination": destination,
+            "directory_available": available,
+            "directory_writable": writable,
+            "items": items,
+        }
+
     configured = BACKUP_DIR_CONFIGURED and backup_supported
     available = configured and BACKUP_DIR.is_dir() and os.access(BACKUP_DIR, os.R_OK)
     writable = available and os.access(BACKUP_DIR, os.W_OK)
@@ -421,6 +477,7 @@ def list_backups(user: User = Depends(require_permission("backups.view"))):
     return {
         "configured": configured,
         "backup_supported": backup_supported,
+        "storage_backend": "local",
         "destination": str(BACKUP_DIR) if configured else None,
         "directory_available": available,
         "directory_writable": writable,
@@ -435,27 +492,38 @@ def create_backup_route(
     user: User = Depends(require_permission("backups.create")),
     db: Session = Depends(get_db),
 ):
-    _require_backup_storage()
+    archive_store = _require_backup_storage()
+    storage_backend = get_storage_backend()
     try:
-        storage_backend = get_storage_backend()
-        if storage_backend.backend_name == "supabase":
-            output = create_supabase_backup(
-                BACKUP_DIR, DATABASE_URL, payload.passphrase, storage_backend
-            )
+        if archive_store is not None:
+            with tempfile.TemporaryDirectory(prefix="vetmed-backup-upload-") as temp:
+                destination = Path(temp)
+                if storage_backend.backend_name == "supabase":
+                    output = create_supabase_backup(destination, DATABASE_URL, payload.passphrase, storage_backend)
+                else:
+                    output = create_encrypted_backup(destination, DATABASE_URL, DATA_DIR, payload.passphrase)
+                details = archive_store.upload_file(output)
         else:
-            output = create_encrypted_backup(
-                BACKUP_DIR, DATABASE_URL, DATA_DIR, payload.passphrase
-            )
+            if storage_backend.backend_name == "supabase":
+                output = create_supabase_backup(BACKUP_DIR, DATABASE_URL, payload.passphrase, storage_backend)
+            else:
+                output = create_encrypted_backup(BACKUP_DIR, DATABASE_URL, DATA_DIR, payload.passphrase)
+            details = {
+                "filename": output.name,
+                "size_bytes": output.stat().st_size,
+                "sha256": backup_sha256(output),
+                "modified_at": datetime.fromtimestamp(output.stat().st_mtime, timezone.utc),
+            }
     except Exception as exc:
         log_event(db, request, user, "BACKUP_CREATE_FAILED", "backup", new_value={"error_type": type(exc).__name__})
         db.commit()
         raise HTTPException(503, "Backup creation failed. Check the server configuration and keep the clinic database unchanged") from exc
-    details = {"size_bytes": output.stat().st_size, "sha256": backup_sha256(output)}
-    log_event(db, request, user, "BACKUP_CREATE", "backup", output.name, new_value=details)
+    log_event(
+        db, request, user, "BACKUP_CREATE", "backup", details["filename"],
+        new_value={"size_bytes": details["size_bytes"], "sha256": details["sha256"]},
+    )
     db.commit()
-    return {"filename": output.name, **details, "modified_at": datetime.fromtimestamp(output.stat().st_mtime, timezone.utc)}
-
-
+    return details
 
 
 @app.get("/api/backups/{filename}/download")
@@ -465,21 +533,36 @@ def download_backup_route(
     user: User = Depends(require_permission("backups.view")),
     db: Session = Depends(get_db),
 ):
-    _require_backup_storage(require_write=False)
+    archive_store = _require_backup_storage(require_write=False)
     if not _BACKUP_FILENAME_PATTERN.fullmatch(filename):
         raise HTTPException(422, "Invalid backup filename")
-    path = BACKUP_DIR / filename
-    if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
-        raise HTTPException(404, "Backup file not found")
-    details = {"size_bytes": path.stat().st_size, "sha256": backup_sha256(path)}
-    log_event(db, request, user, "BACKUP_DOWNLOAD", "backup", filename, new_value=details)
+    remote_temp = None
+    if archive_store is not None:
+        remote_temp = tempfile.TemporaryDirectory(prefix="vetmed-backup-download-")
+        path = Path(remote_temp.name) / filename
+        try:
+            details = archive_store.download_file(filename, path)
+        except Exception as exc:
+            remote_temp.cleanup()
+            raise HTTPException(404, "Backup file was not found in remote storage") from exc
+    else:
+        path = BACKUP_DIR / filename
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
+            raise HTTPException(404, "Backup file not found")
+        details = {"size_bytes": path.stat().st_size, "sha256": backup_sha256(path)}
+    log_event(db, request, user, "BACKUP_DOWNLOAD", "backup", filename, new_value={
+        "size_bytes": details["size_bytes"], "sha256": details["sha256"],
+    })
     db.commit()
+    background = BackgroundTask(remote_temp.cleanup) if remote_temp is not None else None
     return FileResponse(
         path,
         media_type="application/octet-stream",
         filename=filename,
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        background=background,
     )
+
 
 @app.post("/api/backups/{filename}/verify")
 def verify_backup_route(
@@ -489,12 +572,26 @@ def verify_backup_route(
     user: User = Depends(require_permission("backups.verify")),
     db: Session = Depends(get_db),
 ):
-    _require_backup_storage(require_write=False)
+    archive_store = _require_backup_storage(require_write=False)
     if not _BACKUP_FILENAME_PATTERN.fullmatch(filename):
         raise HTTPException(422, "Invalid backup filename")
-    path = BACKUP_DIR / filename
-    if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
-        raise HTTPException(404, "Backup file not found")
+    remote_temp = None
+    if archive_store is not None:
+        remote_temp = tempfile.TemporaryDirectory(prefix="vetmed-backup-verify-")
+        path = Path(remote_temp.name) / filename
+        try:
+            archive_details = archive_store.download_file(filename, path)
+        except Exception as exc:
+            remote_temp.cleanup()
+            raise HTTPException(404, "Backup file not found") from exc
+    else:
+        path = BACKUP_DIR / filename
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
+            raise HTTPException(404, "Backup file not found")
+        archive_details = {
+            "size_bytes": path.stat().st_size,
+            "sha256": backup_sha256(path),
+        }
     try:
         with tempfile.TemporaryDirectory(prefix="vetmed-verify-") as temp:
             manifest = decrypt_backup(path, payload.passphrase, Path(temp))
@@ -509,8 +606,8 @@ def verify_backup_route(
             "created_at": manifest.get("created_at"),
             "file_count": len(manifest.get("files", [])),
             "database_engine": info.get("database_engine"),
-            "size_bytes": path.stat().st_size,
-            "sha256": backup_sha256(path),
+            "size_bytes": archive_details["size_bytes"],
+            "sha256": archive_details["sha256"],
         }
         if storage_object_count is not None:
             result["storage_object_count"] = storage_object_count
@@ -518,11 +615,14 @@ def verify_backup_route(
         log_event(db, request, user, "BACKUP_VERIFY_FAILED", "backup", filename, new_value={"error_type": type(exc).__name__})
         db.commit()
         raise HTTPException(422, "Backup verification failed. Check the passphrase and file integrity") from exc
-    log_event(db, request, user, "BACKUP_VERIFY", "backup", filename, new_value={"sha256": result["sha256"], "file_count": result["file_count"]})
+    finally:
+        if remote_temp is not None:
+            remote_temp.cleanup()
+    log_event(db, request, user, "BACKUP_VERIFY", "backup", filename, new_value={
+        "sha256": result["sha256"], "file_count": result["file_count"],
+    })
     db.commit()
     return result
-
-
 def _lock_clinic_profile_for_invoice_snapshot(db: Session) -> None:
     """Serialize clinic-profile edits with invoice creation on PostgreSQL.
 

@@ -27,6 +27,7 @@ from .database import SessionLocal
 
 from .audit import append_audit, verify_audit_chain
 from .backup_tool import create_backup as create_encrypted_backup, decrypt_backup, sha256 as backup_sha256
+from .cloud_backup import create_supabase_backup
 from .config import (
     APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
@@ -351,22 +352,21 @@ _BACKUP_FILENAME_PATTERN = re.compile(r"VetMed_[0-9]{8}_[0-9]{6}_[0-9]{6}\.vmbak
 
 
 def _cloud_backup_is_supported() -> bool:
-    """Current encrypted backup format includes the local files directory only."""
+    """Return true only for storage backends that can be snapshotted completely."""
     try:
-        return get_storage_backend().is_local
+        backend = get_storage_backend()
+        if backend.is_local:
+            return True
+        return backend.backend_name == "supabase" and callable(getattr(backend, "list_objects", None))
     except StorageError:
         return False
 
 
 def _require_backup_storage(*, require_write: bool = True) -> None:
-    # The current VMBK backup format packages DATA_DIR files alongside the DB.
-    # It does not export Supabase Storage objects, so Cloud backup must fail closed
-    # until the cloud backup/restore bundle is implemented and independently verified.
+    # Cloud snapshots include the public application schema and every vetted private
+    # Storage object. An unsupported storage adapter fails closed.
     if not _cloud_backup_is_supported():
-        raise HTTPException(
-            503,
-            "Cloud backups are temporarily disabled until database and private Storage objects are backed up together",
-        )
+        raise HTTPException(503, "The configured storage backend does not support complete encrypted backups")
     # Never fall back to the application data disk when an external target is
     # missing. A disconnected USB target must fail closed rather than silently
     # creating a second copy on the same system disk.
@@ -431,7 +431,15 @@ def create_backup_route(
 ):
     _require_backup_storage()
     try:
-        output = create_encrypted_backup(BACKUP_DIR, DATABASE_URL, DATA_DIR, payload.passphrase)
+        storage_backend = get_storage_backend()
+        if storage_backend.backend_name == "supabase":
+            output = create_supabase_backup(
+                BACKUP_DIR, DATABASE_URL, payload.passphrase, storage_backend
+            )
+        else:
+            output = create_encrypted_backup(
+                BACKUP_DIR, DATABASE_URL, DATA_DIR, payload.passphrase
+            )
     except Exception as exc:
         log_event(db, request, user, "BACKUP_CREATE_FAILED", "backup", new_value={"error_type": type(exc).__name__})
         db.commit()

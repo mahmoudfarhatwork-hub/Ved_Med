@@ -43,7 +43,11 @@ class StorageObjectNotFound(StorageError):
 
 
 def _validate_object_name(name: str) -> str:
-    if not name or name in {".", ".."} or Path(name).name != name or "\x00" in name:
+    """Validate a Storage object key while allowing safe nested folders."""
+    if not isinstance(name, str) or not name or name.startswith("/") or "\\" in name or "\x00" in name:
+        raise ValueError("Invalid storage object name")
+    parts = name.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
         raise ValueError("Invalid storage object name")
     return name
 
@@ -61,9 +65,10 @@ class LocalFileStorage:
         name = _validate_object_name(object_name)
         self.root.mkdir(parents=True, exist_ok=True)
         root = self.root.resolve()
-        target = (self.root / name).resolve()
-        if target.parent != root:
+        target = (self.root / Path(*name.split("/"))).resolve()
+        if target == root or root not in target.parents:
             raise ValueError("Invalid storage object path")
+        target.parent.mkdir(parents=True, exist_ok=True)
         return target
 
     def put(self, bucket: str, object_name: str, content: bytes, content_type: str) -> None:
@@ -147,15 +152,21 @@ class SupabaseStorage:
     def _object_path(bucket: str, object_name: str) -> str:
         if bucket not in REQUIRED_BUCKETS:
             raise ValueError("Unknown VetMed storage bucket")
-        return f"/storage/v1/object/{quote(bucket, safe='')}/{quote(_validate_object_name(object_name), safe='')}"
+        encoded_key = "/".join(
+            quote(part, safe="") for part in _validate_object_name(object_name).split("/")
+        )
+        return f"/storage/v1/object/{quote(bucket, safe='')}/{encoded_key}"
 
-    def put(self, bucket: str, object_name: str, content: bytes, content_type: str) -> None:
+    def put(
+        self, bucket: str, object_name: str, content: bytes, content_type: str,
+        *, upsert: bool = False,
+    ) -> None:
         self._request(
             "POST",
             self._object_path(bucket, object_name),
             body=content,
             content_type=content_type or "application/octet-stream",
-            extra_headers={"x-upsert": "false"},
+            extra_headers={"x-upsert": "true" if upsert else "false"},
         )
 
     def get(self, bucket: str, object_name: str) -> bytes:
@@ -175,6 +186,51 @@ class SupabaseStorage:
             body=json.dumps({"prefixes": [name]}).encode("utf-8"),
             content_type="application/json",
         )
+
+    def list_objects(self, database_url: str) -> list[dict]:
+        """List actual private objects from Supabase metadata, excluding folder placeholders.
+
+        The database connection is the same trusted PostgreSQL connection used by
+        the backup runner. The service-role key never leaves this server process.
+        """
+        from .backup_tool import pg_connection_string
+
+        try:
+            import psycopg
+            with psycopg.connect(pg_connection_string(database_url)) as connection:
+                rows = connection.execute(
+                    """
+                    SELECT
+                        bucket_id,
+                        name,
+                        COALESCE(NULLIF(metadata->>'mimetype', ''), 'application/octet-stream'),
+                        COALESCE((metadata->>'size')::bigint, 0)
+                    FROM storage.objects
+                    WHERE bucket_id = ANY(%s) AND id IS NOT NULL
+                    ORDER BY bucket_id, name
+                    """,
+                    (sorted(REQUIRED_BUCKETS),),
+                ).fetchall()
+        except Exception:
+            raise StorageError("Could not enumerate VetMed private Storage objects") from None
+
+        objects = []
+        for bucket, name, content_type, size_bytes in rows:
+            if bucket not in REQUIRED_BUCKETS:
+                raise StorageError("Supabase returned an unexpected Storage bucket")
+            try:
+                safe_name = _validate_object_name(name)
+            except ValueError:
+                raise StorageError("Supabase returned an unsafe Storage object key") from None
+            if not isinstance(size_bytes, int) or size_bytes < 0:
+                raise StorageError("Supabase returned invalid Storage object metadata")
+            objects.append({
+                "bucket": bucket,
+                "name": safe_name,
+                "content_type": content_type or "application/octet-stream",
+                "size_bytes": size_bytes,
+            })
+        return objects
 
     def check_health(self) -> None:
         payload = self._request("GET", "/storage/v1/bucket")

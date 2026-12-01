@@ -541,7 +541,13 @@ def main() -> None:
     if args.command == "create":
         second = getpass.getpass("Confirm backup passphrase: ")
         if first != second: raise SystemExit("Passphrases do not match")
-        result = create_backup(args.destination, DATABASE_URL, DATA_DIR, first)
+        from .storage import get_storage_backend
+        backend = get_storage_backend()
+        if getattr(backend, "backend_name", None) == "supabase":
+            from .cloud_backup import create_supabase_backup
+            result = create_supabase_backup(args.destination, DATABASE_URL, first, backend)
+        else:
+            result = create_backup(args.destination, DATABASE_URL, DATA_DIR, first)
         record_backup_audit("BACKUP_CREATE", result)
         print(f"Encrypted backup created: {result}")
     elif args.command == "verify":
@@ -550,7 +556,16 @@ def main() -> None:
         record_backup_audit("BACKUP_VERIFY", args.file)
         print(f"Backup valid. Created: {manifest['created_at']}; files: {len(manifest['files'])}")
     elif args.command == "restore":
-        restore_backup(args.file, DATABASE_URL, DATA_DIR, first, args.confirm_destructive)
+        from .storage import get_storage_backend
+        backend = get_storage_backend()
+        if getattr(backend, "backend_name", None) == "supabase":
+            from .cloud_backup import restore_supabase_backup
+            recovery = restore_supabase_backup(
+                args.file, DATABASE_URL, first, args.confirm_destructive, backend
+            )
+            print(f"Pre-restore recovery snapshot retained: {recovery}")
+        else:
+            restore_backup(args.file, DATABASE_URL, DATA_DIR, first, args.confirm_destructive)
         record_backup_audit("BACKUP_RESTORE", args.file)
 
 

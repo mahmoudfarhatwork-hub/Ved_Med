@@ -29,8 +29,14 @@ def test_local_storage_round_trip_and_safe_names(tmp_path):
     with pytest.raises(StorageObjectNotFound):
         storage.get(ATTACHMENTS_BUCKET, "record-123.pdf")
 
+    storage.put(ATTACHMENTS_BUCKET, "patient-1/lab/report.pdf", content, "application/pdf")
+    assert storage.get(ATTACHMENTS_BUCKET, "patient-1/lab/report.pdf") == content
+    storage.delete(ATTACHMENTS_BUCKET, "patient-1/lab/report.pdf")
+
     with pytest.raises(ValueError):
         storage.put(ATTACHMENTS_BUCKET, "../outside.pdf", content, "application/pdf")
+    with pytest.raises(ValueError):
+        storage.put(ATTACHMENTS_BUCKET, "patient-1//report.pdf", content, "application/pdf")
 
 
 def test_storage_factory_defaults_to_local_and_rejects_missing_cloud_secrets(tmp_path):
@@ -188,3 +194,78 @@ def test_supabase_storage_health_rejects_unsafe_bucket_configuration(monkeypatch
     with pytest.raises(StorageError):
         storage.check_health()
 
+
+
+def test_supabase_storage_lists_only_vetted_file_objects(monkeypatch):
+    import sys
+    import types
+
+    captured = {}
+
+    class FakeConnection:
+        def __enter__(self):
+            return self
+        def __exit__(self, exc_type, exc, tb):
+            return False
+        def execute(self, query, params):
+            captured["query"] = query
+            captured["params"] = params
+            return self
+        def fetchall(self):
+            return [
+                (ATTACHMENTS_BUCKET, "pet-1/lab.pdf", "application/pdf", 123),
+                ("profile-photos", "owner-1/avatar.png", "image/png", 456),
+            ]
+
+    fake_psycopg = types.SimpleNamespace(connect=lambda dsn: FakeConnection())
+    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+
+    storage = SupabaseStorage("https://project.supabase.co", "server-only-secret")
+    objects = storage.list_objects(
+        "postgresql+psycopg://postgres:secret@localhost:5432/vetmed"
+    )
+
+    assert objects == [
+        {
+            "bucket": ATTACHMENTS_BUCKET,
+            "name": "pet-1/lab.pdf",
+            "content_type": "application/pdf",
+            "size_bytes": 123,
+        },
+        {
+            "bucket": "profile-photos",
+            "name": "owner-1/avatar.png",
+            "content_type": "image/png",
+            "size_bytes": 456,
+        },
+    ]
+    assert "storage.objects" in captured["query"]
+    assert "id IS NOT NULL" in captured["query"]
+    assert captured["params"] == (sorted(REQUIRED_BUCKETS),)
+
+
+def test_supabase_storage_supports_explicit_upsert_and_nested_keys(monkeypatch):
+    calls = []
+
+    class FakeResponse:
+        def read(self):
+            return b""
+        def __enter__(self):
+            return self
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    def fake_urlopen(request, timeout):
+        calls.append(request)
+        return FakeResponse()
+
+    monkeypatch.setattr("app.storage.urlopen", fake_urlopen)
+    storage = SupabaseStorage("https://project.supabase.co", "server-only-secret")
+    storage.put(
+        ATTACHMENTS_BUCKET, "patient-1/lab report.pdf",
+        b"document", "application/pdf", upsert=True,
+    )
+    assert calls[0].full_url.endswith(
+        "/storage/v1/object/medical-attachments/patient-1/lab%20report.pdf"
+    )
+    assert calls[0].get_header("X-upsert") == "true"

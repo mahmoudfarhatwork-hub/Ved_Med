@@ -62,6 +62,7 @@ def test_supabase_to_r2_archive_migration_verifies_round_trip_and_keeps_source_b
     destination = FakeArchiveStore()
 
     monkeypatch.setattr(backup_tool, "BACKUP_STORAGE_BACKEND", "supabase")
+    monkeypatch.setattr(backup_tool, "record_backup_audit", lambda *args: None)
     monkeypatch.setattr(backup_tool, "_configured_archive_store", lambda: source)
     monkeypatch.setattr(backup_tool, "_configured_r2_archive_store", lambda: destination)
 

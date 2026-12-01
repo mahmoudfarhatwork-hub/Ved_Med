@@ -6,9 +6,11 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import event, select
+from sqlalchemy import event, select, tuple_
 from sqlalchemy.inspection import inspect as sa_inspect
 from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .models import (
     AnesthesiaObservation, AnesthesiaRecord, Attachment, CashbookEntry,
@@ -57,14 +59,33 @@ def _node_for_session(session: Session) -> SyncNode:
     node = session.get(SyncNode, 1)
     configured_name = os.getenv("VETMED_SYNC_NODE_NAME", "Vet med node").strip() or "Vet med node"
     if node is None:
-        node = SyncNode(
-            id=1,
-            node_uid=str(uuid.uuid4()),
-            node_name=configured_name,
-        )
-        session.add(node)
+        values = {
+            "id": 1,
+            "node_uid": str(uuid.uuid4()),
+            "node_name": configured_name,
+            "created_at": utcnow(),
+            "last_seen_at": utcnow(),
+        }
+        dialect_name = session.get_bind().dialect.name
+        if dialect_name == "postgresql":
+            statement = pg_insert(SyncNode).values(**values).on_conflict_do_nothing(
+                index_elements=[SyncNode.id]
+            )
+            session.execute(statement)
+            node = session.get(SyncNode, 1, populate_existing=True)
+        elif dialect_name == "sqlite":
+            statement = sqlite_insert(SyncNode).values(**values).on_conflict_do_nothing(
+                index_elements=[SyncNode.id]
+            )
+            session.execute(statement)
+            node = session.get(SyncNode, 1, populate_existing=True)
+        else:
+            node = SyncNode(**values)
+            session.add(node)
     elif configured_name != "Vet med node":
         node.node_name = configured_name
+    if node is None:
+        raise RuntimeError("Could not initialize the Vet med sync-node identity")
     return node
 
 
@@ -108,13 +129,30 @@ def _identities_for_pending(
                 if target_table in SYNC_ENTITY_TABLES:
                     required.add((target_table, int(value)))
 
-    entity_types = {entity_type for entity_type, _local_id in required}
-    existing = {}
-    if entity_types:
+    # A previous flush in this same transaction may already have queued
+    # identities in session.new. Reuse them rather than generating duplicate
+    # rows that would collide with uq_sync_identity_local.
+    existing: dict[tuple[str, int], SyncIdentity] = {
+        (row.entity_type, int(row.local_id)): row
+        for row in session.new
+        if isinstance(row, SyncIdentity)
+    }
+    missing = required - existing.keys()
+    if missing:
+        # PostgreSQL locks existing identity rows in a deterministic order.
+        # This serializes concurrent writes to one business entity so revision
+        # numbers and the unique outbox entity/revision key cannot race.
         rows = session.scalars(
-            select(SyncIdentity).where(SyncIdentity.entity_type.in_(entity_types))
+            select(SyncIdentity)
+            .where(tuple_(SyncIdentity.entity_type, SyncIdentity.local_id).in_(sorted(missing)))
+            .order_by(SyncIdentity.entity_type, SyncIdentity.local_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         ).all()
-        existing = {(row.entity_type, row.local_id): row for row in rows}
+        existing.update({
+            (row.entity_type, int(row.local_id)): row
+            for row in rows
+        })
 
     new_rows: list[SyncIdentity] = []
     for entity_type, local_id in required:
@@ -214,6 +252,12 @@ def _enqueue_after_flush(session: Session, flush_context) -> None:
         )
 
 
+def _clear_sync_pending_after_rollback(session: Session, previous_transaction) -> None:
+    # before_flush runs even when the underlying SQL flush later fails.
+    # Never let those uncommitted objects leak into a subsequent transaction.
+    session.info.pop("vetmed_sync_pending", None)
+
+
 def register_sync_capture() -> None:
     """Enable transactional outbox capture once per process."""
     global _REGISTERED
@@ -221,6 +265,7 @@ def register_sync_capture() -> None:
         return
     event.listen(Session, "before_flush", _capture_before_flush)
     event.listen(Session, "after_flush_postexec", _enqueue_after_flush)
+    event.listen(Session, "after_soft_rollback", _clear_sync_pending_after_rollback)
     _REGISTERED = True
 
 

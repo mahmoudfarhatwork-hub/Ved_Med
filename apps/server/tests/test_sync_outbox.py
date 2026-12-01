@@ -119,3 +119,75 @@ def test_sync_capture_can_be_disabled_during_authorized_inbound_apply(tmp_path):
             assert owner.full_name == "Applied From Peer"
     finally:
         engine.dispose()
+
+
+def test_sync_outbox_reuses_identity_rows_across_multiple_flushes_in_one_transaction(tmp_path):
+    engine, factory = _database(tmp_path)
+    try:
+        with factory() as db:
+            owner = Owner(
+                owner_code="OWN-SYNC-FLUSH-001",
+                full_name="Multiple Flush Owner",
+                phone="+201000000003",
+            )
+            db.add(owner)
+            db.flush()
+
+            pet = Pet(
+                pet_code="PET-SYNC-FLUSH-001",
+                owner_id=owner.id,
+                name="Flush Pet",
+                species="Dog",
+            )
+            db.add(pet)
+            db.flush()
+            db.commit()
+
+            identities = db.scalars(select(SyncIdentity)).all()
+            keys = [(row.entity_type, row.local_id) for row in identities]
+            assert len(keys) == len(set(keys))
+            assert {("owners", owner.id), ("pets", pet.id)} <= set(keys)
+            events = db.scalars(select(SyncOutbox)).all()
+            assert len(events) == 2
+    finally:
+        engine.dispose()
+
+
+def test_sync_capture_discards_pending_events_after_failed_flush_and_rollback(tmp_path):
+    from sqlalchemy.exc import IntegrityError
+
+    engine, factory = _database(tmp_path)
+    try:
+        with factory() as db:
+            db.add(Owner(
+                owner_code="OWN-SYNC-DUPLICATE",
+                full_name="Duplicate One",
+                phone="+201000000004",
+            ))
+            db.commit()
+
+            db.add(Owner(
+                owner_code="OWN-SYNC-DUPLICATE",
+                full_name="Duplicate Two",
+                phone="+201000000005",
+            ))
+            with pytest.raises(IntegrityError):
+                db.commit()
+            db.rollback()
+
+            db.add(Owner(
+                owner_code="OWN-SYNC-VALID-AFTER-ROLLBACK",
+                full_name="Valid After Rollback",
+                phone="+201000000006",
+            ))
+            db.commit()
+
+            rows = db.scalars(select(SyncOutbox)).all()
+            assert len(rows) == 2
+            assert {row.payload["fields"]["owner_code"] for row in rows} == {
+                "OWN-SYNC-DUPLICATE",
+                "OWN-SYNC-VALID-AFTER-ROLLBACK",
+            }
+            assert "vetmed_sync_pending" not in db.info
+    finally:
+        engine.dispose()

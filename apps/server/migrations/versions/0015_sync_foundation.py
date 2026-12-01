@@ -176,9 +176,32 @@ def _backfill_stable_identities(bind):
                 )
 
 
+def _ensure_local_node_identity(bind):
+    existing = bind.execute(
+        sa.text("SELECT id FROM sync_nodes WHERE id = 1")
+    ).scalar_one_or_none()
+    if existing is not None:
+        return
+    now = datetime.now(timezone.utc)
+    bind.execute(
+        sa.text(
+            """
+            INSERT INTO sync_nodes (id, node_uid, node_name, created_at, last_seen_at)
+            VALUES (1, :node_uid, 'Vet med node', :created_at, :last_seen_at)
+            """
+        ),
+        {
+            "node_uid": str(uuid.uuid4()),
+            "created_at": now,
+            "last_seen_at": now,
+        },
+    )
+
+
 def upgrade():
     bind = op.get_bind()
     _create_missing_tables(bind)
+    _ensure_local_node_identity(bind)
     _backfill_stable_identities(bind)
 
 

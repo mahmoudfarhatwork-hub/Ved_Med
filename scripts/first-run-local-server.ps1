@@ -329,8 +329,11 @@ $certDirectory = Join-Path $ServerRoot 'certs'
 $serverCertificate = Join-Path $certDirectory 'vetmed-server.crt.pem'
 $serverKey = Join-Path $certDirectory 'vetmed-server.key.pem'
 $rootCertificate = Join-Path $certDirectory 'vetmed-root-ca.crt.pem'
+$rootKey = Join-Path $certDirectory 'vetmed-root-ca.key.pem'
 $rootDerCertificate = Join-Path $certDirectory 'vetmed-root-ca.cer'
-if (!(Test-Path $serverCertificate) -or !(Test-Path $serverKey) -or !(Test-Path $rootCertificate)) {
+$certificateFiles = @($serverCertificate, $serverKey, $rootCertificate, $rootKey)
+$certificatePresent = @($certificateFiles | ForEach-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+if ($certificatePresent -notcontains $true) {
     Push-Location $ServerRoot
     try {
         & $VenvPython -m app.tls --output $certDirectory --dns-name vetmed.local --server-ip $serverIp
@@ -339,6 +342,8 @@ if (!(Test-Path $serverCertificate) -or !(Test-Path $serverKey) -or !(Test-Path 
     finally {
         Pop-Location
     }
+} elseif ($certificatePresent -contains $false) {
+    throw 'The existing clinic TLS certificate set is incomplete. Setup stopped to avoid silently replacing the clinic CA and breaking trust on already-joined PCs. Restore the missing certificate/key from a protected backup or perform a deliberate CA rotation.'
 }
 $exportRootCertificate = @'
 from pathlib import Path

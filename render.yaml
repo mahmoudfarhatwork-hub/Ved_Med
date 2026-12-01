@@ -16,7 +16,7 @@ services:
       - key: SUPABASE_URL
         value: https://wlfvsjwdupgijmgernye.supabase.co
       - key: VETMED_STORAGE_TIMEOUT_SECONDS
-        value: "20"
+        value: "60"
       - key: VETMED_DATABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY

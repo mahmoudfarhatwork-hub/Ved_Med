@@ -3,12 +3,15 @@
 **آخر تحديث:** 1 ديسمبر 2026  
 **المستودع المعتمد للعمل:** `mahmoudfarhatwork-hub/Ved_Med` — الحساب الاحتياطي  
 **فرع العمل الجاري:** `work/cloud-backup-restore-2026-12-01`  
-**النسخة المرشحة:** `0.4.21`  
+**النسخة الموجودة حاليًا في ملفات المشروع:** `0.4.21`  
+**النسخة التالية المستهدفة بعد اكتمال المراجعة ونجاح CI:** `0.4.22` (مخططة فقط؛ لم تُبنَ بعد)  
 **الحالة:** Local auto-setup, Cloud backup/restore, S3/R2 archive storage, and the first Hybrid sync foundation are under development; not production-certified and the new branch has not been CI-tested.
+
+**رأس الفرع الحالي:** `1a075432df161921f96dabb8033566e9a5918c34` — متقدم 75 commit عن `main` دون commits خلفه. لم يُفتح PR لهذا الفرع بعد.
 
 ## الحالة التنفيذية
 
-- PR #2 مفتوح كـ Draft ولم يُدمج. لا تغييرات على `main`.
+- PR #2 مفتوح كـ Draft على الفرع الأقدم `work/cloud-readiness-2026-11-30` ولم يُدمج. PR #1 كذلك Draft. لا يوجد PR للفرع الحالي ولا تغييرات على `main`.
 - تطوير Cloud Backup/Restore وتخزين S3/R2 منفصل في الفرع الجاري؛ لم يتم تشغيل CI أو دمج التغييرات.
 - أُضيف Dockerfile لخدمة Cloud يضم PostgreSQL 17 client tools، وتم تعديل Blueprint إلى Docker مع بقاء `autoDeployTrigger: off`. لا توجد خدمة Render منشورة.
 - إعدادات R2 في Blueprint تستخدم `sync: false` للأسرار؛ لا توجد Bucket أو مفاتيح فعلية في الحساب أو المستودع.
@@ -17,7 +20,7 @@
 - آخر CI مكتمل ومؤكد قبل فرع Cloud Backup الجديد هو [run #38](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46540584841) على commit `7572bf56cc83f49701314224c5a71eaa979dc8a0`.
 - جميع البوابات الست في ذلك التشغيل نجحت: Backend/Migrations، Desktop Build، PostgreSQL 17 migration، concurrency، encrypted backup/restore، وWindows NSIS install/launch/uninstall.
 - هذا النجاح يخص رأس الفرع السابق فقط؛ لم يتم تشغيل CI على `work/cloud-backup-restore-2026-12-01` بعد، وبالتالي لا ننسب نجاح run #38 إلى تعديلات Cloud Backup الجديدة.
-- تم الاحتفاظ بمثبت `0.4.21` السابق كـDraft قديم فقط؛ لا يضم إعداد الخادم التلقائي الجديد.
+- المثبت الحالي المتاح هو `0.4.21` من [Draft Release](https://github.com/mahmoudfarhatwork-hub/Ved_Med/releases/tag/untagged-8c3a8c223826781d28ef) على commit أقدم؛ لا يضم تعديلات الفرع الحالي. الهدف بعد اكتمال المراجعة واجتياز CI هو إخراج `0.4.22`، ولم يُبنَ أو يُنشر بعد.
 - التعديلات الجديدة تضيف حزمة Server ومigrations داخل موارد المثبت، إعداد Local first-run على جهاز العيادة الرئيسي، وbootstrap للمدير من التطبيق دون نسخ رمز محلي.
 - لم يتم دمج PR #2، ولم يتم تعديل `main`، ولم يتم نشر Render أو Cloud API.
 

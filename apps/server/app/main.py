@@ -479,6 +479,8 @@ def _refresh_sync_delivery_markers(db: Session, node_uid: str) -> None:
     only a summary; a newly registered/reactivated pull peer resets it so historical
     events and deletion tombstones remain eligible for that peer's initial replay.
     """
+    # Ensure cursor and peer state changes in this request are visible to the query.
+    db.flush()
     peer_cursors = db.execute(
         select(SyncPeer.peer_node_uid, SyncCursor.last_event_id)
         .outerjoin(
@@ -689,6 +691,16 @@ def rotate_sync_peer_token(
     peer.is_active = True
     if not was_active and peer.allow_pull:
         node = get_sync_node_for_session(db)
+        # A reactivated peer must replay the full outbound history, not resume
+        # from a cursor that predates its deactivation.
+        db.execute(
+            update(SyncCursor)
+            .where(
+                SyncCursor.peer_node_uid == peer_node_uid,
+                SyncCursor.direction == "push",
+            )
+            .values(last_event_id=0, last_offered_event_id=0, updated_at=utcnow())
+        )
         _reset_sync_delivery_markers(db, node.node_uid)
     log_event(db, request, user, "SYNC_PEER_TOKEN_ROTATE", "sync_peer", peer_node_uid)
     db.commit()

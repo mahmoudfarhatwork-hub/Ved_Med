@@ -126,7 +126,7 @@ def test_supabase_archive_store_upload_list_download_and_delete(tmp_path, monkey
     assert downloaded["sha256"] == uploaded["sha256"]
 
     store.delete(source.name)
-    assert storage.objects == []
+    assert storage.objects == {}
     assert store.list_backups() == []
 
 

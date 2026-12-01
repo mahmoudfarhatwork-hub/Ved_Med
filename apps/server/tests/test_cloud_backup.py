@@ -34,6 +34,13 @@ class _FakeSupabaseStorage:
     def get(self, bucket, name):
         return self.objects[(bucket, name)][0]
 
+    def put(self, bucket, name, content, content_type, *, upsert=False):
+        assert upsert is True
+        self.objects[(bucket, name)] = (content, content_type)
+
+    def delete(self, bucket, name):
+        self.objects.pop((bucket, name))
+
 
 def test_cloud_backup_encrypts_public_schema_dump_and_all_private_objects(
     tmp_path, monkeypatch
@@ -89,3 +96,30 @@ def test_cloud_backup_rejects_unsafe_nested_storage_keys(tmp_path):
         cloud_backup._safe_key_parts("folder//empty.pdf")
     with pytest.raises(ValueError):
         cloud_backup._safe_key_parts("folder\\escape.pdf")
+
+
+def test_cloud_restore_reconciles_objects_and_removes_stale_files(tmp_path):
+    storage = _FakeSupabaseStorage()
+    replacement = tmp_path / "new-document.pdf"
+    replacement.write_bytes(b"%PDF-new-file")
+    entries = [
+        {
+            "bucket": "medical-attachments",
+            "name": "visit-7/new-document.pdf",
+            "content_type": "application/pdf",
+            "size_bytes": len(b"%PDF-new-file"),
+            "absolute_path": replacement,
+        }
+    ]
+
+    cloud_backup._reconcile_supabase_objects(
+        storage,
+        "postgresql+psycopg://postgres:secret@localhost:5432/vetmed",
+        entries,
+    )
+
+    assert storage.objects == {
+        ("medical-attachments", "visit-7/new-document.pdf"): (
+            b"%PDF-new-file", "application/pdf"
+        )
+    }

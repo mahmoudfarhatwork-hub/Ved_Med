@@ -204,7 +204,9 @@ class SupabaseStorage:
                         bucket_id,
                         name,
                         COALESCE(NULLIF(metadata->>'mimetype', ''), 'application/octet-stream'),
-                        COALESCE((metadata->>'size')::bigint, 0)
+                        COALESCE((metadata->>'size')::bigint, 0),
+                        id::text,
+                        COALESCE(updated_at::text, '')
                     FROM storage.objects
                     WHERE bucket_id = ANY(%s) AND id IS NOT NULL
                     ORDER BY bucket_id, name
@@ -215,7 +217,7 @@ class SupabaseStorage:
             raise StorageError("Could not enumerate VetMed private Storage objects") from None
 
         objects = []
-        for bucket, name, content_type, size_bytes in rows:
+        for bucket, name, content_type, size_bytes, object_id, updated_at in rows:
             if bucket not in REQUIRED_BUCKETS:
                 raise StorageError("Supabase returned an unexpected Storage bucket")
             try:
@@ -229,6 +231,8 @@ class SupabaseStorage:
                 "name": safe_name,
                 "content_type": content_type or "application/octet-stream",
                 "size_bytes": size_bytes,
+                "object_id": object_id,
+                "updated_at": updated_at,
             })
         return objects
 

@@ -213,8 +213,8 @@ def test_supabase_storage_lists_only_vetted_file_objects(monkeypatch):
             return self
         def fetchall(self):
             return [
-                (ATTACHMENTS_BUCKET, "pet-1/lab.pdf", "application/pdf", 123),
-                ("profile-photos", "owner-1/avatar.png", "image/png", 456),
+                (ATTACHMENTS_BUCKET, "pet-1/lab.pdf", "application/pdf", 123, "object-1", "2026-12-01T00:00:00+00:00"),
+                ("profile-photos", "owner-1/avatar.png", "image/png", 456, "object-2", "2026-12-01T00:01:00+00:00"),
             ]
 
     fake_psycopg = types.SimpleNamespace(connect=lambda dsn: FakeConnection())
@@ -231,12 +231,16 @@ def test_supabase_storage_lists_only_vetted_file_objects(monkeypatch):
             "name": "pet-1/lab.pdf",
             "content_type": "application/pdf",
             "size_bytes": 123,
+            "object_id": "object-1",
+            "updated_at": "2026-12-01T00:00:00+00:00",
         },
         {
             "bucket": "profile-photos",
             "name": "owner-1/avatar.png",
             "content_type": "image/png",
             "size_bytes": 456,
+            "object_id": "object-2",
+            "updated_at": "2026-12-01T00:01:00+00:00",
         },
     ]
     assert "storage.objects" in captured["query"]

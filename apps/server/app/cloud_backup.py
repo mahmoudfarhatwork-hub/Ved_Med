@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy.engine import make_url
@@ -16,7 +16,6 @@ from .backup_tool import (
     decrypt_backup,
     pack_backup,
     pg_env,
-    pg_connection_string,
 )
 from .storage import REQUIRED_BUCKETS, StorageError
 
@@ -74,6 +73,10 @@ def _download_supabase_objects(storage_backend, database_url: str, payload: Path
     root = payload / "supabase-storage"
     root.mkdir(parents=True, exist_ok=True)
     objects = _list_supabase_objects(storage_backend, database_url)
+    initial_fingerprint = [
+        (item["bucket"], item["name"], item.get("object_id"), item.get("updated_at"), item["size_bytes"])
+        for item in objects
+    ]
     entries = []
     for item in objects:
         bucket = item["bucket"]
@@ -99,10 +102,19 @@ def _download_supabase_objects(storage_backend, database_url: str, payload: Path
     manifest = {
         "format": _STORAGE_MANIFEST_FORMAT,
         "version": 1,
-        "created_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "object_count": len(entries),
         "objects": entries,
     }
+    final_objects = _list_supabase_objects(storage_backend, database_url)
+    final_fingerprint = [
+        (item["bucket"], item["name"], item.get("object_id"), item.get("updated_at"), item["size_bytes"])
+        for item in final_objects
+    ]
+    if initial_fingerprint != final_fingerprint:
+        raise RuntimeError(
+            "Supabase Storage changed during backup. No snapshot was published; retry when uploads are idle."
+        )
     (payload / _STORAGE_MANIFEST_NAME).write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -218,10 +230,7 @@ def _validated_supabase_manifest(payload: Path, outer_manifest: dict) -> list[di
     return entries
 
 
-def _restore_public_schema(database_url: str, dump_path: Path) -> None:
-    parsed = make_url(database_url)
-    if parsed.get_backend_name() != "postgresql":
-        raise ValueError("Cloud restore requires PostgreSQL")
+def _public_restore_entries(dump_path: Path) -> list[str]:
     if not shutil.which("pg_restore"):
         raise RuntimeError("pg_restore is unavailable on the cloud API host")
     listing = subprocess.run(
@@ -244,6 +253,44 @@ def _restore_public_schema(database_url: str, dump_path: Path) -> None:
     ]
     if not selected:
         raise RuntimeError("Cloud database backup contains no restorable public-schema objects")
+    if not any(" TABLE " in f" {line} " or " TABLE DATA " in f" {line} " for line in selected):
+        raise RuntimeError("Cloud database backup contains no application tables")
+    return selected
+
+
+def verify_supabase_backup_payload(payload: Path, outer_manifest: dict) -> int:
+    """Validate cloud backup structure, database archive, and every Storage object."""
+    info = json.loads((payload / "backup-info.json").read_text(encoding="utf-8"))
+    if (
+        info.get("database_engine") != "postgresql"
+        or info.get("database_scope") != "public"
+        or info.get("storage_backend") != "supabase"
+    ):
+        raise RuntimeError("Backup is not a supported Supabase cloud snapshot")
+    database_file = info.get("database_file")
+    if not isinstance(database_file, str) or PurePosixPath(database_file).name != database_file:
+        raise RuntimeError("Cloud backup database filename is invalid")
+    outer_paths = {
+        item.get("path") for item in outer_manifest.get("files", [])
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    if database_file not in outer_paths:
+        raise RuntimeError("Cloud database dump is missing from the verified archive")
+    dump_path = payload / database_file
+    if not dump_path.is_file() or dump_path.is_symlink():
+        raise RuntimeError("Cloud database dump file is missing")
+    _public_restore_entries(dump_path)
+    entries = _validated_supabase_manifest(payload, outer_manifest)
+    if info.get("storage_object_count") != len(entries):
+        raise RuntimeError("Cloud backup Storage object count does not match its manifest")
+    return len(entries)
+
+
+def _restore_public_schema(database_url: str, dump_path: Path) -> None:
+    parsed = make_url(database_url)
+    if parsed.get_backend_name() != "postgresql":
+        raise ValueError("Cloud restore requires PostgreSQL")
+    selected = _public_restore_entries(dump_path)
     list_path = dump_path.with_suffix(".restore-list.txt")
     list_path.write_text("\n".join(selected) + "\n", encoding="utf-8")
     args, env = pg_env(database_url)
@@ -279,28 +326,13 @@ def _apply_supabase_backup_payload(
     database_url: str,
     storage_backend,
 ) -> None:
+    object_count = verify_supabase_backup_payload(payload, outer_manifest)
     info = json.loads((payload / "backup-info.json").read_text(encoding="utf-8"))
-    if (
-        info.get("database_engine") != "postgresql"
-        or info.get("database_scope") != "public"
-        or info.get("storage_backend") != "supabase"
-    ):
-        raise RuntimeError("Backup is not a supported Supabase cloud snapshot")
-    database_file = info.get("database_file")
-    if not isinstance(database_file, str) or PurePosixPath(database_file).name != database_file:
-        raise RuntimeError("Cloud backup database filename is invalid")
-    outer_paths = {
-        item.get("path") for item in outer_manifest.get("files", [])
-        if isinstance(item, dict) and isinstance(item.get("path"), str)
-    }
-    if database_file not in outer_paths:
-        raise RuntimeError("Cloud database dump is missing from the verified archive")
-    dump_path = payload / database_file
-    if not dump_path.is_file() or dump_path.is_symlink():
-        raise RuntimeError("Cloud database dump file is missing")
-    _validated_supabase_manifest(payload, outer_manifest)
+    dump_path = payload / info["database_file"]
     _restore_public_schema(database_url, dump_path)
     entries = _validated_supabase_manifest(payload, outer_manifest)
+    if len(entries) != object_count:
+        raise RuntimeError("Cloud Storage object count changed during restore preflight")
     _reconcile_supabase_objects(storage_backend, database_url, entries)
 
 
@@ -321,6 +353,11 @@ def restore_supabase_backup(
     path = Path(path)
     if path.is_symlink() or not path.is_file():
         raise RuntimeError("Cloud backup file is unavailable or unsafe")
+    # Reject a wrong passphrase, malformed dump, or damaged Storage manifest before
+    # creating the rollback snapshot or touching the configured cloud database.
+    with tempfile.TemporaryDirectory(prefix="vetmed-cloud-preflight-") as temp:
+        preflight_manifest = decrypt_backup(path, passphrase, Path(temp))
+        verify_supabase_backup_payload(Path(temp) / "payload", preflight_manifest)
     # Capture the complete current cloud state before the destructive operation.
     recovery = create_supabase_backup(path.parent, database_url, passphrase, storage_backend)
     try:

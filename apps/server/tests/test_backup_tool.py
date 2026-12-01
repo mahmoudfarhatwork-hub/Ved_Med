@@ -54,7 +54,7 @@ def test_encrypted_backup_verifies_and_rejects_wrong_passphrase(tmp_path):
             decrypt_backup(backup, "Wrong-Backup-Passphrase-2026", Path(temporary))
 
 
-def test_backup_restore_preflight_validates_sqlite_dump_and_uploads(tmp_path):
+def test_backup_restore_preflight_validates_sqlite_dump_and_uploads(tmp_path, monkeypatch):
     database = tmp_path / "clinic.sqlite"
     _set_value(database, "preflight-snapshot")
     data_dir = tmp_path / "data"
@@ -63,6 +63,7 @@ def test_backup_restore_preflight_validates_sqlite_dump_and_uploads(tmp_path):
     (uploads / "patient.txt").write_text("attachment", encoding="utf-8")
     backup = create_backup(tmp_path / "backups", f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
 
+    monkeypatch.setattr(backup_tool, "DATABASE_URL", f"sqlite:///{database.as_posix()}")
     with tempfile.TemporaryDirectory(prefix="vetmed-preflight-") as temporary:
         manifest = decrypt_backup(backup, PASSPHRASE, Path(temporary))
         result = inspect_backup_payload(Path(temporary) / "payload", manifest)

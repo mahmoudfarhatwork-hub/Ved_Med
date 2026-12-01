@@ -26,6 +26,48 @@ def test_health(client):
     assert ready.json()["storage"] == "writable"
 
 
+def test_backup_verify_reports_non_destructive_restore_preflight(
+    client, admin_headers, tmp_path, monkeypatch
+):
+    import sqlite3
+    import app.backup_tool as backup_tool
+
+    database = tmp_path / "clinic.sqlite"
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE preflight_probe (value TEXT NOT NULL)")
+        connection.execute("INSERT INTO preflight_probe(value) VALUES ('valid')")
+    data_dir = tmp_path / "data"
+    uploads = data_dir / "uploads"
+    uploads.mkdir(parents=True)
+    (uploads / "patient.txt").write_text("attachment", encoding="utf-8")
+    backup_dir = tmp_path / "backups"
+    backup = backup_tool.create_backup(
+        backup_dir,
+        f"sqlite:///{database.as_posix()}",
+        data_dir,
+        "Long-Clinic-Backup-Passphrase-2026",
+    )
+
+    monkeypatch.setattr(main, "BACKUP_DIR", backup_dir)
+    monkeypatch.setattr(main, "BACKUP_DIR_CONFIGURED", True)
+    monkeypatch.setattr(main, "BACKUP_STORAGE_BACKEND", "local")
+    monkeypatch.setattr(backup_tool, "DATABASE_URL", f"sqlite:///{database.as_posix()}")
+
+    response = client.post(
+        f"/api/backups/{backup.name}/verify",
+        headers=admin_headers,
+        json={"passphrase": "Long-Clinic-Backup-Passphrase-2026"},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["valid"] is True
+    assert result["restore_preflight"]["ready"] is True
+    assert result["restore_preflight"]["status"] == "preflight_passed"
+    assert result["restore_preflight"]["database_check"] == "sqlite_integrity_ok"
+    assert result["restore_preflight"]["upload_file_count"] == 1
+
+
 def test_backup_download_requires_view_permission_and_is_audited(
     client, admin_headers, staff_headers, tmp_path, monkeypatch
 ):

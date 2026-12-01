@@ -68,3 +68,14 @@ def test_cloud_restore_cli_supports_r2_download_and_remote_recovery_upload():
     assert "archive_store.download_file(args.file.name, source_file)" in backup_tool
     assert "recovery_snapshot_callback=" in backup_tool
     assert "recovery_snapshot_callback(recovery)" in cloud_backup
+
+
+
+def test_sync_security_migration_revokes_public_api_access():
+    migration = (
+        _repository_root() / "apps" / "server" / "migrations" / "versions"
+        / "0018_cloud_sync_table_security.py"
+    ).read_text(encoding="utf-8")
+    assert "REVOKE ALL PRIVILEGES ON TABLE" in migration
+    assert "ENABLE ROW LEVEL SECURITY" in migration
+    assert "TO anon, authenticated USING (false) WITH CHECK (false)" in migration

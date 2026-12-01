@@ -82,10 +82,13 @@ def _list_supabase_objects(storage_backend, database_url: str) -> list[dict]:
             raise StorageError("Supabase Storage returned a duplicate object key")
         seen.add(identity)
         size = item.get("size_bytes")
-        if not isinstance(size, int) or size < 0:
+        if type(size) is not int or size < 0:
             raise StorageError("Supabase Storage returned invalid object size metadata")
+        raw_content_type = item.get("content_type")
+        if not isinstance(raw_content_type, str) or not raw_content_type:
+            raise StorageError("Supabase Storage returned invalid object content type")
         policy = BUCKET_CONFIGURATION[bucket]
-        content_type = (item.get("content_type") or "application/octet-stream").split(";", 1)[0].strip().lower()
+        content_type = raw_content_type.split(";", 1)[0].strip().lower()
         if size > policy["file_size_limit"]:
             raise StorageError("Supabase Storage returned an object above the bucket size limit")
         if content_type not in policy["allowed_mime_types"]:
@@ -234,6 +237,8 @@ def _validated_supabase_manifest(payload: Path, outer_manifest: dict) -> list[di
         digest = item.get("sha256")
         if bucket not in REQUIRED_BUCKETS or not isinstance(content_type, str) or not content_type:
             raise RuntimeError("Cloud Storage backup contains invalid object metadata")
+        if type(size) is not int or size < 0:
+            raise RuntimeError("Cloud Storage backup contains invalid size or checksum metadata")
         policy = BUCKET_CONFIGURATION[bucket]
         normalized_content_type = content_type.split(";", 1)[0].strip().lower()
         if size > policy["file_size_limit"] or normalized_content_type not in policy["allowed_mime_types"]:
@@ -246,7 +251,7 @@ def _validated_supabase_manifest(payload: Path, outer_manifest: dict) -> list[di
         if identity in seen:
             raise RuntimeError("Cloud Storage backup contains duplicate object entries")
         seen.add(identity)
-        if not isinstance(size, int) or size < 0 or not isinstance(digest, str) or not _SHA256_PATTERN.fullmatch(digest):
+        if not isinstance(digest, str) or not _SHA256_PATTERN.fullmatch(digest):
             raise RuntimeError("Cloud Storage backup contains invalid size or checksum metadata")
         expected_path = f"supabase-storage/{bucket}/{name}"
         if item.get("file_path") != expected_path or expected_path not in outer_paths:

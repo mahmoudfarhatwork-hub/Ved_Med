@@ -259,3 +259,32 @@ def test_cloud_backup_manifest_rejects_mime_or_size_policy_violations(tmp_path):
         cloud_backup._validated_supabase_manifest(
             payload, {"files": [{"path": relative_path}]}
         )
+
+
+def test_cloud_backup_manifest_rejects_non_integer_object_sizes(tmp_path):
+    import pytest
+
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    relative_path = "supabase-storage/medical-attachments/pet-1/report.pdf"
+    entry = {
+        "bucket": "medical-attachments",
+        "name": "pet-1/report.pdf",
+        "content_type": "application/pdf",
+        "size_bytes": "not-an-integer",
+        "sha256": "0" * 64,
+        "file_path": relative_path,
+    }
+    (payload / cloud_backup._STORAGE_MANIFEST_NAME).write_text(
+        json.dumps({
+            "format": cloud_backup._STORAGE_MANIFEST_FORMAT,
+            "version": 1,
+            "object_count": 1,
+            "objects": [entry],
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="invalid size"):
+        cloud_backup._validated_supabase_manifest(
+            payload, {"files": [{"path": relative_path}]}
+        )

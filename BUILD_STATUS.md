@@ -79,7 +79,7 @@
 
 **المتبقي:** تشغيل FastAPI متصلًا بـSupabase، وضبط Bucket R2 خاص ومفاتيحه على الخادم (لم يتم إنشاؤها)، واختبارات PostgreSQL/Storage حقيقية على بيئة staging، واختبار rollback عملي. يتطلب Cloud runtime صورة Docker التي تحتوي PostgreSQL 17 client. لا توجد خدمة Render منشورة حاليًا، ولا تم إنشاء موارد Cloud أو تعديل بيانات Supabase الحية.
 
-**Hybrid — مرحلة النقل الأولي أضيفت في الكود ولم تُختبر بعد:** pairing لعقد موثوقة برموز bearer محفوظة كـhash فقط، endpoint لسحب outbox مع cursor لكل peer، ack، واستقبال inbox بحد 8 MB وdeduplication. الأحداث الواردة تُخزَّن فقط بحالة received ولا تُطبّق تلقائيًا.
+**Hybrid — مرحلة النقل الأولي أضيفت في الكود ولم تُختبر بعد:** pairing لعقد موثوقة برموز bearer محفوظة كـhash فقط، endpoint لسحب outbox مع cursor لكل peer، ack لا يقبل إلا الأحداث التي عُرضت فعلًا، واستقبال inbox بحد 8 MB مع IDs متصلة وdeduplication يتحقق من بصمة المحتوى. الأحداث الواردة تُخزَّن فقط بحالة received ولا تُطبّق تلقائيًا.
 **ما لم يُنفذ بعد:** محرك تطبيق inbox بترتيب الاعتماديات، mapping للموظفين، نقل ملفات المرفقات، UI لحسم التعارضات، backoff/retries التلقائية، ومزامنة ثنائية الاتجاه تعمل دون تدخل يدوي.
 
 ## Hybrid / Sync / Failover

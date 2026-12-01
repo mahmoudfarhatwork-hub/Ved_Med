@@ -773,6 +773,7 @@ class SyncInbox(Base):
     entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
     sync_uid: Mapped[str] = mapped_column(String(36), nullable=False)
     payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    payload_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="received", nullable=False)
@@ -810,6 +811,7 @@ class SyncCursor(Base):
     peer_node_uid: Mapped[str] = mapped_column(String(36), nullable=False)
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
     last_event_id: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_offered_event_id: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 

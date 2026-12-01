@@ -69,6 +69,8 @@ from .sync import (
     SYNC_ENTITY_CLASSES, SYNC_ENTITY_TABLES, get_sync_node_for_session,
     register_sync_capture,
 )
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 register_sync_capture()
 
@@ -407,7 +409,7 @@ def _sync_peer_can_push(
 
 
 def _sync_cursor_for_peer(db: Session, peer_node_uid: str, direction: str) -> SyncCursor:
-    cursor = db.scalar(
+    statement = (
         select(SyncCursor)
         .where(
             SyncCursor.peer_node_uid == peer_node_uid,
@@ -415,14 +417,36 @@ def _sync_cursor_for_peer(db: Session, peer_node_uid: str, direction: str) -> Sy
         )
         .with_for_update()
     )
-    if cursor is None:
-        cursor = SyncCursor(
-            peer_node_uid=peer_node_uid,
-            direction=direction,
-            last_event_id=0,
+    cursor = db.scalar(statement)
+    if cursor is not None:
+        return cursor
+
+    values = {
+        "peer_node_uid": peer_node_uid,
+        "direction": direction,
+        "last_event_id": 0,
+        "last_offered_event_id": 0,
+        "updated_at": utcnow(),
+    }
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        db.execute(
+            pg_insert(SyncCursor).values(**values).on_conflict_do_nothing(
+                index_elements=[SyncCursor.peer_node_uid, SyncCursor.direction]
+            )
         )
-        db.add(cursor)
+    elif dialect == "sqlite":
+        db.execute(
+            sqlite_insert(SyncCursor).values(**values).on_conflict_do_nothing(
+                index_elements=[SyncCursor.peer_node_uid, SyncCursor.direction]
+            )
+        )
+    else:
+        db.add(SyncCursor(**values))
         db.flush()
+    cursor = db.scalar(statement)
+    if cursor is None:
+        raise RuntimeError("Could not initialize the sync cursor for this peer")
     return cursor
 
 
@@ -562,8 +586,10 @@ def export_sync_outbox(
         }
         for row in events
     ]
-    db.commit()
     next_after = events[-1].id if events else cursor.last_event_id
+    if events:
+        cursor.last_offered_event_id = max(cursor.last_offered_event_id, next_after)
+    db.commit()
     return {
         "source_node_uid": node.node_uid,
         "after_event_id": cursor.last_event_id,
@@ -585,6 +611,8 @@ def acknowledge_sync_outbox(
     if payload.last_event_id < cursor.last_event_id:
         raise HTTPException(409, "Sync acknowledgement cannot move backwards")
     if payload.last_event_id > cursor.last_event_id:
+        if payload.last_event_id > cursor.last_offered_event_id:
+            raise HTTPException(409, "Sync acknowledgement is beyond the last event offered to this peer")
         exists = db.scalar(
             select(SyncOutbox.id).where(
                 SyncOutbox.id == payload.last_event_id,
@@ -592,7 +620,7 @@ def acknowledge_sync_outbox(
             )
         )
         if not exists:
-            raise HTTPException(409, "Sync acknowledgement is beyond the last exported event")
+            raise HTTPException(409, "Sync acknowledgement does not match an exported event")
         cursor.last_event_id = payload.last_event_id
     db.commit()
     return {"last_event_id": cursor.last_event_id}
@@ -608,14 +636,14 @@ def receive_sync_inbox(
     encoded_size = len(payload.model_dump_json().encode("utf-8"))
     if encoded_size > 8 * 1024 * 1024:
         raise HTTPException(413, "Sync batch exceeds the 8 MB limit")
-    local_node = get_sync_node_for_session(db)
+    get_sync_node_for_session(db)
     cursor = _sync_cursor_for_peer(db, peer.peer_node_uid, "pull")
     new_events = [item for item in payload.events if item.source_event_id > cursor.last_event_id]
-    if new_events and any(
-        left.source_event_id >= right.source_event_id
-        for left, right in zip(new_events, new_events[1:])
-    ):
-        raise HTTPException(422, "Sync events must be ordered by source event ID")
+    expected_next_id = cursor.last_event_id + 1
+    for item in new_events:
+        if item.source_event_id != expected_next_id:
+            raise HTTPException(409, "Sync batch has a gap; request the missing events before advancing its cursor")
+        expected_next_id += 1
     accepted = 0
     duplicates = 0
     conflict_count = 0
@@ -632,6 +660,15 @@ def receive_sync_inbox(
             allowed = {column.key for column in model.__table__.columns if not column.primary_key} if model else set()
             if set(fields) - allowed:
                 raise HTTPException(422, "Sync event contains unsupported model fields")
+        normalized_event = event_payload.model_dump(mode="json")
+        event_digest = hashlib.sha256(
+            json.dumps(
+                normalized_event,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
         existing_uid = db.scalar(
             select(SyncInbox).where(
                 SyncInbox.source_node_uid == peer.peer_node_uid,
@@ -649,6 +686,15 @@ def receive_sync_inbox(
                 not existing_uid or not existing_source_id
                 or existing_uid.id != existing_source_id.id
                 or existing_uid.sync_uid != event_payload.sync_uid
+                or existing_uid.entity_type != event_payload.entity_type
+                or (
+                    existing_uid.payload_sha256
+                    and existing_uid.payload_sha256 != event_digest
+                )
+                or (
+                    not existing_uid.payload_sha256
+                    and existing_uid.payload != normalized_event
+                )
             ):
                 raise HTTPException(409, "Sync event identity was reused with different content")
             duplicates += 1
@@ -661,7 +707,8 @@ def receive_sync_inbox(
             event_uid=event_payload.event_uid,
             entity_type=event_payload.entity_type,
             sync_uid=event_payload.sync_uid,
-            payload=event_payload.model_dump(mode="json"),
+            payload=normalized_event,
+            payload_sha256=event_digest,
             status="received",
         )
         db.add(inbox_row)

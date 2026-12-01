@@ -95,5 +95,28 @@ def test_0016_sync_peer_transport_adds_peer_tokens_and_inbox_payload_columns(
         assert "uq_sync_inbox_source_event_id" in {
             item["name"] for item in inspector.get_indexes("sync_inbox")
         }
+        cursor_columns = {item["name"] for item in inspector.get_columns("sync_cursors")}
+        assert "last_offered_event_id" in cursor_columns
+    finally:
+        engine.dispose()
+
+
+def test_0017_sync_transport_integrity_adds_offer_and_payload_hash_columns(
+    tmp_path, monkeypatch
+):
+    from app import config as app_config
+
+    database_url = f"sqlite:///{tmp_path / 'sync-integrity-migration.db'}"
+    monkeypatch.setattr(app_config, "DATABASE_URL", database_url)
+    cfg = _config(database_url)
+    command.upgrade(cfg, "0016_sync_peer_transport")
+    command.upgrade(cfg, "head")
+
+    engine = create_engine(database_url)
+    try:
+        cursor_columns = {item["name"] for item in inspect(engine).get_columns("sync_cursors")}
+        inbox_columns = {item["name"] for item in inspect(engine).get_columns("sync_inbox")}
+        assert "last_offered_event_id" in cursor_columns
+        assert "payload_sha256" in inbox_columns
     finally:
         engine.dispose()

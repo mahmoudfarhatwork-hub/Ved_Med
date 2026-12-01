@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from datetime import datetime, timezone
 import uuid
 
 import pytest
@@ -11,8 +12,7 @@ from app.audit import verify_audit_chain
 from app.database import get_db
 from app import main
 from app.main import app
-from app.models import InventoryUnitConversion, Owner, SyncInbox, SyncCursor
-from app.main import app
+from app.models import InventoryUnitConversion, Owner, SyncInbox, SyncCursor, SyncOutbox
 
 
 def test_health(client):
@@ -3419,6 +3419,18 @@ def test_sync_peer_pairing_outbox_ack_and_idempotent_inbox(client, admin_headers
     assert duplicate.json()["accepted"] == 0
     assert duplicate.json()["duplicates"] == 1
 
+    tampered = dict(inbound)
+    tampered["payload"] = {
+        **inbound["payload"],
+        "fields": {**inbound["payload"]["fields"], "full_name": "Changed after acceptance"},
+    }
+    rejected = client.post(
+        "/api/sync/v1/inbox",
+        headers=peer_headers,
+        json={"events": [tampered]},
+    )
+    assert rejected.status_code == 409
+
     with app.state.test_session_factory() as db:
         row = db.query(SyncInbox).filter_by(
             source_node_uid=peer_uid,
@@ -3461,3 +3473,75 @@ def test_sync_transport_rejects_wrong_peer_identity_and_future_ack(client, admin
         json={"last_event_id": 999999},
     )
     assert future_ack.status_code == 409
+
+
+def test_sync_inbox_rejects_event_id_gaps_before_advancing_peer_cursor(
+    client, admin_headers
+):
+    peer_uid = str(uuid.uuid4())
+    created = client.post(
+        "/api/sync/peers",
+        headers=admin_headers,
+        json={"peer_node_uid": peer_uid, "display_name": "Gap peer"},
+    )
+    assert created.status_code == 200
+    token = created.json()["token"]
+    now = datetime.now(timezone.utc).isoformat()
+    event_payload = {
+        "source_event_id": 2,
+        "event_uid": str(uuid.uuid4()),
+        "source_node_uid": peer_uid,
+        "entity_type": "owners",
+        "sync_uid": str(uuid.uuid4()),
+        "revision": 1,
+        "operation": "delete",
+        "payload": {"source_local_id": 22},
+        "occurred_at": now,
+    }
+    response = client.post(
+        "/api/sync/v1/inbox",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "X-VetMed-Sync-Node": peer_uid,
+        },
+        json={"events": [event_payload]},
+    )
+    assert response.status_code == 409
+    with app.state.test_session_factory() as db:
+        cursor = db.query(SyncCursor).filter_by(
+            peer_node_uid=peer_uid, direction="pull"
+        ).one()
+        assert cursor.last_event_id == 0
+        assert db.query(SyncInbox).filter_by(source_node_uid=peer_uid).count() == 0
+
+
+def test_sync_ack_cannot_skip_outbox_events_that_were_never_offered(
+    client, admin_headers
+):
+    peer_uid = str(uuid.uuid4())
+    created = client.post(
+        "/api/sync/peers",
+        headers=admin_headers,
+        json={"peer_node_uid": peer_uid, "display_name": "Ack peer"},
+    )
+    assert created.status_code == 200
+    token = created.json()["token"]
+
+    with app.state.test_session_factory() as db:
+        db.add(Owner(
+            owner_code="OWN-SYNC-UNOFFered-001",
+            full_name="Not Yet Offered",
+            phone="+201000000009",
+        ))
+        db.commit()
+        event_id = db.query(SyncOutbox).order_by(SyncOutbox.id.desc()).first().id
+
+    response = client.post(
+        "/api/sync/v1/ack",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "X-VetMed-Sync-Node": peer_uid,
+        },
+        json={"last_event_id": event_id},
+    )
+    assert response.status_code == 409

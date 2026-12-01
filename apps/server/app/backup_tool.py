@@ -24,7 +24,7 @@ from sqlalchemy.engine import make_url
 from .config import (
     BACKUP_S3_ACCESS_KEY_ID, BACKUP_S3_BUCKET, BACKUP_S3_ENDPOINT_URL,
     BACKUP_S3_PREFIX, BACKUP_S3_REGION, BACKUP_S3_SECRET_ACCESS_KEY,
-    BACKUP_STORAGE_BACKEND, DATA_DIR, DATABASE_URL,
+    BACKUP_STORAGE_BACKEND, BACKUP_SUPABASE_BUCKET, DATA_DIR, DATABASE_URL,
 )
 from .database import SessionLocal
 from .audit import append_audit
@@ -532,8 +532,24 @@ def record_backup_audit(action: str, path: Path, status_text: str = "success") -
 
 
 def _configured_archive_store():
-    if BACKUP_STORAGE_BACKEND != "s3":
-        raise RuntimeError("Remote archive restore requires VETMED_BACKUP_STORAGE_BACKEND=s3")
+    """Return the archive store selected for normal clinic backup operations."""
+    if BACKUP_STORAGE_BACKEND == "s3":
+        return _configured_r2_archive_store()
+    if BACKUP_STORAGE_BACKEND == "supabase":
+        from .backup_storage import SupabaseBackupArchiveStore
+        from .storage import get_storage_backend
+
+        return SupabaseBackupArchiveStore(
+            storage_backend=get_storage_backend(),
+            database_url=DATABASE_URL,
+            bucket=BACKUP_SUPABASE_BUCKET,
+        )
+    raise RuntimeError(
+        "Remote archive storage is disabled; configure the approved Supabase or S3 archive backend"
+    )
+
+
+def _configured_r2_archive_store():
     from .backup_storage import S3CompatibleBackupStore
 
     return S3CompatibleBackupStore(
@@ -544,6 +560,63 @@ def _configured_archive_store():
         region=BACKUP_S3_REGION,
         prefix=BACKUP_S3_PREFIX,
     )
+
+
+def migrate_supabase_archives_to_r2(
+    *, filename: str | None = None, delete_source_after_verify: bool = False
+) -> list[dict]:
+    """Copy temporary Supabase archives to R2 and verify a full download before optional cleanup."""
+    if BACKUP_STORAGE_BACKEND != "supabase":
+        raise RuntimeError(
+            "Archive migration source must be VETMED_BACKUP_STORAGE_BACKEND=supabase"
+        )
+    source_store = _configured_archive_store()
+    destination_store = _configured_r2_archive_store()
+    source_store.check_read_health()
+    destination_store.check_write_health()
+    available = source_store.list_backups()
+    if filename is not None:
+        available = [item for item in available if item["filename"] == filename]
+        if not available:
+            raise RuntimeError("The requested temporary Supabase archive was not found")
+    destination_names = {
+        item["filename"] for item in destination_store.list_backups()
+    }
+    results = []
+    with tempfile.TemporaryDirectory(prefix="vetmed-archive-migration-") as temp:
+        root = Path(temp)
+        for item in available:
+            name = item["filename"]
+            source_file = root / name
+            destination_check = root / ("r2-" + name)
+            source_store.download_file(name, source_file)
+            source_digest = sha256(source_file)
+            if name not in destination_names:
+                uploaded = destination_store.upload_file(source_file)
+                if uploaded["sha256"] != source_digest:
+                    raise RuntimeError(
+                        f"R2 upload checksum mismatch for {name}; the Supabase source was retained"
+                    )
+            remote = destination_store.download_file(name, destination_check)
+            if (
+                remote["size_bytes"] != source_file.stat().st_size
+                or remote["sha256"] != source_digest
+                or sha256(destination_check) != source_digest
+            ):
+                raise RuntimeError(
+                    f"R2 round-trip verification failed for {name}; the Supabase source was retained"
+                )
+            if delete_source_after_verify:
+                source_store.delete(name)
+            results.append({
+                "filename": name,
+                "size_bytes": source_file.stat().st_size,
+                "sha256": source_digest,
+                "source_deleted": bool(delete_source_after_verify),
+            })
+            destination_check.unlink(missing_ok=True)
+            source_file.unlink(missing_ok=True)
+    return results
 
 
 def main() -> None:
@@ -557,23 +630,50 @@ def main() -> None:
     restore.add_argument("--file", type=Path, required=True,
                          help="Local archive path, or a remote archive filename with --from-archive.")
     restore.add_argument("--from-archive", action="store_true",
-                         help="Download the named encrypted archive from the configured S3/R2 bucket.")
+                         help="Download the named encrypted archive from Supabase Storage or R2.")
     restore.add_argument("--confirm-destructive", action="store_true")
+    migrate = sub.add_parser("migrate-archive")
+    migrate.add_argument("--filename", help="Migrate one archive; omit to migrate every available archive.")
+    migrate.add_argument(
+        "--delete-source-after-verify",
+        action="store_true",
+        help="Delete each Supabase source archive only after the R2 copy has been downloaded and checksum-verified.",
+    )
     args = parser.parse_args()
-    first = getpass.getpass("Backup passphrase (minimum 16 characters): ")
+
     if args.command == "create":
+        first = getpass.getpass("Backup passphrase (minimum 16 characters): ")
         second = getpass.getpass("Confirm backup passphrase: ")
-        if first != second: raise SystemExit("Passphrases do not match")
+        if first != second:
+            raise SystemExit("Passphrases do not match")
         from .storage import get_storage_backend
         backend = get_storage_backend()
-        if getattr(backend, "backend_name", None) == "supabase":
-            from .cloud_backup import create_supabase_backup
-            result = create_supabase_backup(args.destination, DATABASE_URL, first, backend)
+        if BACKUP_STORAGE_BACKEND in {"supabase", "s3"}:
+            archive_store = _configured_archive_store()
+            with tempfile.TemporaryDirectory(prefix="vetmed-backup-create-") as temp:
+                destination = Path(temp)
+                if getattr(backend, "backend_name", None) == "supabase":
+                    from .cloud_backup import create_supabase_backup
+                    output = create_supabase_backup(destination, DATABASE_URL, first, backend)
+                else:
+                    output = create_backup(destination, DATABASE_URL, DATA_DIR, first)
+                details = archive_store.upload_file(output)
+                record_backup_audit("BACKUP_CREATE", output)
+            print(
+                f"Encrypted backup uploaded: {details['filename']} "
+                f"({details['size_bytes']} bytes; SHA-256 {details['sha256']})"
+            )
         else:
-            result = create_backup(args.destination, DATABASE_URL, DATA_DIR, first)
-        record_backup_audit("BACKUP_CREATE", result)
-        print(f"Encrypted backup created: {result}")
+            if getattr(backend, "backend_name", None) == "supabase":
+                from .cloud_backup import create_supabase_backup
+                result = create_supabase_backup(args.destination, DATABASE_URL, first, backend)
+            else:
+                result = create_backup(args.destination, DATABASE_URL, DATA_DIR, first)
+            record_backup_audit("BACKUP_CREATE", result)
+            print(f"Encrypted backup created: {result}")
+
     elif args.command == "verify":
+        first = getpass.getpass("Backup passphrase (minimum 16 characters): ")
         with tempfile.TemporaryDirectory(prefix="vetmed-verify-") as temp:
             manifest = decrypt_backup(args.file, first, Path(temp))
             payload = Path(temp) / "payload"
@@ -585,7 +685,9 @@ def main() -> None:
         record_backup_audit("BACKUP_VERIFY", args.file)
         suffix = f"; private Storage objects: {storage_count}" if storage_count is not None else ""
         print(f"Backup valid. Created: {manifest['created_at']}; files: {len(manifest['files'])}{suffix}")
+
     elif args.command == "restore":
+        first = getpass.getpass("Backup passphrase (minimum 16 characters): ")
         from .storage import get_storage_backend
         backend = get_storage_backend()
         if getattr(backend, "backend_name", None) == "supabase":
@@ -598,16 +700,16 @@ def main() -> None:
                 if args.file.name != str(args.file) or args.file.parent != Path("."):
                     raise SystemExit("--from-archive expects only the backup filename, not a path.")
                 archive_store = _configured_archive_store()
-                remote_temp = tempfile.TemporaryDirectory(prefix="vetmed-r2-restore-")
+                remote_temp = tempfile.TemporaryDirectory(prefix="vetmed-archive-restore-")
                 source_file = Path(remote_temp.name) / args.file.name
                 try:
                     archive_store.download_file(args.file.name, source_file)
                 except Exception:
                     remote_temp.cleanup()
-                    raise SystemExit("Could not download the encrypted backup from the configured remote archive.") from None
-            elif BACKUP_STORAGE_BACKEND == "s3":
-                # Even when the source file is local, preserve the fresh pre-restore
-                # snapshot in R2 before any destructive database or Storage change.
+                    raise SystemExit("Could not download the encrypted backup from the configured archive.") from None
+            elif BACKUP_STORAGE_BACKEND in {"s3", "supabase"}:
+                # Preserve the live cloud state in the configured archive store
+                # before making any destructive Supabase database/Storage change.
                 archive_store = _configured_archive_store()
 
             recovery_details = {}
@@ -628,7 +730,7 @@ def main() -> None:
                 record_backup_audit("BACKUP_RESTORE", source_file)
                 if recovery_details:
                     print(
-                        "Pre-restore recovery snapshot uploaded to remote archive: "
+                        "Pre-restore recovery snapshot uploaded to archive: "
                         + recovery_details["filename"]
                     )
                 else:
@@ -643,6 +745,23 @@ def main() -> None:
                 )
             restore_backup(args.file, DATABASE_URL, DATA_DIR, first, args.confirm_destructive)
             record_backup_audit("BACKUP_RESTORE", args.file)
+
+    elif args.command == "migrate-archive":
+        if BACKUP_STORAGE_BACKEND != "supabase":
+            raise SystemExit(
+                "Run archive migration while VETMED_BACKUP_STORAGE_BACKEND=supabase and R2 credentials are configured."
+            )
+        results = migrate_supabase_archives_to_r2(
+            filename=args.filename,
+            delete_source_after_verify=args.delete_source_after_verify,
+        )
+        for row in results:
+            status = "source deleted after verification" if row["source_deleted"] else "source retained"
+            print(
+                f"{row['filename']} · {row['size_bytes']} bytes · "
+                f"SHA-256 {row['sha256']} · {status}"
+            )
+        print(f"Archive migration completed: {len(results)} archive(s).")
 
 
 if __name__ == "__main__":

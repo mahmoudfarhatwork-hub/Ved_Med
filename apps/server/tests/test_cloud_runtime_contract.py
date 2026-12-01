@@ -18,15 +18,18 @@ def test_cloud_docker_image_contains_postgresql_17_dump_and_restore_tools():
     assert "exec uvicorn app.main:app" in dockerfile
 
 
-def test_render_blueprint_uses_docker_and_private_s3_archive_secrets():
+def test_render_blueprint_uses_private_temporary_supabase_archive_store():
     blueprint = (_repository_root() / "render.yaml").read_text(encoding="utf-8")
     assert "runtime: docker" in blueprint
     assert "dockerfilePath: ./apps/server/Dockerfile" in blueprint
     assert "dockerContext: ." in blueprint
     assert "autoDeployTrigger: off" in blueprint
     assert "VETMED_BACKUP_STORAGE_BACKEND" in blueprint
-    assert "value: s3" in blueprint
-    assert "VETMED_BACKUP_S3_SECRET_ACCESS_KEY" in blueprint
+    assert "value: supabase" in blueprint
+    assert "VETMED_BACKUP_SUPABASE_BUCKET" in blueprint
+    assert "value: vetmed-backup-archives" in blueprint
+    assert "VETMED_BACKUP_S3_SECRET_ACCESS_KEY" not in blueprint
+    assert "SUPABASE_SERVICE_ROLE_KEY" in blueprint
     assert "sync: false" in blueprint
 
 
@@ -89,3 +92,25 @@ def test_backup_page_shows_maintenance_restore_commands_for_cloud_and_local():
     assert "--from-archive --confirm-destructive" in page
     assert "python -m app.backup_tool restore" in page
     assert "scripts\\\\restore-backup.ps1" not in page
+
+
+
+def test_temporary_supabase_archive_is_chunked_and_has_storage_caps():
+    archive_source = (
+        _repository_root() / "apps" / "server" / "app" / "backup_storage.py"
+    ).read_text(encoding="utf-8")
+    assert "_SUPABASE_ARCHIVE_CHUNK_BYTES = 8 * 1024 * 1024" in archive_source
+    assert "_SUPABASE_ARCHIVE_MAX_FILE_BYTES = 512 * 1024 * 1024" in archive_source
+    assert "_SUPABASE_ARCHIVE_MAX_TOTAL_BYTES = 768 * 1024 * 1024" in archive_source
+    assert "_SUPABASE_ARCHIVE_MANIFEST" in archive_source
+    assert "manifest_key" in archive_source
+
+
+def test_supabase_to_r2_migration_round_trip_verifies_before_optional_delete():
+    backup_tool = (
+        _repository_root() / "apps" / "server" / "app" / "backup_tool.py"
+    ).read_text(encoding="utf-8")
+    assert 'sub.add_parser("migrate-archive")' in backup_tool
+    assert "--delete-source-after-verify" in backup_tool
+    assert "source_store.delete(name)" in backup_tool
+    assert "sha256(destination_check) != source_digest" in backup_tool

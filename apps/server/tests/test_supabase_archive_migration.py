@@ -86,6 +86,7 @@ def test_supabase_to_r2_archive_migration_deletes_source_only_after_verified_rou
     destination = FakeArchiveStore()
 
     monkeypatch.setattr(backup_tool, "BACKUP_STORAGE_BACKEND", "supabase")
+    monkeypatch.setattr(backup_tool, "record_backup_audit", lambda *args: None)
     monkeypatch.setattr(backup_tool, "_configured_archive_store", lambda: source)
     monkeypatch.setattr(backup_tool, "_configured_r2_archive_store", lambda: destination)
 
@@ -106,6 +107,7 @@ def test_supabase_to_r2_archive_migration_never_deletes_source_on_corrupt_r2_dow
     destination = FakeArchiveStore(corrupt_download=True)
 
     monkeypatch.setattr(backup_tool, "BACKUP_STORAGE_BACKEND", "supabase")
+    monkeypatch.setattr(backup_tool, "record_backup_audit", lambda *args: None)
     monkeypatch.setattr(backup_tool, "_configured_archive_store", lambda: source)
     monkeypatch.setattr(backup_tool, "_configured_r2_archive_store", lambda: destination)
 

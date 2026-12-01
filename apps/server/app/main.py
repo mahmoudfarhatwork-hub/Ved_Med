@@ -63,6 +63,9 @@ from .storage import (
     ATTACHMENTS_BUCKET, PROFILE_PHOTOS_BUCKET, USER_PROFILE_PHOTOS_BUCKET,
     StorageError, StorageObjectNotFound, get_storage_backend,
 )
+from .sync import register_sync_capture
+
+register_sync_capture()
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):

@@ -4,7 +4,7 @@
 **المستودع المعتمد للعمل:** `mahmoudfarhatwork-hub/Ved_Med` — الحساب الاحتياطي  
 **فرع العمل الجاري:** `work/cloud-backup-restore-2026-12-01`  
 **النسخة المرشحة:** `0.4.21`  
-**الحالة:** Local auto-setup, Cloud backup/restore, and optional S3/R2 archive storage are under development; not production-certified and the new branch has not been CI-tested.
+**الحالة:** Local auto-setup, Cloud backup/restore, S3/R2 archive storage, and the first Hybrid sync foundation are under development; not production-certified and the new branch has not been CI-tested.
 
 ## الحالة التنفيذية
 
@@ -71,10 +71,14 @@
 - فحص النسخة في API وCLI يتحقق من manifest وقاعدة البيانات وملفات Storage، لا من سلامة التشفير وحدها.
 - إضافة Endpoint تنزيل النسخة المشفرة بصلاحية backups.view مع تسجيل hash/الحجم في سجل التدقيق، وزر تنزيل من واجهة Desktop؛ لم يُختبر CI بعد.
 - إضافة تخزين أرشيف S3-compatible اختياري (مناسب لـR2): رفع VMBK02 بعد التشفير، قائمة وتنزيل النسخ، والتحقق من الصلاحيات والـSHA-256.
+- إضافة بنية أولية للمزامنة: backfill لهويات UUID للسجلات الموجودة دون إدخالها تلقائيًا إلى outbox، والتقاط create/update/delete للكيانات التجارية داخل transaction، وروابط FK ثابتة، وtombstones، مع استبعاد حسابات الموظفين والجلسات وسلسلة audit من المزامنة التلقائية.
+- إضافة أداة لتدوير Node UUID عند فصل نسخة قاعدة بيانات مستنسخة، بشرط عدم وجود أحداث غير منشورة أو tombstones غير مؤكدة.
 - فحص توفر أدوات PostgreSQL 17+ مطلوب قبل إتاحة النسخ والاستعادة، واستعادة schema public تنفذ داخل معاملة PostgreSQL واحدة.
 - أضيفت اختبارات وحدات S3 storage واختبارات Local installer؛ لم يتم تشغيلها بعد.
 
 **المتبقي:** تشغيل FastAPI متصلًا بـSupabase، وضبط Bucket R2 خاص ومفاتيحه على الخادم (لم يتم إنشاؤها)، واختبارات PostgreSQL/Storage حقيقية على بيئة staging، واختبار rollback عملي. يتطلب Cloud runtime صورة Docker التي تحتوي PostgreSQL 17 client. لا توجد خدمة Render منشورة حاليًا، ولا تم إنشاء موارد Cloud أو تعديل بيانات Supabase الحية.
+
+**Hybrid — ما لم يُنفذ بعد:** إرسال outbox إلى peer، endpoint آمن لتبادل الحزم، تطبيق inbox بترتيب الاعتماديات، mapping لـusers، نقل ملفات المرفقات، UI لحسم التعارضات، cursors/retry/backoff الفعلية، ومزامنة ثنائية الاتجاه. وجود الجداول والـoutbox لا يعني أن المزامنة تعمل الآن.
 
 ## Hybrid / Sync / Failover
 

@@ -706,3 +706,121 @@ class ClinicProfile(Base):
     currency: Mapped[str] = mapped_column(String(3), default="EGP", nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
     updated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+
+class SyncNode(Base):
+    """Persistent identity for one independent Local or Cloud database node."""
+    __tablename__ = "sync_nodes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    node_uid: Mapped[str] = mapped_column(String(36), unique=True, nullable=False)
+    node_name: Mapped[str] = mapped_column(String(120), default="Vet med node", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class SyncIdentity(Base):
+    """Maps a local integer primary key to a stable cross-node UUID."""
+    __tablename__ = "sync_identities"
+    __table_args__ = (
+        UniqueConstraint("entity_type", "local_id", name="uq_sync_identity_local"),
+        UniqueConstraint("sync_uid", name="uq_sync_identity_uid"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    local_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    sync_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class SyncOutbox(Base):
+    """Transactional after-image queue; transport workers are added in a later stage."""
+    __tablename__ = "sync_outbox"
+    __table_args__ = (
+        UniqueConstraint("event_uid", name="uq_sync_outbox_event_uid"),
+        UniqueConstraint("entity_type", "sync_uid", "revision", name="uq_sync_outbox_entity_revision"),
+        CheckConstraint("operation IN ('upsert', 'delete')", name="ck_sync_outbox_operation"),
+        Index("ix_sync_outbox_pending", "published_at", "id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    source_node_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    sync_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    operation: Mapped[str] = mapped_column(String(12), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SyncInbox(Base):
+    """Deduplicates inbound events by their originating node and event UUID."""
+    __tablename__ = "sync_inbox"
+    __table_args__ = (
+        UniqueConstraint("source_node_uid", "event_uid", name="uq_sync_inbox_source_event"),
+        CheckConstraint("status IN ('received', 'applied', 'conflict', 'rejected')", name="ck_sync_inbox_status"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_node_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    event_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    sync_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="received", nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SyncCursor(Base):
+    """Independent push/pull checkpoint for each remote peer."""
+    __tablename__ = "sync_cursors"
+    __table_args__ = (
+        UniqueConstraint("peer_node_uid", "direction", name="uq_sync_cursor_peer_direction"),
+        CheckConstraint("direction IN ('push', 'pull')", name="ck_sync_cursor_direction"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    peer_node_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    last_event_id: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class SyncConflict(Base):
+    """Stores both immutable conflict sides until an authorized manager resolves them."""
+    __tablename__ = "sync_conflicts"
+    __table_args__ = (
+        UniqueConstraint("conflict_uid", name="uq_sync_conflict_uid"),
+        CheckConstraint("status IN ('open', 'resolved', 'rejected')", name="ck_sync_conflict_status"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    conflict_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    sync_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    local_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    remote_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    local_payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    remote_payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(12), default="open", nullable=False)
+    resolution: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SyncTombstone(Base):
+    """Deletion markers are retained until every configured peer acknowledges them."""
+    __tablename__ = "sync_tombstones"
+    __table_args__ = (
+        UniqueConstraint("entity_type", "sync_uid", "revision", name="uq_sync_tombstone_revision"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    sync_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    source_node_uid: Mapped[str] = mapped_column(String(36), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

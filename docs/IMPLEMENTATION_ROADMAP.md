@@ -1,8 +1,8 @@
 # Vet med — Implementation Roadmap
 
-**آخر تحديث:** 30 نوفمبر 2026  
+**آخر تحديث:** 1 ديسمبر 2026  
 **المستودع:** `mahmoudfarhatwork-hub/Ved_Med` — الاحتياطي  
-**فرع العمل:** `work/cloud-readiness-2026-11-30`  
+**فرع العمل الجاري:** `work/cloud-backup-restore-2026-12-01`  
 **PR:** #2 — مفتوح Draft.
 
 ## بوابة التسليم الحالية
@@ -57,7 +57,14 @@
 
 ## المرحلة 4 — Hybrid / Sync / Conflict handling
 
-تبدأ بعد اعتماد Local وCloud backup/restore فقط.
+**قيد التنفيذ برمجيًا — foundation فقط، بلا نقل بيانات بعد.**
+- أضيفت جداول SyncNode / SyncIdentity / SyncOutbox / SyncInbox / SyncCursor / SyncConflict / SyncTombstone.
+- ترحيل 0015 يضيف UUID ثابتًا لكل سجل تجاري قائم دون توليد أحداث outbox قديمة.
+- يتم التقاط create/update/delete في outbox داخل نفس transaction، مع تحويل مفاتيح FK إلى sync_uid حيث يكون الكيان من نطاق المزامنة.
+- حسابات الموظفين، الجلسات، الصلاحيات، إعدادات العيادة وسلسلة audit مستبعدة من الالتقاط التلقائي.
+- يجب تدوير Node UUID لنسخة قاعدة البيانات المستنسخة قبل فصلها، وبعد معالجة outbox/tombstones غير المؤكدة.
+
+تبدأ مرحلة نقل البيانات بعد اعتماد Local وCloud backup/restore فقط.
 
 1. معرفات UUID ثابتة، source ID، revision/version، timestamps.
 2. Transactional outbox، sync cursors، retries/backoff، idempotency.

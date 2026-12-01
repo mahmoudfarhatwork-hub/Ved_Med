@@ -68,3 +68,24 @@ def test_current_cloud_schema_filter_ignores_only_migration_managed_invoice_fks(
     assert include_current_0014_object(
         unrelated_fk, unrelated_fk.name, "foreign_key_constraint", True, None
     ) is True
+
+
+
+def test_cloud_baseline_skips_future_sync_tables_but_latest_checks_them():
+    from sqlalchemy import Column, Integer, MetaData, Table
+    from scripts.adopt_supabase_schema import (
+        LATEST_REVISION,
+        _POST_0014_TABLES,
+        include_current_0014_object,
+        include_pre_sync_object,
+    )
+
+    assert LATEST_REVISION == "0018_cloud_sync_table_security"
+    assert _POST_0014_TABLES == {
+        "sync_nodes", "sync_identities", "sync_outbox", "sync_inbox",
+        "sync_cursors", "sync_conflicts", "sync_tombstones", "sync_peers",
+    }
+
+    table = Table("sync_nodes", MetaData(), Column("id", Integer, primary_key=True))
+    assert include_pre_sync_object(table, "sync_nodes", "table", False, None) is False
+    assert include_current_0014_object(table, "sync_nodes", "table", False, None) is True

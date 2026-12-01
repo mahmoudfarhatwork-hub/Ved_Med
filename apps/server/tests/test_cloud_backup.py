@@ -155,6 +155,13 @@ def test_cloud_backup_tools_require_postgres_17_or_newer(monkeypatch):
     )
     assert cloud_backup.cloud_backup_tools_available() is False
 
+    monkeypatch.setattr(
+        cloud_backup.subprocess,
+        "run",
+        lambda command, **kwargs: (_ for _ in ()).throw(cloud_backup.subprocess.TimeoutExpired(command, 10)),
+    )
+    assert cloud_backup.cloud_backup_tools_available() is False
+
 
 def test_cloud_backup_rejects_storage_inventory_changes_during_snapshot(tmp_path):
     import pytest

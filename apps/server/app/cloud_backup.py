@@ -36,7 +36,7 @@ def cloud_backup_tools_available() -> bool:
                 [executable, "--version"], check=False, capture_output=True,
                 text=True, timeout=10,
             )
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             return False
         match = re.search(r"\(PostgreSQL\)\s+(\d+)", result.stdout or result.stderr)
         if result.returncode != 0 or not match:
@@ -145,8 +145,8 @@ def _dump_supabase_public_schema(folder: Path, database_url: str) -> tuple[str, 
     parsed = make_url(database_url)
     if parsed.get_backend_name() != "postgresql":
         raise ValueError("Cloud backup requires a PostgreSQL database")
-    if not shutil.which("pg_dump"):
-        raise RuntimeError("pg_dump is unavailable on the cloud API host")
+    if not cloud_backup_tools_available():
+        raise RuntimeError("PostgreSQL 17 or newer pg_dump and pg_restore tools are required on the cloud API host")
     args, env = pg_env(database_url)
     target = folder / "database-public.dump"
     command = [
@@ -254,8 +254,8 @@ def _validated_supabase_manifest(payload: Path, outer_manifest: dict) -> list[di
 
 
 def _public_restore_entries(dump_path: Path) -> list[str]:
-    if not shutil.which("pg_restore"):
-        raise RuntimeError("pg_restore is unavailable on the cloud API host")
+    if not cloud_backup_tools_available():
+        raise RuntimeError("PostgreSQL 17 or newer pg_dump and pg_restore tools are required on the cloud API host")
     listing = subprocess.run(
         ["pg_restore", "--list", str(dump_path)],
         check=True, capture_output=True, text=True,
@@ -321,7 +321,7 @@ def _restore_public_schema(database_url: str, dump_path: Path) -> None:
         [
             "pg_restore", *args, "--dbname", parsed.database or "postgres",
             "--clean", "--if-exists", "--exit-on-error", "--no-owner",
-            "--use-list", str(list_path), str(dump_path),
+            "--single-transaction", "--use-list", str(list_path), str(dump_path),
         ],
         env=env, check=True, capture_output=True, text=True,
     )

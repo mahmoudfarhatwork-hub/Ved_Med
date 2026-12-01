@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from collections.abc import Callable
 
 from sqlalchemy.engine import make_url
 
@@ -383,6 +384,7 @@ def restore_supabase_backup(
     passphrase: str,
     confirm: bool,
     storage_backend,
+    recovery_snapshot_callback: Callable[[Path], object] | None = None,
 ) -> Path:
     """Restore public app data plus private Storage files, keeping a rollback snapshot."""
     if not confirm:
@@ -404,6 +406,10 @@ def restore_supabase_backup(
         health_check()
     # Capture the complete current cloud state before the destructive operation.
     recovery = create_supabase_backup(path.parent, database_url, passphrase, storage_backend)
+    # For remote archives, persist the recovery snapshot to durable storage before
+    # changing Supabase. If upload fails, abort while the live clinic data is intact.
+    if recovery_snapshot_callback is not None:
+        recovery_snapshot_callback(recovery)
     try:
         with coordinated_backup_lock(database_url):
             with tempfile.TemporaryDirectory(prefix="vetmed-cloud-restore-") as temp:

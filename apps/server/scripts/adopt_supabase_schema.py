@@ -18,7 +18,20 @@ from app.database import Base, engine  # noqa: E402
 from app import models  # noqa: F401,E402
 
 CURRENT_REVISION = "0013_primary_admin_policy"
-LATEST_REVISION = "0014_invoice_inventory_posting"
+LATEST_REVISION = "0018_cloud_sync_table_security"
+_PRE_SYNC_REVISIONS = {
+    None,
+    CURRENT_REVISION,
+    "0014_invoice_inventory_posting",
+    "0015_sync_foundation",
+    "0016_sync_peer_transport",
+    "0017_sync_transport_integrity",
+}
+_POST_0014_TABLES = {
+    "sync_nodes", "sync_identities", "sync_outbox", "sync_inbox",
+    "sync_cursors", "sync_conflicts", "sync_tombstones", "sync_peers",
+}
+_SUPPORTED_REVISIONS = _PRE_SYNC_REVISIONS | {LATEST_REVISION}
 
 # Fields and their dependent indexes/constraints introduced only in migration
 # 0014. They are intentionally excluded when validating an un-stamped or
@@ -43,6 +56,10 @@ _BASELINE_0014_INDEXES = {
 
 
 def include_current_0014_object(obj, name, type_, reflected, compare_to) -> bool:
+    if type_ == "table" and name in _POST_0014_TABLES:
+        # These tables are introduced only by migrations 0015-0018. The live
+        # Supabase baseline must be validated before Alembic is allowed to add them.
+        return False
     if type_ == "foreign_key_constraint":
         table_name = getattr(getattr(obj, "table", None), "name", None)
         columns = set(getattr(getattr(obj, "columns", None), "keys", lambda: [])())
@@ -56,6 +73,8 @@ def include_current_0014_object(obj, name, type_, reflected, compare_to) -> bool
 
 
 def include_baseline_0013_object(obj, name, type_, reflected, compare_to) -> bool:
+    if type_ == "table" and name in _POST_0014_TABLES:
+        return False
     if type_ == "column":
         return (obj.table.name, name) not in _BASELINE_0014_COLUMNS
     if type_ == "index" and name in _BASELINE_0014_INDEXES:
@@ -155,7 +174,7 @@ def _validate_triggers(connection) -> list[str]:
     ]
 
 
-def _validate_direct_grants(connection) -> list[str]:
+def _validate_direct_grants(connection, ignored_tables: set[str] | None = None) -> list[str]:
     rows = connection.execute(text(
         "SELECT c.relname, "
         "CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE r.rolname END AS grantee, "
@@ -169,20 +188,27 @@ def _validate_direct_grants(connection) -> list[str]:
         "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') "
         "AND (x.grantee = 0 OR r.rolname IN ('anon', 'authenticated'))"
     )).all()
+    ignored_tables = ignored_tables or set()
     return [
         f"Direct table grant found: {table} grants {privilege} to {grantee}"
         for table, grantee, privilege in rows
+        if table not in ignored_tables
     ]
 
 
 def validate_existing_cloud_schema(connection, current_revision: str | None = None) -> list[str]:
     inspector = inspect(connection)
-    expected_tables = set(Base.metadata.tables)
+    all_expected_tables = set(Base.metadata.tables)
+    pre_sync = current_revision in _PRE_SYNC_REVISIONS
+    ignored_sync_tables = _POST_0014_TABLES if pre_sync else set()
+    expected_tables = all_expected_tables - ignored_sync_tables
     actual_tables = set(inspector.get_table_names(schema="public"))
     errors = []
 
     missing_tables = sorted(expected_tables - actual_tables)
-    extra_tables = sorted(actual_tables - expected_tables - {"alembic_version"})
+    extra_tables = sorted(
+        actual_tables - all_expected_tables - {"alembic_version"}
+    )
     if missing_tables:
         errors.append("Missing ORM tables: " + ", ".join(missing_tables))
     if extra_tables:
@@ -208,7 +234,7 @@ def validate_existing_cloud_schema(connection, current_revision: str | None = No
 
     errors.extend(_validate_rls(connection, expected_tables))
     errors.extend(_validate_triggers(connection))
-    errors.extend(_validate_direct_grants(connection))
+    errors.extend(_validate_direct_grants(connection, ignored_sync_tables))
     return errors
 
 
@@ -239,10 +265,10 @@ def main() -> int:
     with engine.connect() as connection:
         connection.execute(text("SET search_path TO public"))
         current = _current_revision(connection)
-        if current not in (None, CURRENT_REVISION, LATEST_REVISION):
+        if current not in _SUPPORTED_REVISIONS:
             print(
                 f"Alembic currently reports unsupported revision {current!r}; "
-                f"expected an unstamped baseline, {CURRENT_REVISION}, or {LATEST_REVISION}.",
+                f"expected one of {sorted(str(item) for item in _SUPPORTED_REVISIONS)}.",
                 file=sys.stderr,
             )
             return 1
@@ -258,10 +284,10 @@ def main() -> int:
     if current == LATEST_REVISION:
         print(f"Alembic is already at the current head {LATEST_REVISION}; no change needed.")
         return 0
-    if current == CURRENT_REVISION:
+    if current is not None:
         print(
-            f"Alembic is at the validated baseline {CURRENT_REVISION}; "
-            "pending migrations will run next."
+            f"Alembic is at validated revision {current}; "
+            f"pending migrations will run toward {LATEST_REVISION}."
         )
         return 0
     if not args.stamp_current:

@@ -80,8 +80,12 @@ def test_sync_security_migration_revokes_public_api_access():
         / "0018_cloud_sync_table_security.py"
     ).read_text(encoding="utf-8")
     assert "REVOKE ALL PRIVILEGES ON TABLE" in migration
+    assert "FROM PUBLIC" in migration
+    assert "SELECT rolname FROM pg_roles" in migration
+    assert "WHERE role in existing_api_roles" in migration
     assert "ENABLE ROW LEVEL SECURITY" in migration
-    assert "TO anon, authenticated USING (false) WITH CHECK (false)" in migration
+    assert 'for role in ("anon", "authenticated")' in migration
+    assert "FOR ALL TO {role_sql} USING (false) WITH CHECK (false)" in migration
 
 
 

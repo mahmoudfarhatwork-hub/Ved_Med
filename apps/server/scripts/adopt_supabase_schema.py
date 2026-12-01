@@ -34,9 +34,9 @@ _POST_0014_TABLES = {
 _SUPPORTED_REVISIONS = _PRE_SYNC_REVISIONS | {LATEST_REVISION}
 
 # Fields and their dependent indexes/constraints introduced only in migration
-# 0014. They are intentionally excluded when validating an un-stamped or
-# 0013 Supabase database, so the baseline can be stamped before Alembic runs
-# 0014. Once the database reports 0014, the full current ORM metadata is checked.
+# 0014 are omitted while validating the pre-0014 cloud baseline. The sync
+# journal tables are likewise ignored until migration 0018 has secured them;
+# every subsequent startup validates the full ORM schema and RLS policy set.
 _BASELINE_0014_COLUMNS = {
     ("invoices", "idempotency_key"),
     ("invoices", "request_fingerprint"),

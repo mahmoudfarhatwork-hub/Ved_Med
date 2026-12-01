@@ -1,0 +1,30 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+
+def _repository_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def test_cloud_docker_image_contains_postgresql_17_dump_and_restore_tools():
+    dockerfile = (_repository_root() / "apps" / "server" / "Dockerfile").read_text(encoding="utf-8")
+    assert "python:3.12-slim-bookworm" in dockerfile
+    assert "bookworm-pgdg" in dockerfile
+    assert "postgresql-client-17" in dockerfile
+    assert "pg_dump --version" in dockerfile
+    assert "pg_restore --version" in dockerfile
+    assert "USER vetmed" in dockerfile
+    assert "exec uvicorn app.main:app" in dockerfile
+
+
+def test_render_blueprint_uses_docker_and_private_s3_archive_secrets():
+    blueprint = (_repository_root() / "render.yaml").read_text(encoding="utf-8")
+    assert "runtime: docker" in blueprint
+    assert "dockerfilePath: ./apps/server/Dockerfile" in blueprint
+    assert "dockerContext: ." in blueprint
+    assert "autoDeployTrigger: off" in blueprint
+    assert "VETMED_BACKUP_STORAGE_BACKEND" in blueprint
+    assert "value: s3" in blueprint
+    assert "VETMED_BACKUP_S3_SECRET_ACCESS_KEY" in blueprint
+    assert "sync: false" in blueprint

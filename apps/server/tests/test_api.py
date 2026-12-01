@@ -57,6 +57,102 @@ def test_backup_download_requires_view_permission_and_is_audited(
     )
 
 
+
+
+def test_s3_backup_archive_store_create_list_and_download_api(
+    client, admin_headers, tmp_path, monkeypatch
+):
+    import hashlib
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    class MemoryArchiveStore:
+        destination = "s3://vetmed-private-backups/vetmed/clinic-a/"
+
+        def __init__(self):
+            self.items = {}
+
+        def check_health(self):
+            return None
+
+        def upload_file(self, source):
+            data = Path(source).read_bytes()
+            name = Path(source).name
+            self.items[name] = data
+            return {
+                "filename": name,
+                "size_bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "modified_at": datetime.now(timezone.utc),
+            }
+
+        def list_backups(self):
+            return [
+                {
+                    "filename": name,
+                    "size_bytes": len(data),
+                    "modified_at": datetime.now(timezone.utc),
+                }
+                for name, data in self.items.items()
+            ]
+
+        def download_file(self, filename, destination):
+            Path(destination).parent.mkdir(parents=True, exist_ok=True)
+            Path(destination).write_bytes(self.items[filename])
+            return {
+                "filename": filename,
+                "size_bytes": len(self.items[filename]),
+                "sha256": hashlib.sha256(self.items[filename]).hexdigest(),
+                "modified_at": datetime.now(timezone.utc),
+            }
+
+    store = MemoryArchiveStore()
+    monkeypatch.setattr(main, "BACKUP_STORAGE_BACKEND", "s3")
+    monkeypatch.setattr(main, "BACKUP_S3_ENDPOINT_URL", "https://account-id.r2.cloudflarestorage.com")
+    monkeypatch.setattr(main, "BACKUP_S3_BUCKET", "vetmed-private-backups")
+    monkeypatch.setattr(main, "BACKUP_S3_ACCESS_KEY_ID", "server-access-key")
+    monkeypatch.setattr(main, "BACKUP_S3_SECRET_ACCESS_KEY", "server-secret-key")
+    monkeypatch.setattr(main, "_cloud_backup_is_supported", lambda: True)
+    monkeypatch.setattr(main, "_get_s3_backup_store", lambda: store)
+    monkeypatch.setattr(main, "_require_backup_storage", lambda **kwargs: store)
+    monkeypatch.setattr(
+        main, "get_storage_backend",
+        lambda: type("LocalBackend", (), {"backend_name": "local", "is_local": True})(),
+    )
+
+    def fake_create(destination, database_url, data_dir, passphrase):
+        output = Path(destination) / "VetMed_20261201_123456_123456.vmbak"
+        output.write_bytes(b"VMBK02-encrypted-placeholder")
+        return output
+
+    monkeypatch.setattr(main, "create_encrypted_backup", fake_create)
+
+    created = client.post(
+        "/api/backups",
+        headers=admin_headers,
+        json={"passphrase": "Long-Clinic-Backup-Passphrase-2026"},
+    )
+    assert created.status_code == 200, created.text
+    filename = created.json()["filename"]
+    assert filename in store.items
+
+    listed = client.get("/api/backups", headers=admin_headers)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["storage_backend"] == "s3"
+    assert listed.json()["destination"] == store.destination
+    assert listed.json()["items"][0]["filename"] == filename
+    assert "server-secret-key" not in listed.text
+    assert "server-access-key" not in listed.text
+
+    downloaded = client.get(
+        f"/api/backups/{filename}/download",
+        headers=admin_headers,
+    )
+    assert downloaded.status_code == 200, downloaded.text
+    assert downloaded.content == b"VMBK02-encrypted-placeholder"
+    assert downloaded.headers.get("cache-control") == "no-store"
+
+
 def test_owner_pet_visit_clinical_flow(client, staff_headers):
     owner = client.post("/api/owners", headers=staff_headers, json={"full_name": "Test Owner", "phone": "+201000000000"})
     assert owner.status_code == 200, owner.text

@@ -33,8 +33,11 @@ DATABASE_URL = normalize_database_url(
     os.getenv("VETMED_DATABASE_URL", f"sqlite:///{DATA_DIR / 'vetmed_dev.db'}")
 )
 BACKUP_STORAGE_BACKEND = os.getenv("VETMED_BACKUP_STORAGE_BACKEND", "local").strip().lower()
-if BACKUP_STORAGE_BACKEND not in {"local", "s3", "disabled"}:
-    raise RuntimeError("VETMED_BACKUP_STORAGE_BACKEND must be 'local', 's3', or 'disabled'")
+if BACKUP_STORAGE_BACKEND not in {"local", "supabase", "s3", "disabled"}:
+    raise RuntimeError("VETMED_BACKUP_STORAGE_BACKEND must be 'local', 'supabase', 's3', or 'disabled'")
+BACKUP_SUPABASE_BUCKET = os.getenv(
+    "VETMED_BACKUP_SUPABASE_BUCKET", "vetmed-backup-archives"
+).strip()
 
 _backup_dir_value = os.getenv("VETMED_BACKUP_DIR", "").strip()
 BACKUP_DIR_CONFIGURED = bool(_backup_dir_value)

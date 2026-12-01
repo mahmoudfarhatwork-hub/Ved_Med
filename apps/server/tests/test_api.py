@@ -12,7 +12,7 @@ from app.audit import verify_audit_chain
 from app.database import get_db
 from app import main
 from app.main import app
-from app.models import InventoryUnitConversion, Owner, SyncInbox, SyncCursor, SyncOutbox
+from app.models import InventoryUnitConversion, Owner, SyncInbox, SyncCursor, SyncOutbox, SyncTombstone
 
 
 def test_health(client):
@@ -3705,3 +3705,131 @@ def test_sync_ack_cannot_skip_outbox_events_that_were_never_offered(
         json={"last_event_id": event_id},
     )
     assert response.status_code == 409
+
+
+def test_sync_ack_delivery_state_waits_for_every_active_pull_peer_and_replays_history(client, admin_headers):
+    def register_peer(display_name):
+        peer_uid = str(uuid.uuid4())
+        response = client.post(
+            "/api/sync/peers",
+            headers=admin_headers,
+            json={"peer_node_uid": peer_uid, "display_name": display_name, "allow_pull": True},
+        )
+        assert response.status_code == 200, response.text
+        return peer_uid, {
+            "Authorization": f"Bearer {response.json()['token']}",
+            "X-VetMed-Sync-Node": peer_uid,
+        }
+
+    first_uid, first_headers = register_peer("First delivery peer")
+    with app.state.test_session_factory() as db:
+        owner = Owner(
+            owner_code="OWN-SYNC-DELIVERY-001",
+            full_name="Delivery Marker Owner",
+            phone="+201000000029",
+        )
+        db.add(owner)
+        db.commit()
+        db.delete(owner)
+        db.commit()
+
+        tombstone = db.scalar(select(SyncTombstone).where(SyncTombstone.entity_type == "owners"))
+        assert tombstone is not None
+        assert tombstone.acknowledged_at is None
+
+    first_export = client.get("/api/sync/v1/outbox", headers=first_headers)
+    assert first_export.status_code == 200, first_export.text
+    first_events = first_export.json()["events"]
+    assert [event["operation"] for event in first_events] == ["upsert", "delete"]
+    first_ack = client.post(
+        "/api/sync/v1/ack",
+        headers=first_headers,
+        json={"last_event_id": first_events[-1]["source_event_id"]},
+    )
+    assert first_ack.status_code == 200, first_ack.text
+
+    status_after_first_ack = client.get("/api/sync/status", headers=admin_headers).json()
+    assert status_after_first_ack["outbox_pending"] == 0
+    assert status_after_first_ack["outbox_published"] == 2
+    with app.state.test_session_factory() as db:
+        tombstone = db.scalar(select(SyncTombstone).where(SyncTombstone.entity_type == "owners"))
+        assert tombstone.acknowledged_at is not None
+
+    # A newly registered peer starts at zero, so old events and tombstones must
+    # become pending again until that peer has received the complete history.
+    second_uid, second_headers = register_peer("Second delivery peer")
+    assert second_uid != first_uid
+    status_after_second_peer = client.get("/api/sync/status", headers=admin_headers).json()
+    assert status_after_second_peer["outbox_pending"] == 2
+    assert status_after_second_peer["outbox_published"] == 0
+    with app.state.test_session_factory() as db:
+        tombstone = db.scalar(select(SyncTombstone).where(SyncTombstone.entity_type == "owners"))
+        assert tombstone.acknowledged_at is None
+
+    second_export = client.get("/api/sync/v1/outbox", headers=second_headers)
+    assert second_export.status_code == 200, second_export.text
+    second_events = second_export.json()["events"]
+    assert [event["event_uid"] for event in second_events] == [
+        event["event_uid"] for event in first_events
+    ]
+    second_ack = client.post(
+        "/api/sync/v1/ack",
+        headers=second_headers,
+        json={"last_event_id": second_events[-1]["source_event_id"]},
+    )
+    assert second_ack.status_code == 200, second_ack.text
+
+    final_status = client.get("/api/sync/status", headers=admin_headers).json()
+    assert final_status["outbox_pending"] == 0
+    assert final_status["outbox_published"] == 2
+    with app.state.test_session_factory() as db:
+        outbox_rows = db.scalars(select(SyncOutbox).order_by(SyncOutbox.id)).all()
+        tombstone = db.scalar(select(SyncTombstone).where(SyncTombstone.entity_type == "owners"))
+        assert len(outbox_rows) == 2
+        assert all(row.published_at is not None for row in outbox_rows)
+        assert tombstone.acknowledged_at is not None
+
+
+def test_reactivating_a_pull_peer_resets_delivery_markers_for_full_replay(client, admin_headers):
+    peer_uid = str(uuid.uuid4())
+    created = client.post(
+        "/api/sync/peers",
+        headers=admin_headers,
+        json={"peer_node_uid": peer_uid, "display_name": "Reactivation peer", "allow_pull": True},
+    )
+    assert created.status_code == 200, created.text
+    peer_headers = {
+        "Authorization": f"Bearer {created.json()['token']}",
+        "X-VetMed-Sync-Node": peer_uid,
+    }
+
+    with app.state.test_session_factory() as db:
+        db.add(Owner(
+            owner_code="OWN-SYNC-REACTIVATE-001",
+            full_name="Reactivation Owner",
+            phone="+201000000030",
+        ))
+        db.commit()
+
+    exported = client.get("/api/sync/v1/outbox", headers=peer_headers)
+    assert exported.status_code == 200, exported.text
+    event_id = exported.json()["events"][-1]["source_event_id"]
+    ack = client.post("/api/sync/v1/ack", headers=peer_headers, json={"last_event_id": event_id})
+    assert ack.status_code == 200, ack.text
+    assert client.get("/api/sync/status", headers=admin_headers).json()["outbox_pending"] == 0
+
+    deactivated = client.delete(f"/api/sync/peers/{peer_uid}", headers=admin_headers)
+    assert deactivated.status_code == 200, deactivated.text
+    rotated = client.post(f"/api/sync/peers/{peer_uid}/rotate-token", headers=admin_headers)
+    assert rotated.status_code == 200, rotated.text
+    reactivated_headers = {
+        "Authorization": f"Bearer {rotated.json()['token']}",
+        "X-VetMed-Sync-Node": peer_uid,
+    }
+    status = client.get("/api/sync/status", headers=admin_headers).json()
+    assert status["outbox_pending"] == 1
+    assert status["outbox_published"] == 0
+    replay = client.get("/api/sync/v1/outbox", headers=reactivated_headers)
+    assert replay.status_code == 200, replay.text
+    assert len(replay.json()["events"]) == 1
+

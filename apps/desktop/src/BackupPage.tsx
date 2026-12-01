@@ -152,12 +152,22 @@ VETMED_BACKUP_DIR=E:/VetMedBackups</pre>
 
     <section className="panel backup-restore-guidance">
       <div className="panel-heading"><div><h2>استعادة نسخة احتياطية</h2><p className="muted">إجراء صيانة Offline لتجنب استبدال قاعدة البيانات أثناء وجود اتصالات نشطة.</p></div><span className="status-pill">يتطلب إيقاف API</span></div>
-      <ol>
-        <li>تحقق من سلامة الملف من هذه الصفحة، واحتفظ بنسخة من الحالة الحالية قبل الاستعادة.</li>
-        <li>أوقف مهمة Windows باسم <code>VetMed API</code> وتأكد أن المنفذ <code>8765</code> لا يستقبل اتصالات.</li>
-        <li>شغّل <code>scripts\restore-backup.ps1</code> من مجلد المشروع مع مسار ملف النسخة والخيار <code>-ConfirmDestructive</code>.</li>
-        <li>اترك API متوقفًا حتى تفحص سجلات المرضى، المرفقات، وقيمة سلسلة التدقيق، ثم أعد تشغيل الخدمة.</li>
-      </ol>
+      {remoteBackupStore ? <>
+        <ol>
+          <li>تحقق من سلامة النسخة أولًا، واحتفظ بنسخة مستقلة منها.</li>
+          <li>أوقف خدمة Vet med API على Render قبل الاستعادة؛ لا تنفذها أثناء استقبال طلبات العيادة.</li>
+          <li>من جهاز صيانة موثوق عليه PostgreSQL 17 وبيانات اتصال Supabase وR2، نفّذ الأمر التالي. الأداة تنزّل نسخة R2 وترفع نسخة الرجوع إلى R2 قبل تعديل البيانات.</li>
+          <li>بعد نجاح الاستعادة، افحص قاعدة البيانات والمرفقات وسجل التدقيق، ثم أعد تشغيل خدمة API.</li>
+        </ol>
+        <pre>python -m app.backup_tool restore --file "VetMed_YYYYMMDD_HHMMSS_ffffff.vmbak" --from-archive --confirm-destructive</pre>
+      </> : <>
+        <ol>
+          <li>تحقق من سلامة الملف من هذه الصفحة، واحتفظ بنسخة من الحالة الحالية قبل الاستعادة.</li>
+          <li>أوقف مهمة Windows باسم <code>VetMed API</code> وتأكد أن المنفذ <code>8765</code> لا يستقبل اتصالات.</li>
+          <li>من مجلد <code>apps/server</code> على جهاز الخادم، شغّل <code>python -m app.backup_tool restore --file "مسار-النسخة.vmbak" --confirm-destructive</code>.</li>
+          <li>اترك API متوقفًا حتى تفحص سجلات المرضى والمرفقات وسلسلة التدقيق، ثم أعد تشغيل الخدمة.</li>
+        </ol>
+      </>}
       <div className="notice warning">لا توجد استعادة مباشرة داخل الجلسة الحالية عمدًا. فشل الاستعادة أو فشل الرجوع التلقائي في PostgreSQL يتطلب بقاء الخادم متوقفًا ومراجعة مسؤول قاعدة البيانات.</div>
     </section>
 

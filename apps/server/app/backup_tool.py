@@ -340,8 +340,8 @@ def inspect_backup_payload(payload_dir: Path, manifest: dict) -> dict:
             "status": "unsupported_database_engine",
             "database_engine": str(database_engine or "unknown"),
             "database_check": "not_checked",
-            "upload_file_count": 0,
-            "upload_size_bytes": 0,
+            "storage_file_count": 0,
+            "storage_size_bytes": 0,
         }
     if not isinstance(database_name, str):
         raise ValueError("Backup database file is missing")
@@ -359,24 +359,25 @@ def inspect_backup_payload(payload_dir: Path, manifest: dict) -> dict:
     if database_file.is_symlink() or not database_file.is_file():
         raise ValueError("Verified database file is missing or unsafe")
 
-    uploads = payload_dir / "uploads"
-    if uploads.is_symlink() or not uploads.is_dir():
+    storage_root_name = "supabase-storage" if info.get("storage_backend") == "supabase" else "uploads"
+    storage_root = payload_dir / storage_root_name
+    if storage_root.is_symlink() or not storage_root.is_dir():
         return {
             "ready": False,
-            "status": "uploads_directory_missing",
+            "status": "storage_directory_missing",
             "database_engine": database_engine,
             "database_check": "not_checked",
-            "upload_file_count": 0,
-            "upload_size_bytes": 0,
+            "storage_file_count": 0,
+            "storage_size_bytes": 0,
         }
-    upload_files = []
-    upload_size_bytes = 0
-    for item in uploads.rglob("*"):
+    storage_files = []
+    storage_size_bytes = 0
+    for item in storage_root.rglob("*"):
         if item.is_symlink():
-            raise ValueError("Backup uploads contain an unsafe symbolic link")
+            raise ValueError("Backup storage contains an unsafe symbolic link")
         if item.is_file():
-            upload_files.append(item)
-            upload_size_bytes += item.stat().st_size
+            storage_files.append(item)
+            storage_size_bytes += item.stat().st_size
 
     if database_engine == "postgresql":
         if make_url(DATABASE_URL).get_backend_name() != "postgresql":
@@ -425,8 +426,8 @@ def inspect_backup_payload(payload_dir: Path, manifest: dict) -> dict:
         "status": "preflight_passed" if ready else database_check,
         "database_engine": database_engine,
         "database_check": database_check,
-        "upload_file_count": len(upload_files),
-        "upload_size_bytes": upload_size_bytes,
+        "storage_file_count": len(storage_files),
+        "storage_size_bytes": storage_size_bytes,
     }
 
 

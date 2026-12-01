@@ -7,7 +7,7 @@ export type SyncInboxEvent = { source_node_uid:string; source_event_id:number|nu
 export type SyncStatusSnapshot = { node_uid:string; node_name:string; created_at:string; peer_count:number; active_peer_count:number; outbox_pending:number; outbox_published:number; inbox_counts:Record<SyncInboxStatus,number>; open_conflicts:number; latest_outbox_at:string|null; latest_peer_seen_at:string|null; transport_mode:'staging_only'|'active' };
 export type SyncPeerCreateResult = { peer_node_uid:string; display_name:string; token:string; token_display:'shown_once' };
 
-export type BackupRestorePreflight = { ready:boolean; status:string; database_engine:string; database_check:string; upload_file_count:number; upload_size_bytes:number };
+export type BackupRestorePreflight = { ready:boolean; status:string; database_engine:string; database_check:string; storage_file_count:number; storage_size_bytes:number };
 export type BackupVerifyResult = { valid:boolean; created_at:string; file_count:number; database_engine:string; size_bytes:number; sha256:string; restore_preflight?:BackupRestorePreflight };
 
 export type User = {

@@ -71,8 +71,8 @@ def test_backup_restore_preflight_validates_sqlite_dump_and_uploads(tmp_path, mo
     assert result["ready"] is True
     assert result["status"] == "preflight_passed"
     assert result["database_check"] == "sqlite_integrity_ok"
-    assert result["upload_file_count"] == 1
-    assert result["upload_size_bytes"] == len("attachment")
+    assert result["storage_file_count"] == 1
+    assert result["storage_size_bytes"] == len("attachment")
 
 
 def test_backup_restore_preflight_blocks_postgresql_without_pg_restore(tmp_path, monkeypatch):
@@ -128,6 +128,44 @@ def test_backup_restore_preflight_rejects_unreadable_postgresql_dump(tmp_path, m
 
     assert result["ready"] is False
     assert result["status"] == "postgresql_dump_invalid"
+
+
+def test_backup_restore_preflight_supports_supabase_storage_payload(tmp_path, monkeypatch):
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    (payload / "database-public.dump").write_bytes(b"postgresql-dump")
+    (payload / "backup-info.json").write_text(
+        json.dumps({
+            "database_file": "database-public.dump",
+            "database_engine": "postgresql",
+            "storage_backend": "supabase",
+        }),
+        encoding="utf-8",
+    )
+    storage = payload / "supabase-storage" / "clinic-files"
+    storage.mkdir(parents=True)
+    (storage / "patient-attachment.bin").write_bytes(b"private storage content")
+    manifest = {"files": []}
+    for file in [payload / "database-public.dump", payload / "backup-info.json", storage / "patient-attachment.bin"]:
+        manifest["files"].append({
+            "path": file.relative_to(payload).as_posix(),
+            "size": file.stat().st_size,
+            "sha256": backup_tool.sha256(file),
+        })
+    monkeypatch.setattr(backup_tool, "DATABASE_URL", "postgresql+psycopg://vetmed:test@localhost/vetmed")
+    monkeypatch.setattr(backup_tool.shutil, "which", lambda name: "/usr/bin/pg_restore")
+    monkeypatch.setattr(
+        backup_tool.subprocess, "run",
+        lambda *args, **kwargs: backup_tool.subprocess.CompletedProcess(args[0], 0, stdout="TABLE public.owners", stderr=""),
+    )
+
+    result = inspect_backup_payload(payload, manifest)
+
+    assert result["ready"] is True
+    assert result["database_check"] == "postgresql_dump_readable"
+    assert result["storage_file_count"] == 1
+    assert result["storage_size_bytes"] == len(b"private storage content")
+
 
 
 def test_sqlite_restore_recovers_database_and_uploads(tmp_path):

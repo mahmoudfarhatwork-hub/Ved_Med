@@ -65,7 +65,7 @@ def test_backup_verify_reports_non_destructive_restore_preflight(
     assert result["restore_preflight"]["ready"] is True
     assert result["restore_preflight"]["status"] == "preflight_passed"
     assert result["restore_preflight"]["database_check"] == "sqlite_integrity_ok"
-    assert result["restore_preflight"]["upload_file_count"] == 1
+    assert result["restore_preflight"]["storage_file_count"] == 1
 
 
 def test_backup_download_requires_view_permission_and_is_audited(

@@ -105,11 +105,11 @@ def test_0012_migration_backfills_legacy_batches_and_restores_ledger_guards(tmp_
             db.commit()
             item_id = item.id
 
-        command.upgrade(alembic_cfg, "0014_invoice_inventory_posting")
+        command.upgrade(alembic_cfg, "head")
 
         with engine.connect() as connection:
             revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert revision == "0014_invoice_inventory_posting"
+            assert revision == "0018_cloud_sync_table_security"
 
             row = connection.execute(
                 text(

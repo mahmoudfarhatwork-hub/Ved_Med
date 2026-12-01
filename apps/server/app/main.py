@@ -845,8 +845,15 @@ def list_backups(user: User = Depends(require_permission("backups.view"))):
                 store = _get_s3_backup_store()
                 store.check_read_health()
                 items = store.list_backups()
-                available = writable = True
+                available = True
                 destination = store.destination
+                try:
+                    # Keep viewing/downloading available even when the bucket is
+                    # read-only; disable new backups until write/delete are proven.
+                    store.check_write_health()
+                    writable = True
+                except (HTTPException, BackupArchiveError):
+                    writable = False
             except (HTTPException, BackupArchiveError):
                 available = writable = False
         return {

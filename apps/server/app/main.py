@@ -355,6 +355,11 @@ def readiness():
             db.execute(sql_text("SELECT 1"))
         storage = get_storage_backend()
         storage.check_health()
+        if BACKUP_STORAGE_BACKEND == "s3":
+            # Cloud readiness includes read access to the remote encrypted archive
+            # bucket. Write/delete permissions are checked on backup operations,
+            # not on every periodic health probe.
+            _get_s3_backup_store().check_read_health()
     except Exception:
         raise HTTPException(503, "Vet med is not ready: database or file storage unavailable")
     storage_status = "writable" if storage.is_local else "connected"

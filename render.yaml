@@ -24,4 +24,6 @@ services:
       - key: VETMED_BOOTSTRAP_TOKEN
         sync: false
       - key: VETMED_BACKUP_STORAGE_BACKEND
-        value: disabled
+        value: supabase
+      - key: VETMED_BACKUP_SUPABASE_BUCKET
+        value: vetmed-backup-archives

@@ -202,3 +202,36 @@ def test_s3_backup_store_never_lists_keys_outside_its_prefix():
         "content_type": "application/octet-stream",
     }
     assert make_store(client).list_backups() == []
+
+
+def test_s3_backup_store_builds_boto_client_with_server_credentials(monkeypatch):
+    import sys
+    import types
+
+    captured = {}
+
+    class FakeConfig:
+        def __init__(self, **kwargs):
+            captured["config"] = kwargs
+
+    def fake_boto_client(**kwargs):
+        captured["client"] = kwargs
+        return FakeS3Client()
+
+    boto3_module = types.ModuleType("boto3")
+    boto3_module.client = fake_boto_client
+    botocore_module = types.ModuleType("botocore")
+    botocore_module.__path__ = []
+    config_module = types.ModuleType("botocore.config")
+    config_module.Config = FakeConfig
+    monkeypatch.setitem(sys.modules, "boto3", boto3_module)
+    monkeypatch.setitem(sys.modules, "botocore", botocore_module)
+    monkeypatch.setitem(sys.modules, "botocore.config", config_module)
+
+    client = make_store()._client_instance()
+    assert isinstance(client, FakeS3Client)
+    assert captured["client"]["aws_access_key_id"] == "test-access-key"
+    assert captured["client"]["aws_secret_access_key"] == "test-secret-key"
+    assert captured["client"]["endpoint_url"] == "https://account-id.r2.cloudflarestorage.com"
+    assert captured["client"]["region_name"] == "auto"
+    assert captured["config"]["signature_version"] == "s3v4"

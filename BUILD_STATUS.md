@@ -4,13 +4,15 @@
 **المستودع المعتمد للعمل:** `mahmoudfarhatwork-hub/Ved_Med` — الحساب الاحتياطي  
 **فرع العمل الجاري:** `work/cloud-backup-restore-2026-12-01`  
 **النسخة المرشحة:** `0.4.21`  
-**الحالة:** Local auto-setup and Cloud backup/restore code are under development; not production-certified and the new branch has not been CI-tested.
+**الحالة:** Local auto-setup, Cloud backup/restore, and optional S3/R2 archive storage are under development; not production-certified and the new branch has not been CI-tested.
 
 ## الحالة التنفيذية
 
 - PR #2 مفتوح كـ Draft ولم يُدمج. لا تغييرات على `main`.
-- تطوير Cloud Backup/Restore الجديد منفصل في الفرع الجاري؛ لم يتم تشغيل CI أو دمج التغييرات.
-**وثائق Cloud Backup/Restore:** `docs/CLOUD_BACKUP_RESTORE_AR.md` — توضح المكونات والقيود ومتطلبات أدوات PostgreSQL ووجهة التخزين الدائمة.
+- تطوير Cloud Backup/Restore وتخزين S3/R2 منفصل في الفرع الجاري؛ لم يتم تشغيل CI أو دمج التغييرات.
+- أُضيف Dockerfile لخدمة Cloud يضم PostgreSQL 17 client tools، وتم تعديل Blueprint إلى Docker مع بقاء `autoDeployTrigger: off`. لا توجد خدمة Render منشورة.
+- إعدادات R2 في Blueprint تستخدم `sync: false` للأسرار؛ لا توجد Bucket أو مفاتيح فعلية في الحساب أو المستودع.
+**وثائق Cloud Backup/Restore:** `docs/CLOUD_BACKUP_RESTORE_AR.md` — توضح المكونات والقيود ومتطلبات PostgreSQL ووجهة التخزين المحلية أو S3/R2.
 
 - آخر CI مكتمل ومؤكد قبل فرع Cloud Backup الجديد هو [run #38](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46540584841) على commit `7572bf56cc83f49701314224c5a71eaa979dc8a0`.
 - جميع البوابات الست في ذلك التشغيل نجحت: Backend/Migrations، Desktop Build، PostgreSQL 17 migration، concurrency، encrypted backup/restore، وWindows NSIS install/launch/uninstall.
@@ -69,9 +71,11 @@
 - قبل الاستعادة تُنشأ نسخة رجوع مشفرة كاملة، وتُستخدم تلقائيًا عند فشل الاستعادة.
 - فحص النسخة في API وCLI يتحقق من manifest وقاعدة البيانات وملفات Storage، لا من سلامة التشفير وحدها.
 - إضافة Endpoint تنزيل النسخة المشفرة بصلاحية backups.view مع تسجيل hash/الحجم في سجل التدقيق، وزر تنزيل من واجهة Desktop؛ لم يُختبر CI بعد.
+- إضافة تخزين أرشيف S3-compatible اختياري (مناسب لـR2): رفع VMBK02 بعد التشفير، قائمة وتنزيل النسخ، والتحقق من الصلاحيات والـSHA-256.
 - فحص توفر أدوات PostgreSQL 17+ مطلوب قبل إتاحة النسخ والاستعادة، واستعادة schema public تنفذ داخل معاملة PostgreSQL واحدة.
+- أضيفت اختبارات وحدات S3 storage واختبارات Local installer؛ لم يتم تشغيلها بعد.
 
-**المتبقي:** تشغيل FastAPI متصلًا بـSupabase، واختبارات PostgreSQL/Storage حقيقية على بيئة staging، واختبار rollback عملي. يلزم توفر `pg_dump` و`pg_restore` بإصدار 17 أو أحدث، وضبط `VETMED_BACKUP_DIR` على وحدة تخزين دائمة ومنفصلة؛ النسخة المشفرة نفسها ما زالت تُحفَظ في هذا المسار ولا يوجد ربط R2/S3 بعد. لا توجد خدمة Render منشورة حاليًا، ولا تم إنشاء موارد سحابية أو تعديل بيانات المشروع الحي.
+**المتبقي:** تشغيل FastAPI متصلًا بـSupabase، وضبط Bucket R2 خاص ومفاتيحه على الخادم (لم يتم إنشاؤها)، واختبارات PostgreSQL/Storage حقيقية على بيئة staging، واختبار rollback عملي. يتطلب Cloud runtime صورة Docker التي تحتوي PostgreSQL 17 client. لا توجد خدمة Render منشورة حاليًا، ولا تم إنشاء موارد Cloud أو تعديل بيانات Supabase الحية.
 
 ## Hybrid / Sync / Failover
 

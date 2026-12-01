@@ -17,6 +17,7 @@ export default function BackupPage({canCreate,canVerify}:{canCreate:boolean;canV
   const [loading,setLoading] = useState(true);
   const [creating,setCreating] = useState(false);
   const [verifying,setVerifying] = useState(false);
+  const [downloading,setDownloading] = useState<string|null>(null);
   const [showCreate,setShowCreate] = useState(false);
   const [passphrase,setPassphrase] = useState('');
   const [confirmPassphrase,setConfirmPassphrase] = useState('');
@@ -46,6 +47,23 @@ export default function BackupPage({canCreate,canVerify}:{canCreate:boolean;canV
       await load();
     } catch(e) {setError((e as Error).message);}
     finally {setCreating(false);}
+  }
+
+  async function downloadBackup(item:BackupEntry) {
+    setError(''); setMessage(''); setDownloading(item.filename);
+    try {
+      const blob = await api.downloadBackup(item.filename);
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = item.filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+      setMessage(`بدأ تنزيل النسخة المشفرة: ${item.filename}. احتفظ بها على وسيط آمن خارج جهاز الخادم.`);
+    } catch(e) { setError((e as Error).message); }
+    finally { setDownloading(null); }
   }
 
   async function verify(event:FormEvent) {
@@ -106,8 +124,11 @@ export default function BackupPage({canCreate,canVerify}:{canCreate:boolean;canV
       {loading ? <div className="timeline-loading"><span className="loading-spinner"/> جاري قراءة قائمة النسخ…</div>
         : !snapshot.directory_available ? <div className="empty-state compact"><p>لا يمكن الوصول إلى ملفات النسخ حتى تُضبط الوجهة وتكون متصلة.</p></div>
         : snapshot.items.length===0 ? <div className="empty-state compact"><p>لا توجد نسخ احتياطية في الوجهة الحالية.</p></div>
-        : <div className="table-wrap"><table><thead><tr><th>اسم الملف</th><th>تاريخ آخر تعديل</th><th>الحجم</th><th>سلامة الملف</th></tr></thead><tbody>
-          {snapshot.items.map(item=><tr key={item.filename}><td><b>{item.filename}</b><small className="block-sub">ملف مشفر · لا يحتوي على كلمة المرور</small></td><td>{new Date(item.modified_at).toLocaleString('ar-EG')}</td><td>{formatBytes(item.size_bytes)}</td><td>{canVerify?<button type="button" className="text-button" onClick={()=>{setVerifyTarget(item);setVerifyPassphrase('');setVerification(null);setError('');}}>التحقق من النسخة</button>:<span className="muted">لا توجد صلاحية</span>}</td></tr>)}
+        : <div className="table-wrap"><table><thead><tr><th>اسم الملف</th><th>تاريخ آخر تعديل</th><th>الحجم</th><th>الإجراءات</th></tr></thead><tbody>
+          {snapshot.items.map(item=><tr key={item.filename}><td><b>{item.filename}</b><small className="block-sub">ملف مشفر · لا يحتوي على كلمة المرور</small></td><td>{new Date(item.modified_at).toLocaleString('ar-EG')}</td><td>{formatBytes(item.size_bytes)}</td><td className="table-actions">
+            <button type="button" className="text-button" onClick={()=>void downloadBackup(item)} disabled={downloading!==null}>{downloading===item.filename?'جارٍ التنزيل…':'تنزيل النسخة'}</button>
+            {canVerify?<button type="button" className="text-button" onClick={()=>{setVerifyTarget(item);setVerifyPassphrase('');setVerification(null);setError('');}} disabled={downloading!==null}>التحقق</button>:<span className="muted">لا توجد صلاحية تحقق</span>}
+          </td></tr>)}
         </tbody></table></div>}
     </section>
 

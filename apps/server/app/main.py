@@ -456,6 +456,31 @@ def create_backup_route(
     return {"filename": output.name, **details, "modified_at": datetime.fromtimestamp(output.stat().st_mtime, timezone.utc)}
 
 
+
+
+@app.get("/api/backups/{filename}/download")
+def download_backup_route(
+    filename: str,
+    request: Request,
+    user: User = Depends(require_permission("backups.view")),
+    db: Session = Depends(get_db),
+):
+    _require_backup_storage(require_write=False)
+    if not _BACKUP_FILENAME_PATTERN.fullmatch(filename):
+        raise HTTPException(422, "Invalid backup filename")
+    path = BACKUP_DIR / filename
+    if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
+        raise HTTPException(404, "Backup file not found")
+    details = {"size_bytes": path.stat().st_size, "sha256": backup_sha256(path)}
+    log_event(db, request, user, "BACKUP_DOWNLOAD", "backup", filename, new_value=details)
+    db.commit()
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=filename,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
 @app.post("/api/backups/{filename}/verify")
 def verify_backup_route(
     filename: str,

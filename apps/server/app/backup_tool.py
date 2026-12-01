@@ -21,7 +21,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from sqlalchemy.engine import make_url
 
-from .config import DATA_DIR, DATABASE_URL
+from .config import (
+    BACKUP_S3_ACCESS_KEY_ID, BACKUP_S3_BUCKET, BACKUP_S3_ENDPOINT_URL,
+    BACKUP_S3_PREFIX, BACKUP_S3_REGION, BACKUP_S3_SECRET_ACCESS_KEY,
+    BACKUP_STORAGE_BACKEND, DATA_DIR, DATABASE_URL,
+)
 from .database import SessionLocal
 from .audit import append_audit
 
@@ -526,6 +530,22 @@ def record_backup_audit(action: str, path: Path, status_text: str = "success") -
         db.close()
 
 
+
+def _configured_archive_store():
+    if BACKUP_STORAGE_BACKEND != "s3":
+        raise RuntimeError("Remote archive restore requires VETMED_BACKUP_STORAGE_BACKEND=s3")
+    from .backup_storage import S3CompatibleBackupStore
+
+    return S3CompatibleBackupStore(
+        endpoint_url=BACKUP_S3_ENDPOINT_URL,
+        bucket=BACKUP_S3_BUCKET,
+        access_key_id=BACKUP_S3_ACCESS_KEY_ID,
+        secret_access_key=BACKUP_S3_SECRET_ACCESS_KEY,
+        region=BACKUP_S3_REGION,
+        prefix=BACKUP_S3_PREFIX,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Encrypted Vet med backup/verify/restore")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -534,7 +554,10 @@ def main() -> None:
     verify = sub.add_parser("verify")
     verify.add_argument("--file", type=Path, required=True)
     restore = sub.add_parser("restore")
-    restore.add_argument("--file", type=Path, required=True)
+    restore.add_argument("--file", type=Path, required=True,
+                         help="Local archive path, or a remote archive filename with --from-archive.")
+    restore.add_argument("--from-archive", action="store_true",
+                         help="Download the named encrypted archive from the configured S3/R2 bucket.")
     restore.add_argument("--confirm-destructive", action="store_true")
     args = parser.parse_args()
     first = getpass.getpass("Backup passphrase (minimum 16 characters): ")
@@ -567,13 +590,59 @@ def main() -> None:
         backend = get_storage_backend()
         if getattr(backend, "backend_name", None) == "supabase":
             from .cloud_backup import restore_supabase_backup
-            recovery = restore_supabase_backup(
-                args.file, DATABASE_URL, first, args.confirm_destructive, backend
-            )
-            print(f"Pre-restore recovery snapshot retained: {recovery}")
+
+            archive_store = None
+            source_file = args.file
+            remote_temp = None
+            if args.from_archive:
+                if args.file.name != str(args.file) or args.file.parent != Path("."):
+                    raise SystemExit("--from-archive expects only the backup filename, not a path.")
+                archive_store = _configured_archive_store()
+                remote_temp = tempfile.TemporaryDirectory(prefix="vetmed-r2-restore-")
+                source_file = Path(remote_temp.name) / args.file.name
+                try:
+                    archive_store.download_file(args.file.name, source_file)
+                except Exception:
+                    remote_temp.cleanup()
+                    raise SystemExit("Could not download the encrypted backup from the configured remote archive.") from None
+            elif BACKUP_STORAGE_BACKEND == "s3":
+                # Even when the source file is local, preserve the fresh pre-restore
+                # snapshot in R2 before any destructive database or Storage change.
+                archive_store = _configured_archive_store()
+
+            recovery_details = {}
+            try:
+                recovery = restore_supabase_backup(
+                    source_file,
+                    DATABASE_URL,
+                    first,
+                    args.confirm_destructive,
+                    backend,
+                    recovery_snapshot_callback=(
+                        (lambda recovery_path: recovery_details.update(
+                            archive_store.upload_file(recovery_path)
+                        ))
+                        if archive_store is not None else None
+                    ),
+                )
+                record_backup_audit("BACKUP_RESTORE", source_file)
+                if recovery_details:
+                    print(
+                        "Pre-restore recovery snapshot uploaded to remote archive: "
+                        + recovery_details["filename"]
+                    )
+                else:
+                    print(f"Pre-restore recovery snapshot retained: {recovery}")
+            finally:
+                if remote_temp is not None:
+                    remote_temp.cleanup()
         else:
+            if args.from_archive:
+                raise SystemExit(
+                    "Remote archive restore is currently supported only for Supabase Cloud backups."
+                )
             restore_backup(args.file, DATABASE_URL, DATA_DIR, first, args.confirm_destructive)
-        record_backup_audit("BACKUP_RESTORE", args.file)
+            record_backup_audit("BACKUP_RESTORE", args.file)
 
 
 if __name__ == "__main__":

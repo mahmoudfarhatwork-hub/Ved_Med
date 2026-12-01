@@ -608,6 +608,7 @@ def migrate_supabase_archives_to_r2(
                 )
             if delete_source_after_verify:
                 source_store.delete(name)
+            record_backup_audit("BACKUP_ARCHIVE_MIGRATE", source_file)
             results.append({
                 "filename": name,
                 "size_bytes": source_file.stat().st_size,

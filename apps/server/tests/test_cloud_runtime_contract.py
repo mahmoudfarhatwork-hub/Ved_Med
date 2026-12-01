@@ -28,3 +28,17 @@ def test_render_blueprint_uses_docker_and_private_s3_archive_secrets():
     assert "value: s3" in blueprint
     assert "VETMED_BACKUP_S3_SECRET_ACCESS_KEY" in blueprint
     assert "sync: false" in blueprint
+
+
+
+def test_cloud_startup_schema_adoption_accepts_latest_sync_security_revision():
+    adoption = (
+        _repository_root() / "apps" / "server" / "scripts" / "adopt_supabase_schema.py"
+    ).read_text(encoding="utf-8")
+    migration = (
+        _repository_root() / "apps" / "server" / "migrations" / "versions"
+        / "0018_cloud_sync_table_security.py"
+    )
+    assert migration.is_file()
+    assert 'LATEST_REVISION = "0018_cloud_sync_table_security"' in adoption
+    assert '"0017_sync_transport_integrity"' in adoption

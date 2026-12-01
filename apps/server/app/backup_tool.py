@@ -34,6 +34,7 @@ MAGIC_STREAM = b"VMBK02"  # Chunked AES-GCM format to avoid loading whole backup
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 50 * 1024 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
+MIN_BACKUP_FREE_SPACE_BYTES = 64 * 1024 * 1024
 
 
 def sha256(path: Path) -> str:
@@ -127,10 +128,21 @@ def pack_backup(passphrase: str, folder: Path, output: Path) -> None:
         tar_size = tar_path.stat().st_size
         if tar_size > MAX_ARCHIVE_BYTES:
             raise ValueError("Backup archive exceeds the configured maximum size")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            free_bytes = shutil.disk_usage(output.parent).free
+        except OSError as exc:
+            raise RuntimeError("Could not inspect free space on the configured backup destination") from exc
+        required_free_bytes = tar_size + MIN_BACKUP_FREE_SPACE_BYTES
+        if free_bytes < required_free_bytes:
+            raise RuntimeError(
+                "Insufficient free space on the backup destination: "
+                f"need {required_free_bytes} bytes including the safety reserve; "
+                f"only {free_bytes} bytes are available"
+            )
         salt = os.urandom(16)
         nonce = os.urandom(12)
         key = derive_key(passphrase, salt)
-        output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(prefix=f".{output.name}.", suffix=".tmp", dir=output.parent, delete=False) as temp_out:
             temp_output = Path(temp_out.name)
             temp_out.write(MAGIC_STREAM + salt + nonce)

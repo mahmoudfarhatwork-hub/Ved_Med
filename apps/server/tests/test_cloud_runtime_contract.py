@@ -42,3 +42,15 @@ def test_cloud_startup_schema_adoption_accepts_latest_sync_security_revision():
     assert migration.is_file()
     assert 'LATEST_REVISION = "0018_cloud_sync_table_security"' in adoption
     assert '"0017_sync_transport_integrity"' in adoption
+
+
+
+def test_cloud_readiness_checks_configured_remote_archive_store():
+    main_source = (
+        _repository_root() / "apps" / "server" / "app" / "main.py"
+    ).read_text(encoding="utf-8")
+    readiness = main_source.split('@app.get("/health/ready")', 1)[1].split(
+        "\n\n", 1
+    )[0]
+    assert 'BACKUP_STORAGE_BACKEND == "s3"' in readiness
+    assert "_get_s3_backup_store().check_read_health()" in readiness

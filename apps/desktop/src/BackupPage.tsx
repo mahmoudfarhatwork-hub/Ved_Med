@@ -93,7 +93,7 @@ export default function BackupPage({canCreate,canVerify}:{canCreate:boolean;canV
 
     <div className="stats-grid">
       <div className="stat-card"><span>النسخ المسجلة</span><strong>{snapshot.items.length}</strong><small>في وجهة النسخ المحددة على الخادم</small></div>
-      <div className="stat-card"><span>وجهة النسخ</span><strong className={snapshot.directory_available?'online-text':'danger-text'}>{snapshot.directory_available?'متاحة':'غير متاحة'}</strong><small>{snapshot.configured?(remoteBackupStore?'تم ضبط مخزن S3/R2 على الخادم':'تم ضبط مسار النسخ على الخادم'):(remoteBackupStore?'إعدادات مخزن S3/R2 غير مكتملة':'لم يتم ضبط VETMED_BACKUP_DIR')}</small></div>
+      <div className="stat-card"><span>وجهة النسخ</span><strong className={snapshot.directory_available?'online-text':'danger-text'}>{snapshot.directory_available?'متاحة':'غير متاحة'}</strong><small>{snapshot.configured?(temporarySupabaseArchive?'تم ضبط مخزن Supabase المؤقت على الخادم':remoteBackupStore?'تم ضبط مخزن R2 على الخادم':'تم ضبط مسار النسخ على الخادم'):(remoteBackupStore?'إعدادات مخزن النسخ السحابي غير مكتملة':'لم يتم ضبط VETMED_BACKUP_DIR')}</small></div>
       <div className="stat-card"><span>الصيغة</span><strong>VMBK02</strong><small>AES-256-GCM · Scrypt · SHA-256 manifest</small></div>
     </div>
 
@@ -127,7 +127,7 @@ VETMED_BACKUP_DIR=E:/VetMedBackups</pre>
       <small>{snapshot.destination}</small>
     </div>}
     {snapshot.directory_available && !snapshot.directory_writable && <div className="notice warning backup-config-notice"><b>وجهة النسخ للقراءة فقط</b><p>يمكن عرض الملفات والتحقق منها، لكن حساب خدمة الخادم لا يملك صلاحية الكتابة لإنشاء نسخة جديدة. راجع صلاحيات المجلد على الخادم.</p></div>}
-    {snapshot.directory_available && <div className="panel backup-destination"><b>وجهة النسخ الحالية</b><code dir="ltr">{snapshot.destination}</code><small className="muted">{remoteBackupStore?'يتم رفع ملفات VMBK02 المشفرة إلى Bucket خاص على مزود التخزين السحابي باستخدام بيانات الخادم فقط.':'الخادم يكتب إلى هذا المسار فقط. تأكد أن الوجهة على وسيط منفصل وأن لديك نسخة إضافية خارج العيادة.'}</small></div>}
+    {snapshot.directory_available && <div className="panel backup-destination"><b>وجهة النسخ الحالية</b><code dir="ltr">{snapshot.destination}</code><small className="muted">{temporarySupabaseArchive?'مخزن انتقالي محدود: كل ملف 8 MiB كحد أقصى، وإجمالي الأرشيفات 768 MiB. انقل النسخ إلى R2 بعد تفعيله ثم تحقق منها قبل حذف هذا المخزن.':remoteBackupStore?'يتم رفع ملفات VMBK02 المشفرة إلى Bucket خاص على مزود التخزين السحابي باستخدام بيانات الخادم فقط.':'الخادم يكتب إلى هذا المسار فقط. تأكد أن الوجهة على وسيط منفصل وأن لديك نسخة إضافية خارج العيادة.'}</small></div>}
 
     {showCreate && canCreate && snapshot.directory_available && <section className="panel backup-create-panel">
       <div className="panel-heading"><div><h2>إنشاء نسخة احتياطية مشفرة</h2><p className="muted">يتم تضمين قاعدة البيانات ومجلد المرفقات في ملف واحد مشفر.</p></div><button type="button" className="text-button" onClick={()=>{setShowCreate(false);setPassphrase('');setConfirmPassphrase('');}} disabled={creating}>إغلاق</button></div>

@@ -38,17 +38,36 @@ def upgrade():
             + ", ".join(missing)
         )
 
+    # Supabase defines anon/authenticated, but vanilla PostgreSQL used by CI
+    # and local clinics does not. Always revoke PUBLIC; apply explicit role
+    # revokes and a deny policy only for API roles that actually exist.
+    existing_api_roles = {
+        row[0]
+        for row in bind.execute(
+            sa.text(
+                "SELECT rolname FROM pg_roles "
+                "WHERE rolname IN ('anon', 'authenticated')"
+            )
+        )
+    }
+    role_sql = ", ".join(
+        role for role in ("anon", "authenticated") if role in existing_api_roles
+    )
+
     for table_name in SYNC_TABLES:
         table = f'public."{table_name}"'
-        op.execute(
-            f"REVOKE ALL PRIVILEGES ON TABLE {table} FROM PUBLIC, anon, authenticated"
-        )
+        op.execute(f"REVOKE ALL PRIVILEGES ON TABLE {table} FROM PUBLIC")
+        if role_sql:
+            op.execute(
+                f"REVOKE ALL PRIVILEGES ON TABLE {table} FROM {role_sql}"
+            )
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         op.execute(f"DROP POLICY IF EXISTS deny_direct_api_access ON {table}")
-        op.execute(
-            f"CREATE POLICY deny_direct_api_access ON {table} "
-            "FOR ALL TO anon, authenticated USING (false) WITH CHECK (false)"
-        )
+        if role_sql:
+            op.execute(
+                f"CREATE POLICY deny_direct_api_access ON {table} "
+                f"FOR ALL TO {role_sql} USING (false) WITH CHECK (false)"
+            )
 
 
 def downgrade():

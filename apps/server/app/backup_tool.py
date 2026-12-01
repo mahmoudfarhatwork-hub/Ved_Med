@@ -379,29 +379,33 @@ def inspect_backup_payload(payload_dir: Path, manifest: dict) -> dict:
             upload_size_bytes += item.stat().st_size
 
     if database_engine == "postgresql":
-        pg_restore = shutil.which("pg_restore")
-        if not pg_restore:
-            database_check = "pg_restore_unavailable"
+        if make_url(DATABASE_URL).get_backend_name() != "postgresql":
+            database_check = "database_backend_mismatch"
             ready = False
         else:
-            try:
-                result = subprocess.run(
-                    [pg_restore, "--list", str(database_file)],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                database_check = "pg_restore_check_failed"
+            pg_restore = shutil.which("pg_restore")
+            if not pg_restore:
+                database_check = "pg_restore_unavailable"
                 ready = False
             else:
-                if result.returncode != 0 or not result.stdout.strip():
-                    database_check = "postgresql_dump_invalid"
+                try:
+                    result = subprocess.run(
+                        [pg_restore, "--list", str(database_file)],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    database_check = "pg_restore_check_failed"
                     ready = False
                 else:
-                    database_check = "postgresql_dump_readable"
-                    ready = True
+                    if result.returncode != 0 or not result.stdout.strip():
+                        database_check = "postgresql_dump_invalid"
+                        ready = False
+                    else:
+                        database_check = "postgresql_dump_readable"
+                        ready = True
     else:
         if make_url(DATABASE_URL).get_backend_name() == "postgresql":
             database_check = "sqlite_development_archive"

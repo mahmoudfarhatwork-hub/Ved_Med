@@ -75,6 +75,7 @@ def test_backup_restore_preflight_validates_sqlite_dump_and_uploads(tmp_path):
 
 
 def test_backup_restore_preflight_blocks_postgresql_without_pg_restore(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup_tool, "DATABASE_URL", "postgresql+psycopg://vetmed:test@localhost/vetmed")
     payload = tmp_path / "payload"
     payload.mkdir()
     (payload / "database.dump").write_bytes(b"opaque-postgresql-dump")
@@ -100,6 +101,7 @@ def test_backup_restore_preflight_blocks_postgresql_without_pg_restore(tmp_path,
 
 
 def test_backup_restore_preflight_rejects_unreadable_postgresql_dump(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup_tool, "DATABASE_URL", "postgresql+psycopg://vetmed:test@localhost/vetmed")
     payload = tmp_path / "payload"
     payload.mkdir()
     (payload / "database.dump").write_bytes(b"invalid-postgresql-dump")

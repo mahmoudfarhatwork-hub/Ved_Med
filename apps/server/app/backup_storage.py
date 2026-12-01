@@ -525,6 +525,7 @@ class SupabaseBackupArchiveStore:
                 "chunks": chunk_entries,
             }
             manifest_key = self._key(filename, _SUPABASE_ARCHIVE_MANIFEST)
+            uploaded_keys.append(manifest_key)
             self._put(
                 manifest_key,
                 json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode("utf-8"),

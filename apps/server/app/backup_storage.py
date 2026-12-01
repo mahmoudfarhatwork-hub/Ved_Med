@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -110,12 +111,28 @@ class S3CompatibleBackupStore:
         return f"s3://{self.bucket}/{self.prefix}"
 
     def check_health(self) -> None:
+        client = self._client_instance()
+        key = self.prefix + ".vetmed-healthcheck-" + uuid.uuid4().hex
         try:
-            self._client_instance().head_bucket(Bucket=self.bucket)
-            self._client_instance().list_objects_v2(Bucket=self.bucket, Prefix=self.prefix, MaxKeys=1)
+            client.head_bucket(Bucket=self.bucket)
+            client.list_objects_v2(Bucket=self.bucket, Prefix=self.prefix, MaxKeys=1)
+            # A read-only bucket is not a valid backup destination. Verify the
+            # exact put/delete permissions required by real encrypted archives,
+            # then remove the harmless canary even when a later check fails.
+            client.put_object(
+                Bucket=self.bucket,
+                Key=key,
+                Body=b"vetmed-backup-storage-healthcheck",
+                ContentType="application/octet-stream",
+            )
+            client.delete_object(Bucket=self.bucket, Key=key)
         except Exception:
+            try:
+                client.delete_object(Bucket=self.bucket, Key=key)
+            except Exception:
+                pass
             raise BackupArchiveError(
-                "The configured backup bucket is unavailable or access was denied"
+                "The configured backup bucket is unavailable or lacks required list, write, or delete permissions"
             ) from None
 
     def list_backups(self) -> list[dict]:

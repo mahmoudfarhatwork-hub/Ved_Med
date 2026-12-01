@@ -3367,6 +3367,62 @@ def test_invoice_inventory_posting_uses_selected_package_conversion(client, admi
     assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True
 
 
+def test_sync_peer_token_rotation_and_deactivation_revoke_previous_credentials(
+    client, admin_headers, staff_headers
+):
+    peer_uid = str(uuid.uuid4())
+    created = client.post(
+        "/api/sync/peers",
+        headers=admin_headers,
+        json={"peer_node_uid": peer_uid, "display_name": "Token lifecycle peer"},
+    )
+    assert created.status_code == 200, created.text
+    original_token = created.json()["token"]
+    peer_headers = {
+        "Authorization": f"Bearer {original_token}",
+        "X-VetMed-Sync-Node": peer_uid,
+    }
+    assert client.get("/api/sync/v1/outbox", headers=peer_headers).status_code == 200
+
+    denied_rotation = client.post(
+        f"/api/sync/peers/{peer_uid}/rotate-token",
+        headers=staff_headers,
+    )
+    assert denied_rotation.status_code == 403
+
+    rotated = client.post(
+        f"/api/sync/peers/{peer_uid}/rotate-token",
+        headers=admin_headers,
+    )
+    assert rotated.status_code == 200, rotated.text
+    new_token = rotated.json()["token"]
+    assert new_token != original_token
+    assert rotated.json()["token_display"] == "shown_once"
+    assert client.get("/api/sync/v1/outbox", headers=peer_headers).status_code == 401
+
+    new_peer_headers = {
+        "Authorization": f"Bearer {new_token}",
+        "X-VetMed-Sync-Node": peer_uid,
+    }
+    assert client.get("/api/sync/v1/outbox", headers=new_peer_headers).status_code == 200
+
+    denied_deactivation = client.delete(
+        f"/api/sync/peers/{peer_uid}",
+        headers=staff_headers,
+    )
+    assert denied_deactivation.status_code == 403
+
+    deactivated = client.delete(
+        f"/api/sync/peers/{peer_uid}",
+        headers=admin_headers,
+    )
+    assert deactivated.status_code == 200, deactivated.text
+    assert client.get("/api/sync/v1/outbox", headers=new_peer_headers).status_code == 401
+    peers = client.get("/api/sync/peers", headers=admin_headers)
+    assert peers.status_code == 200, peers.text
+    assert peers.json()["peers"][0]["is_active"] is False
+
+
 def test_sync_status_reports_outbox_and_staged_inbox_without_claiming_active_sync(client, admin_headers):
     initial = client.get("/api/sync/status", headers=admin_headers)
     assert initial.status_code == 200, initial.text

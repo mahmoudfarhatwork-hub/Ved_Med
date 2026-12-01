@@ -152,7 +152,7 @@ VETMED_BACKUP_DIR=E:/VetMedBackups</pre>
         </tbody></table></div>}
     </section>
 
-    {verification && <section className="panel"><div className="panel-heading"><div><h2>نتيجة آخر تحقق</h2><p className="muted">{verification.file_count} ملفًا داخل النسخة · {formatBytes(verification.size_bytes)}</p></div><span className="active-pill">التحقق ناجح</span></div><p className="muted">SHA-256</p><code className="backup-hash">{verification.sha256}</code><small className="block-sub">هذا يثبت سلامة الملف المشفر ومحتوياته وفق الـ Manifest، لكنه لا يثبت وحده نجاح استعادة قاعدة البيانات على خادم الإنتاج.</small></section>}
+    {verification && <section className="panel"><div className="panel-heading"><div><h2>نتيجة التحقق والفحص الأولي</h2><p className="muted">{verification.file_count} ملفًا داخل النسخة · {formatBytes(verification.size_bytes)}</p></div><span className="active-pill">الملف سليم</span></div><p className="muted">SHA-256</p><code className="backup-hash">{verification.sha256}</code>{verification.restore_preflight && <div className={verification.restore_preflight.ready ? 'inline-success' : 'notice warning'} style={{marginTop:12}}><b>{verification.restore_preflight.ready ? 'فحص ما قبل الاستعادة ناجح مبدئيًا' : 'الملف سليم لكن فحص الاستعادة لم يكتمل'}</b><p>{verification.restore_preflight.ready ? 'تم التحقق من قابلية قراءة تفريغ قاعدة البيانات ووجود مجلد المرفقات. هذا لا يستبدل تجربة استعادة فعلية.' : 'حالة الفحص: ' + verification.restore_preflight.status + '. يلزم توفر أدوات الاستعادة أو معالجة الملف قبل محاولة الاستعادة.'}</p><small>قاعدة البيانات: {verification.restore_preflight.database_check} · المرفقات: {verification.restore_preflight.upload_file_count} ملف · {formatBytes(verification.restore_preflight.upload_size_bytes)}</small></div>}<small className="block-sub">هذا فحص غير تدميري للملف. لا يتصل بقاعدة بيانات العيادة الحية ولا يثبت نجاح استعادة فعلية على خادم الإنتاج.</small></section>}
 
     <section className="panel backup-restore-guidance">
       <div className="panel-heading"><div><h2>استعادة نسخة احتياطية</h2><p className="muted">إجراء صيانة Offline لتجنب استبدال قاعدة البيانات أثناء وجود اتصالات نشطة.</p></div><span className="status-pill">يتطلب إيقاف API</span></div>
@@ -181,7 +181,7 @@ VETMED_BACKUP_DIR=E:/VetMedBackups</pre>
       <form className="form-stack" onSubmit={verify}>
         <label>كلمة مرور فك التحقق<input type="password" autoComplete="current-password" minLength={16} required autoFocus value={verifyPassphrase} onChange={e=>setVerifyPassphrase(e.target.value)}/></label>
         <small className="muted">لا يُعاد تحميل البيانات إلى قاعدة العيادة. يتم فكها في مجلد مؤقت وفحص الـ Manifest ثم حذف الملفات المؤقتة.</small>
-        <button type="submit" className="primary full" disabled={verifying}>{verifying?'جارٍ التحقق…':'تحقق من التشفير والبصمات'}</button>
+        <button type="submit" className="primary full" disabled={verifying}>{verifying?'جارٍ التحقق…':'تحقق من الملف وفحص جاهزية الاستعادة'}</button>
       </form>
     </section></div>}
   </>;

@@ -321,6 +321,111 @@ def create_backup(destination: Path, database_url: str, data_dir: Path, passphra
     return output
 
 
+
+def inspect_backup_payload(payload_dir: Path, manifest: dict) -> dict:
+    """Run a non-destructive restore preflight against an already decrypted payload.
+
+    This verifies that the database dump is structurally readable and that the
+    uploads directory exists. It never connects to or modifies the live clinic DB.
+    """
+    info_path = payload_dir / "backup-info.json"
+    if not info_path.is_file():
+        raise ValueError("Backup metadata is missing")
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    database_name = info.get("database_file")
+    database_engine = info.get("database_engine")
+    if database_engine not in {"postgresql", "sqlite-development-only"}:
+        return {
+            "ready": False,
+            "status": "unsupported_database_engine",
+            "database_engine": str(database_engine or "unknown"),
+            "database_check": "not_checked",
+            "upload_file_count": 0,
+            "upload_size_bytes": 0,
+        }
+    if not isinstance(database_name, str):
+        raise ValueError("Backup database file is missing")
+    relative = PurePosixPath(database_name)
+    if relative.is_absolute() or ".." in relative.parts or len(relative.parts) != 1:
+        raise ValueError("Backup database path is unsafe")
+    manifest_paths = {
+        item.get("path")
+        for item in manifest.get("files", [])
+        if isinstance(item, dict)
+    }
+    if database_name not in manifest_paths:
+        raise ValueError("Backup database file is not listed in the verified manifest")
+    database_file = payload_dir / database_name
+    if database_file.is_symlink() or not database_file.is_file():
+        raise ValueError("Verified database file is missing or unsafe")
+
+    uploads = payload_dir / "uploads"
+    if uploads.is_symlink() or not uploads.is_dir():
+        return {
+            "ready": False,
+            "status": "uploads_directory_missing",
+            "database_engine": database_engine,
+            "database_check": "not_checked",
+            "upload_file_count": 0,
+            "upload_size_bytes": 0,
+        }
+    upload_files = []
+    upload_size_bytes = 0
+    for item in uploads.rglob("*"):
+        if item.is_symlink():
+            raise ValueError("Backup uploads contain an unsafe symbolic link")
+        if item.is_file():
+            upload_files.append(item)
+            upload_size_bytes += item.stat().st_size
+
+    if database_engine == "postgresql":
+        pg_restore = shutil.which("pg_restore")
+        if not pg_restore:
+            database_check = "pg_restore_unavailable"
+            ready = False
+        else:
+            try:
+                result = subprocess.run(
+                    [pg_restore, "--list", str(database_file)],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                database_check = "pg_restore_check_failed"
+                ready = False
+            else:
+                if result.returncode != 0 or not result.stdout.strip():
+                    database_check = "postgresql_dump_invalid"
+                    ready = False
+                else:
+                    database_check = "postgresql_dump_readable"
+                    ready = True
+    else:
+        if make_url(DATABASE_URL).get_backend_name() == "postgresql":
+            database_check = "sqlite_development_archive"
+            ready = False
+        else:
+            try:
+                with sqlite3.connect(f"file:{database_file.as_posix()}?mode=ro", uri=True) as candidate:
+                    integrity = candidate.execute("PRAGMA integrity_check").fetchone()
+                ready = bool(integrity and integrity[0] == "ok")
+                database_check = "sqlite_integrity_ok" if ready else "sqlite_integrity_failed"
+            except sqlite3.DatabaseError:
+                database_check = "sqlite_integrity_failed"
+                ready = False
+
+    return {
+        "ready": ready,
+        "status": "preflight_passed" if ready else database_check,
+        "database_engine": database_engine,
+        "database_check": database_check,
+        "upload_file_count": len(upload_files),
+        "upload_size_bytes": upload_size_bytes,
+    }
+
+
 def _atomic_restore_copy(source: Path, destination: Path) -> None:
     """Copy a verified restore file to a sibling temporary file, then atomically replace."""
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -683,9 +788,11 @@ def main() -> None:
             if info.get("storage_backend") == "supabase":
                 from .cloud_backup import verify_supabase_backup_payload
                 storage_count = verify_supabase_backup_payload(payload, manifest)
+            restore_preflight = inspect_backup_payload(payload, manifest)
         record_backup_audit("BACKUP_VERIFY", args.file)
         suffix = f"; private Storage objects: {storage_count}" if storage_count is not None else ""
-        print(f"Backup valid. Created: {manifest['created_at']}; files: {len(manifest['files'])}{suffix}")
+        preflight = "ready for maintenance restore" if restore_preflight["ready"] else f"restore preflight blocked ({restore_preflight['status']})"
+        print(f"Backup valid. Created: {manifest['created_at']}; files: {len(manifest['files'])}{suffix}; {preflight}")
 
     elif args.command == "restore":
         first = getpass.getpass("Backup passphrase (minimum 16 characters): ")

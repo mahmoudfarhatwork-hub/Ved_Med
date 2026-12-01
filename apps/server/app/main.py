@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session, joinedload
 from .database import SessionLocal
 
 from .audit import append_audit, verify_audit_chain
-from .backup_tool import create_backup as create_encrypted_backup, decrypt_backup, sha256 as backup_sha256
+from .backup_tool import create_backup as create_encrypted_backup, decrypt_backup, inspect_backup_payload, sha256 as backup_sha256
 from .backup_storage import BackupArchiveError, S3CompatibleBackupStore, SupabaseBackupArchiveStore
 from .cloud_backup import (
     cloud_backup_tools_available, create_supabase_backup, verify_supabase_backup_payload,
@@ -1140,6 +1140,7 @@ def verify_backup_route(
             storage_object_count = None
             if info.get("storage_backend") == "supabase":
                 storage_object_count = verify_supabase_backup_payload(payload_root, manifest)
+            restore_preflight = inspect_backup_payload(payload_root, manifest)
         result = {
             "valid": True,
             "created_at": manifest.get("created_at"),
@@ -1147,6 +1148,7 @@ def verify_backup_route(
             "database_engine": info.get("database_engine"),
             "size_bytes": archive_details["size_bytes"],
             "sha256": archive_details["sha256"],
+            "restore_preflight": restore_preflight,
         }
         if storage_object_count is not None:
             result["storage_object_count"] = storage_object_count
@@ -1159,6 +1161,7 @@ def verify_backup_route(
             remote_temp.cleanup()
     log_event(db, request, user, "BACKUP_VERIFY", "backup", filename, new_value={
         "sha256": result["sha256"], "file_count": result["file_count"],
+        "restore_preflight": result["restore_preflight"]["status"],
     })
     db.commit()
     return result

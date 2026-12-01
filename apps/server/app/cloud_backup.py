@@ -16,6 +16,7 @@ from .backup_tool import (
     decrypt_backup,
     pack_backup,
     pg_env,
+    MAX_EXTRACTED_BYTES,
 )
 from .storage import REQUIRED_BUCKETS, StorageError, _validate_object_name
 
@@ -30,9 +31,13 @@ def cloud_backup_tools_available() -> bool:
     for executable in ("pg_dump", "pg_restore"):
         if not shutil.which(executable):
             return False
-        result = subprocess.run(
-            [executable, "--version"], check=False, capture_output=True, text=True
-        )
+        try:
+            result = subprocess.run(
+                [executable, "--version"], check=False, capture_output=True,
+                text=True, timeout=10,
+            )
+        except OSError:
+            return False
         match = re.search(r"\(PostgreSQL\)\s+(\d+)", result.stdout or result.stderr)
         if result.returncode != 0 or not match:
             return False
@@ -89,6 +94,7 @@ def _download_supabase_objects(storage_backend, database_url: str, payload: Path
         for item in objects
     ]
     entries = []
+    total_size = 0
     for item in objects:
         bucket = item["bucket"]
         name = item["name"]
@@ -98,6 +104,9 @@ def _download_supabase_objects(storage_backend, database_url: str, payload: Path
             raise RuntimeError(
                 f"Supabase object size changed during backup: {bucket}/{name}"
             )
+        total_size += len(content)
+        if total_size > MAX_EXTRACTED_BYTES:
+            raise RuntimeError("Supabase private Storage exceeds the maximum supported backup size")
         target = _object_file_path(root, bucket, name)
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as destination:
@@ -160,6 +169,9 @@ def create_supabase_backup(
     parsed = make_url(database_url)
     if parsed.get_backend_name() != "postgresql":
         raise ValueError("Supabase cloud backup requires PostgreSQL")
+    health_check = getattr(storage_backend, "check_health", None)
+    if callable(health_check):
+        health_check()
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -369,6 +381,9 @@ def restore_supabase_backup(
     with tempfile.TemporaryDirectory(prefix="vetmed-cloud-preflight-") as temp:
         preflight_manifest = decrypt_backup(path, passphrase, Path(temp))
         verify_supabase_backup_payload(Path(temp) / "payload", preflight_manifest)
+    health_check = getattr(storage_backend, "check_health", None)
+    if callable(health_check):
+        health_check()
     # Capture the complete current cloud state before the destructive operation.
     recovery = create_supabase_backup(path.parent, database_url, passphrase, storage_backend)
     try:

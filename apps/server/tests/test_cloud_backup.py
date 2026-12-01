@@ -127,3 +127,30 @@ def test_cloud_restore_reconciles_objects_and_removes_stale_files(tmp_path):
             b"%PDF-new-file", "application/pdf"
         )
     }
+
+
+def test_cloud_backup_tools_require_postgres_17_or_newer(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(cloud_backup.shutil, "which", lambda executable: f"/usr/bin/{executable}")
+    monkeypatch.setattr(
+        cloud_backup.subprocess,
+        "run",
+        lambda command, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=f"{command[0]} (PostgreSQL) 17.3",
+            stderr="",
+        ),
+    )
+    assert cloud_backup.cloud_backup_tools_available() is True
+
+    monkeypatch.setattr(
+        cloud_backup.subprocess,
+        "run",
+        lambda command, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=f"{command[0]} (PostgreSQL) 16.9",
+            stderr="",
+        ),
+    )
+    assert cloud_backup.cloud_backup_tools_available() is False

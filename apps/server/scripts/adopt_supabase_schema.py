@@ -56,10 +56,6 @@ _BASELINE_0014_INDEXES = {
 
 
 def include_current_0014_object(obj, name, type_, reflected, compare_to) -> bool:
-    if type_ == "table" and name in _POST_0014_TABLES:
-        # These tables are introduced only by migrations 0015-0018. The live
-        # Supabase baseline must be validated before Alembic is allowed to add them.
-        return False
     if type_ == "foreign_key_constraint":
         table_name = getattr(getattr(obj, "table", None), "name", None)
         columns = set(getattr(getattr(obj, "columns", None), "keys", lambda: [])())
@@ -70,6 +66,14 @@ def include_current_0014_object(obj, name, type_, reflected, compare_to) -> bool
             # from ORM metadata to avoid a forward reference in the frozen 0001 schema.
             return False
     return True
+
+
+def include_pre_sync_object(obj, name, type_, reflected, compare_to) -> bool:
+    if type_ == "table" and name in _POST_0014_TABLES:
+        # These tables are introduced only by migrations 0015-0018. Validate the
+        # existing schema first; Alembic adds the sync tables afterward.
+        return False
+    return include_current_0014_object(obj, name, type_, reflected, compare_to)
 
 
 def include_baseline_0013_object(obj, name, type_, reflected, compare_to) -> bool:
@@ -224,9 +228,12 @@ def validate_existing_cloud_schema(connection, current_revision: str | None = No
         "compare_type": True,
         "compare_server_default": True,
     }
-    context_options["include_object"] = (
-        include_baseline_0013_object if baseline_0013 else include_current_0014_object
-    )
+    if baseline_0013:
+        context_options["include_object"] = include_baseline_0013_object
+    elif pre_sync:
+        context_options["include_object"] = include_pre_sync_object
+    else:
+        context_options["include_object"] = include_current_0014_object
     context = MigrationContext.configure(connection, opts=context_options)
     diffs = compare_metadata(context, Base.metadata)
     for diff in blocking_schema_diffs(diffs):

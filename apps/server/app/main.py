@@ -21,7 +21,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, 
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import and_, case, func, inspect, or_, select, text as sql_text
+from sqlalchemy import and_, case, func, inspect, or_, select, text as sql_text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from .database import SessionLocal
@@ -47,7 +47,7 @@ from .models import (
     InventoryItem, InventoryDispense, InventoryReceipt, InventoryUnitConversion, SupplierCreditSettlement, SupplierReturn, SupplierReturnLine, StockMovement, ClinicProfile, Invoice, InvoiceItem, LoginAttempt,
     Owner, Payment, Pet, Prescription, ProcedureRecord, ProfilePhoto, User, UserPermission,
     UserProfilePhoto, Vaccination, Visit, VitalSign, SyncNode, SyncPeer, SyncInbox,
-    SyncOutbox, SyncCursor, SyncConflict,
+    SyncOutbox, SyncCursor, SyncConflict, SyncTombstone,
 )
 from .schemas import (
     AnesthesiaObservationIn, AnesthesiaRecordCreateIn, AnesthesiaRecordIn, AnesthesiaRecordOut, BootstrapIn, ClinicProfileUpdate, DiagnosisIn, DiagnosticTestIn, DischargeIn, FollowUpIn, HospitalizationIn,
@@ -458,6 +458,86 @@ def _sync_cursor_for_peer(db: Session, peer_node_uid: str, direction: str) -> Sy
         raise RuntimeError("Could not initialize the sync cursor for this peer")
     return cursor
 
+def _reset_sync_delivery_markers(db: Session, node_uid: str) -> None:
+    """Require a full replay when a new pull-capable peer joins or returns."""
+    db.execute(
+        update(SyncOutbox)
+        .where(SyncOutbox.source_node_uid == node_uid)
+        .values(published_at=None)
+    )
+    db.execute(
+        update(SyncTombstone)
+        .where(SyncTombstone.source_node_uid == node_uid)
+        .values(acknowledged_at=None)
+    )
+
+
+def _refresh_sync_delivery_markers(db: Session, node_uid: str) -> None:
+    """Mark events delivered only after every active pull peer has acknowledged them.
+
+    Each peer has its own monotonic push cursor. The global published marker is
+    only a summary; a newly registered/reactivated pull peer resets it so historical
+    events and deletion tombstones remain eligible for that peer's initial replay.
+    """
+    peer_cursors = db.execute(
+        select(SyncPeer.peer_node_uid, SyncCursor.last_event_id)
+        .outerjoin(
+            SyncCursor,
+            and_(
+                SyncCursor.peer_node_uid == SyncPeer.peer_node_uid,
+                SyncCursor.direction == "push",
+            ),
+        )
+        .where(
+            SyncPeer.is_active.is_(True),
+            SyncPeer.allow_pull.is_(True),
+        )
+    ).all()
+    if not peer_cursors:
+        return
+
+    # A missing cursor is treated as zero, never as an acknowledgement.
+    acknowledged_through = min(int(last_event_id or 0) for _peer_uid, last_event_id in peer_cursors)
+    if acknowledged_through <= 0:
+        return
+
+    now = utcnow()
+    db.execute(
+        update(SyncOutbox)
+        .where(
+            SyncOutbox.source_node_uid == node_uid,
+            SyncOutbox.id <= acknowledged_through,
+            SyncOutbox.published_at.is_(None),
+        )
+        .values(published_at=now)
+    )
+
+    acknowledged_tombstones = (
+        select(SyncTombstone.id)
+        .join(
+            SyncOutbox,
+            and_(
+                SyncOutbox.source_node_uid == SyncTombstone.source_node_uid,
+                SyncOutbox.entity_type == SyncTombstone.entity_type,
+                SyncOutbox.sync_uid == SyncTombstone.sync_uid,
+                SyncOutbox.revision == SyncTombstone.revision,
+            ),
+        )
+        .where(
+            SyncOutbox.source_node_uid == node_uid,
+            SyncOutbox.id <= acknowledged_through,
+            SyncOutbox.operation == "delete",
+        )
+    )
+    db.execute(
+        update(SyncTombstone)
+        .where(
+            SyncTombstone.id.in_(acknowledged_tombstones),
+            SyncTombstone.acknowledged_at.is_(None),
+        )
+        .values(acknowledged_at=now)
+    )
+
 
 @app.get("/api/sync/status")
 def sync_status(
@@ -471,10 +551,16 @@ def sync_status(
         select(func.count(SyncPeer.id)).where(SyncPeer.is_active.is_(True))
     ) or 0
     outbox_pending = db.scalar(
-        select(func.count(SyncOutbox.id)).where(SyncOutbox.published_at.is_(None))
+        select(func.count(SyncOutbox.id)).where(
+            SyncOutbox.source_node_uid == node.node_uid,
+            SyncOutbox.published_at.is_(None),
+        )
     ) or 0
     outbox_published = db.scalar(
-        select(func.count(SyncOutbox.id)).where(SyncOutbox.published_at.is_not(None))
+        select(func.count(SyncOutbox.id)).where(
+            SyncOutbox.source_node_uid == node.node_uid,
+            SyncOutbox.published_at.is_not(None),
+        )
     ) or 0
     open_conflicts = db.scalar(
         select(func.count(SyncConflict.id)).where(SyncConflict.status == "open")
@@ -485,7 +571,9 @@ def sync_status(
     ).all():
         if status_value in inbox_counts:
             inbox_counts[status_value] = int(count_value)
-    latest_outbox_at = db.scalar(select(func.max(SyncOutbox.occurred_at)))
+    latest_outbox_at = db.scalar(
+        select(func.max(SyncOutbox.occurred_at)).where(SyncOutbox.source_node_uid == node.node_uid)
+    )
     latest_peer_seen_at = db.scalar(select(func.max(SyncPeer.last_seen_at)))
     db.commit()
     return {
@@ -565,6 +653,9 @@ def create_sync_peer(
         )
         for direction in ("push", "pull")
     ])
+    if peer.allow_pull:
+        # This peer starts at cursor zero and must receive the complete history.
+        _reset_sync_delivery_markers(db, node.node_uid)
     log_event(
         db, request, user, "SYNC_PEER_CREATE", "sync_peer", payload.peer_node_uid,
         new_value={"display_name": peer.display_name, "allow_push": peer.allow_push, "allow_pull": peer.allow_pull},
@@ -593,8 +684,12 @@ def rotate_sync_peer_token(
     if not peer:
         raise HTTPException(404, "Sync peer not found")
     token = secrets.token_urlsafe(48)
+    was_active = peer.is_active
     peer.token_hash = token_digest(token)
     peer.is_active = True
+    if not was_active and peer.allow_pull:
+        node = get_sync_node_for_session(db)
+        _reset_sync_delivery_markers(db, node.node_uid)
     log_event(db, request, user, "SYNC_PEER_TOKEN_ROTATE", "sync_peer", peer_node_uid)
     db.commit()
     return {"peer_node_uid": peer_node_uid, "token": token, "token_display": "shown_once"}
@@ -615,6 +710,8 @@ def deactivate_sync_peer(
     if not peer:
         raise HTTPException(404, "Sync peer not found")
     peer.is_active = False
+    node = get_sync_node_for_session(db)
+    _refresh_sync_delivery_markers(db, node.node_uid)
     log_event(db, request, user, "SYNC_PEER_DEACTIVATE", "sync_peer", peer_node_uid)
     db.commit()
     return {"ok": True}
@@ -689,6 +786,7 @@ def acknowledge_sync_outbox(
         if not exists:
             raise HTTPException(409, "Sync acknowledgement does not match an exported event")
         cursor.last_event_id = payload.last_event_id
+    _refresh_sync_delivery_markers(db, node.node_uid)
     db.commit()
     return {"last_event_id": cursor.last_event_id}
 

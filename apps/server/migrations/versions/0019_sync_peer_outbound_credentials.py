@@ -1,13 +1,13 @@
 """Store encrypted outbound peer connection credentials.
 
-Revision ID: 0019_sync_peer_outbound_credentials
+Revision ID: 0019_sync_peer_creds
 Revises: 0018_cloud_sync_table_security
 """
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0019_sync_peer_outbound_credentials"
+revision = "0019_sync_peer_creds"
 down_revision = "0018_cloud_sync_table_security"
 branch_labels = None
 depends_on = None

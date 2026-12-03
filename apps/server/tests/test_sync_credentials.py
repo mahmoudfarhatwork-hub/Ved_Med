@@ -29,7 +29,7 @@ def test_outbound_peer_token_is_encrypted_and_round_trips(monkeypatch):
 
 def test_sync_token_encryption_fails_closed_without_key(monkeypatch):
     monkeypatch.delenv("VETMED_SYNC_CREDENTIAL_KEY", raising=False)
-    with pytest.raises(SyncCredentialKeyUnavailable):
+    with pytest.raises(SyncCredentialKeyUnavailable, match="sync encryption key"):
         encrypt_outbound_token("x" * 64)
 
 
@@ -114,4 +114,4 @@ def test_manager_cannot_save_peer_secret_without_encryption_key(client, admin_he
         json={"remote_base_url": "https://remote.example.invalid", "outbound_token": "x" * 64},
     )
     assert response.status_code == 503
-    assert "encryption key" in response.text.lower()
+    assert "sync encryption key" in response.text.lower()

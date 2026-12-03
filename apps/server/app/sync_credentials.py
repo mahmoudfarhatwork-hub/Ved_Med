@@ -18,13 +18,13 @@ def _fernet() -> Fernet:
     raw_key = os.getenv("VETMED_SYNC_CREDENTIAL_KEY", "").strip()
     if not raw_key:
         raise SyncCredentialKeyUnavailable(
-            "Sync credentials are unavailable until VETMED_SYNC_CREDENTIAL_KEY is configured."
+            "The sync encryption key (VETMED_SYNC_CREDENTIAL_KEY) is not configured."
         )
     try:
         return Fernet(raw_key.encode("ascii"))
     except (ValueError, UnicodeEncodeError) as exc:
         raise SyncCredentialKeyUnavailable(
-            "The configured sync credential encryption key is invalid."
+            "The configured sync encryption key is invalid."
         ) from exc
 
 

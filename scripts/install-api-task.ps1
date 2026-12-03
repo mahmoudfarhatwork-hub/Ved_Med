@@ -138,7 +138,7 @@ $Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $Ser
 $Action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $Arguments
 $Trigger = New-ScheduledTaskTrigger -AtStartup
 $Principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\LOCAL SERVICE' -LogonType ServiceAccount -RunLevel Limited
-$Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 2) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+$Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 2) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName 'VetMed API' -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Description 'Starts the local-first Vet med clinic API after Windows boots.' -Force | Out-Null
 Start-ScheduledTask -TaskName 'VetMed API'
 Start-Sleep -Seconds 4

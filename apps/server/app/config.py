@@ -32,6 +32,15 @@ def normalize_database_url(value: str) -> str:
 DATABASE_URL = normalize_database_url(
     os.getenv("VETMED_DATABASE_URL", f"sqlite:///{DATA_DIR / 'vetmed_dev.db'}")
 )
+
+
+def get_migration_database_url() -> str:
+    """Use a protected migration credential when supplied; otherwise retain the runtime URL for development/CI."""
+    configured = os.getenv("VETMED_MIGRATION_DATABASE_URL") or os.getenv("VETMED_DATABASE_URL")
+    return normalize_database_url(configured or f"sqlite:///{DATA_DIR / 'vetmed_dev.db'}")
+
+
+MIGRATION_DATABASE_URL = get_migration_database_url()
 BACKUP_STORAGE_BACKEND = os.getenv("VETMED_BACKUP_STORAGE_BACKEND", "local").strip().lower()
 if BACKUP_STORAGE_BACKEND not in {"local", "supabase", "s3", "disabled"}:
     raise RuntimeError("VETMED_BACKUP_STORAGE_BACKEND must be 'local', 'supabase', 's3', or 'disabled'")

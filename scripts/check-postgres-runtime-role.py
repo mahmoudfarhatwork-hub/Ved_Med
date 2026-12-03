@@ -67,7 +67,7 @@ def main() -> None:
                 "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}"
             ).format(sql.Identifier(role)))
             admin.execute(sql.SQL(
-                "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO {}"
+                "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}"
             ).format(sql.Identifier(role)))
             admin.execute(sql.SQL(
                 "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public "
@@ -75,7 +75,7 @@ def main() -> None:
             ).format(sql.Identifier(owner), sql.Identifier(role)))
             admin.execute(sql.SQL(
                 "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public "
-                "GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {}"
+                "GRANT USAGE, SELECT ON SEQUENCES TO {}"
             ).format(sql.Identifier(owner), sql.Identifier(role)))
 
             # A table created after default privileges are applied must be

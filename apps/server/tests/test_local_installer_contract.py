@@ -42,3 +42,26 @@ def test_local_setup_does_not_replace_a_partial_clinic_ca_automatically():
     assert "$certificatePresent -notcontains $true" in script
     assert "$certificatePresent -contains $false" in script
     assert "avoid silently replacing the clinic CA" in script
+
+
+def _join_clinic_script() -> str:
+    repository_root = Path(__file__).resolve().parents[3]
+    path = repository_root / "scripts" / "join-clinic.ps1"
+    return path.read_text(encoding="utf-8")
+
+
+def test_join_client_is_marked_ready_only_after_successful_api_probe():
+    script = _join_clinic_script()
+    assert "$apiReady = $false" in script
+    assert "$apiReady = $true" in script
+    assert "if ($Health.status -eq 'ready')" in script
+    assert "if ($apiReady)" in script
+    assert "[CONFIGURED - NOT VERIFIED]" in script
+    assert "exit 2" in script
+    assert script.index("if ($apiReady)") < script.index("[READY]")
+
+
+def test_local_setup_removes_sensitive_sql_file_even_when_psql_fails():
+    script = _first_run_script()
+    assert "try {\n    Invoke-Psql -Arguments" in script
+    assert "finally {\n    Remove-Item -LiteralPath $sqlFile -Force -ErrorAction SilentlyContinue\n}" in script

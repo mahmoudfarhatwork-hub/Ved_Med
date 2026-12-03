@@ -158,7 +158,9 @@ Set-RestrictedAcl -Path $SecretsRoot -Directory
 $service = Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue
 $superSecretFile = Join-Path $SecretsRoot 'postgres-superuser.secret'
 $serviceSecretFile = Join-Path $SecretsRoot 'postgres-service.secret'
-$appSecretFile = Join-Path $SecretsRoot 'database-app.secret'
+$appSecretFile = Join-Path $SecretsRoot 'database-app.secret' # Protected migration/owner credential; not used by the API runtime.
+$runtimeSecretFile = Join-Path $SecretsRoot 'database-runtime.secret'
+$migrationUrlSecretFile = Join-Path $SecretsRoot 'database-migration-url.secret'
 if (!$service) {
     $occupied = New-Object System.Net.Sockets.TcpClient
     try {
@@ -247,22 +249,34 @@ if (!(Test-Path $appSecretFile)) {
     [IO.File]::WriteAllText($appSecretFile, (New-Secret), [Text.Encoding]::ASCII)
     Set-RestrictedAcl -Path $appSecretFile
 }
-$appPassword = (Get-Content -LiteralPath $appSecretFile -Raw).Trim()
-if (!$appPassword) { throw 'The protected application database credential is empty.' }
+if (!(Test-Path $runtimeSecretFile)) {
+    [IO.File]::WriteAllText($runtimeSecretFile, (New-Secret), [Text.Encoding]::ASCII)
+    Set-RestrictedAcl -Path $runtimeSecretFile
+}
+$migrationPassword = (Get-Content -LiteralPath $appSecretFile -Raw).Trim()
+$runtimePassword = (Get-Content -LiteralPath $runtimeSecretFile -Raw).Trim()
+if (!$migrationPassword) { throw 'The protected migration database credential is empty.' }
+if (!$runtimePassword) { throw 'The protected runtime database credential is empty.' }
 $sqlFile = Join-Path $SecretsRoot 'configure-database.sql'
-$escapedAppPassword = $appPassword.Replace("'", "''")
+$escapedMigrationPassword = $migrationPassword.Replace("'", "''")
+$escapedRuntimePassword = $runtimePassword.Replace("'", "''")
 $sql = @'
-DO $$
+DO $
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vetmed') THEN
-        EXECUTE 'ALTER ROLE vetmed WITH LOGIN PASSWORD ' || quote_literal('__APP_PASSWORD__');
+        EXECUTE 'ALTER ROLE vetmed WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ' || quote_literal('__MIGRATION_PASSWORD__');
     ELSE
-        EXECUTE 'CREATE ROLE vetmed WITH LOGIN PASSWORD ' || quote_literal('__APP_PASSWORD__');
+        EXECUTE 'CREATE ROLE vetmed WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ' || quote_literal('__MIGRATION_PASSWORD__');
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vetmed_app') THEN
+        EXECUTE 'ALTER ROLE vetmed_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ' || quote_literal('__RUNTIME_PASSWORD__');
+    ELSE
+        EXECUTE 'CREATE ROLE vetmed_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ' || quote_literal('__RUNTIME_PASSWORD__');
     END IF;
 END
-$$;
+$;
 '@
-$sql = $sql.Replace('__APP_PASSWORD__', $escapedAppPassword)
+$sql = $sql.Replace('__MIGRATION_PASSWORD__', $escapedMigrationPassword).Replace('__RUNTIME_PASSWORD__', $escapedRuntimePassword)
 [IO.File]::WriteAllText($sqlFile, $sql, [Text.Encoding]::UTF8)
 Set-RestrictedAcl -Path $sqlFile
 try {
@@ -281,13 +295,53 @@ $dbOwner = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc "
 if ($LASTEXITCODE -ne 0 -or $dbOwner -cne 'vetmed') {
     throw "The existing Vet med database is not owned by the dedicated vetmed role. Setup stopped without changing its ownership (detected owner: $dbOwner)."
 }
-$env:PGPASSWORD = $appPassword
-$appConnection = (& $Psql -h 127.0.0.1 -p $PostgresPort -U vetmed -d vetmed -v ON_ERROR_STOP=1 -tAc 'SELECT current_user').Trim()
-$appConnectionExit = $LASTEXITCODE
-$env:PGPASSWORD = ''
-if ($appConnectionExit -ne 0 -or $appConnection -cne 'vetmed') {
-    throw 'The Vet med application database account could not connect to its own database.'
+$migrationDatabasePassword = [Uri]::EscapeDataString($migrationPassword)
+$migrationDatabaseUrl = "postgresql+psycopg://vetmed:$migrationDatabasePassword@127.0.0.1:$PostgresPort/vetmed"
+[IO.File]::WriteAllText($migrationUrlSecretFile, $migrationDatabaseUrl, [Text.Encoding]::ASCII)
+Set-RestrictedAcl -Path $migrationUrlSecretFile
+
+# Runtime gets DML privileges only. Schema ownership and all future migrations
+# remain with the protected vetmed migration role.
+$runtimeGrantsFile = Join-Path $SecretsRoot 'configure-runtime-grants.sql'
+$runtimeGrantsSql = @'
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT CONNECT ON DATABASE vetmed TO vetmed_app;
+GRANT USAGE ON SCHEMA public TO vetmed_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO vetmed_app;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO vetmed_app;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO vetmed_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE vetmed IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO vetmed_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE vetmed IN SCHEMA public
+    GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO vetmed_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE vetmed IN SCHEMA public
+    GRANT EXECUTE ON FUNCTIONS TO vetmed_app;
+'@
+[IO.File]::WriteAllText($runtimeGrantsFile, $runtimeGrantsSql, [Text.Encoding]::UTF8)
+Set-RestrictedAcl -Path $runtimeGrantsFile
+try {
+    $env:PGPASSWORD = $pgSuperPassword
+    Invoke-Psql -Arguments @('-h','127.0.0.1','-p',"$PostgresPort",'-U','postgres','-d','vetmed','-v','ON_ERROR_STOP=1','-f',$runtimeGrantsFile)
 }
+finally {
+    Remove-Item -LiteralPath $runtimeGrantsFile -Force -ErrorAction SilentlyContinue
+}
+
+$env:PGPASSWORD = $runtimePassword
+$appConnection = (& $Psql -h 127.0.0.1 -p $PostgresPort -U vetmed_app -d vetmed -v ON_ERROR_STOP=1 -tAc 'SELECT current_user').Trim()
+$appConnectionExit = $LASTEXITCODE
+$env:PGPASSWORD = $pgSuperPassword
+if ($appConnectionExit -ne 0 -or $appConnection -cne 'vetmed_app') {
+    throw 'The restricted Vet med runtime database account could not connect to its own database.'
+}
+$runtimeDdlExit = 0
+& $Psql -h 127.0.0.1 -p $PostgresPort -U vetmed_app -d vetmed -v ON_ERROR_STOP=1 -c 'CREATE TABLE public.vetmed_runtime_ddl_must_fail (id INTEGER)' *> $null
+$runtimeDdlExit = $LASTEXITCODE
+if ($runtimeDdlExit -eq 0) {
+    Invoke-Psql -Arguments @('-h','127.0.0.1','-p',"$PostgresPort",'-U','postgres','-d','vetmed','-c','DROP TABLE IF EXISTS public.vetmed_runtime_ddl_must_fail')
+    throw 'The Vet med runtime database account unexpectedly has CREATE privileges.'
+}
+$env:PGPASSWORD = ''
 
 Install-PythonRuntime
 Refresh-ProcessPath
@@ -305,10 +359,10 @@ if ($secondaryDrive) {
     New-Item -ItemType Directory -Force -Path $backupDirectory | Out-Null
 }
 
-$databasePassword = [Uri]::EscapeDataString($appPassword)
+$databasePassword = [Uri]::EscapeDataString($runtimePassword)
 $environmentLines = @(
     'VETMED_ENV=production',
-    "VETMED_DATABASE_URL=postgresql+psycopg://vetmed:$databasePassword@127.0.0.1:$PostgresPort/vetmed",
+    "VETMED_DATABASE_URL=postgresql+psycopg://vetmed_app:$databasePassword@127.0.0.1:$PostgresPort/vetmed",
     "VETMED_DATA_DIR=$DataRoot",
     'VETMED_STORAGE_BACKEND=local',
     "VETMED_BOOTSTRAP_TOKEN_FILE=$DataRoot\bootstrap.token"

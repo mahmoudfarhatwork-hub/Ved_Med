@@ -188,6 +188,9 @@ jobs:
       - name: Prepare PostgreSQL 17 schema
         working-directory: apps/server
         run: python -m alembic upgrade head
+      - name: Verify least-privilege PostgreSQL runtime role
+        working-directory: apps/server
+        run: python ../../scripts/check-postgres-runtime-role.py
       - name: Exercise encrypted PostgreSQL and attachment backup/restore
         working-directory: apps/server
         run: python ../../scripts/check-postgres-backup-restore.py

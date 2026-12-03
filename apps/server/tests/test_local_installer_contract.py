@@ -29,12 +29,21 @@ def test_local_setup_requires_postgresql_17_client_and_server():
     assert "[int]$serverVersionText -ge 180000" in script
 
 
-def test_local_setup_checks_application_database_owner_and_login():
+def test_local_setup_separates_database_owner_and_restricted_runtime_login():
     script = _first_run_script()
     assert "SELECT pg_get_userbyid(datdba)" in script
     assert "$dbOwner -cne 'vetmed'" in script
-    assert "-U vetmed -d vetmed" in script
+    assert "database-app.secret" in script
+    assert "database-runtime.secret" in script
+    assert "database-migration-url.secret" in script
+    assert "CREATE ROLE vetmed_app" in script
+    assert "NOINHERIT BYPASSRLS" in script
+    assert "vetmed_app WITH LOGIN" in script
+    assert "-U vetmed_app -d vetmed" in script
     assert "SELECT current_user" in script
+    assert "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES" in script
+    assert "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES" in script
+    assert "CREATE TABLE public.vetmed_runtime_ddl_must_fail" in script
 
 
 def test_local_setup_does_not_replace_a_partial_clinic_ca_automatically():
@@ -89,3 +98,52 @@ def test_api_service_has_scoped_file_permissions_and_cannot_read_ca_signing_key(
     assert "vetmed-root-ca.key.pem" in script
     assert '/deny "${ServiceSid}:R"' in script
     assert "VetMed API LocalService identity" in script
+
+
+def _run_api_service_script() -> str:
+    repository_root = Path(__file__).resolve().parents[3]
+    return (repository_root / "scripts" / "run-api-service.ps1").read_text(encoding="utf-8")
+
+
+def _restore_backup_script() -> str:
+    repository_root = Path(__file__).resolve().parents[3]
+    return (repository_root / "scripts" / "restore-backup.ps1").read_text(encoding="utf-8")
+
+
+def _main_api_script() -> str:
+    repository_root = Path(__file__).resolve().parents[3]
+    return (repository_root / "apps" / "server" / "app" / "main.py").read_text(encoding="utf-8")
+
+
+def test_migrations_use_protected_owner_credential_not_runtime_password():
+    task = _api_task_script()
+    assert task.startswith("#requires -RunAsAdministrator")
+    assert "database-migration-url.secret" in task
+    assert "$env:VETMED_MIGRATION_DATABASE_URL = $MigrationUrl" in task
+    assert "$Python -m alembic upgrade head" in task
+    assert "Refusing to run production database migrations as the runtime API user" in task
+
+
+def test_background_api_only_checks_schema_heads_and_never_applies_migrations():
+    script = _run_api_service_script()
+    assert "MigrationContext.configure(connection).get_current_heads()" in script
+    assert "ScriptDirectory.from_config(config).get_heads()" in script
+    assert "python -m alembic upgrade head" not in script
+    assert "Database schema is not current" in script
+
+
+def test_readiness_requires_current_schema_in_production():
+    script = _main_api_script()
+    assert "_assert_production_schema_current" in script
+    assert "MigrationContext.configure(db.connection()).get_current_heads()" in script
+    assert "if APP_ENV == \"production\":" in script
+    assert "database, schema or file storage unavailable" in script
+
+
+def test_destructive_restore_requires_admin_and_protected_migration_credential():
+    script = _restore_backup_script()
+    assert script.startswith("#requires -RunAsAdministrator")
+    assert "database-migration-url.secret" in script
+    assert "$env:VETMED_DATABASE_URL = $MigrationUrl" in script
+    assert "$Python -m app.backup_tool restore" in script
+    assert "restricted application account" in script

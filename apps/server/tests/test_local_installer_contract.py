@@ -169,10 +169,13 @@ def test_runtime_role_acceptance_runs_against_postgresql_17_ci_service():
 def test_alembic_online_and_offline_modes_use_migration_database_url():
     repository_root = Path(__file__).resolve().parents[3]
     script = (repository_root / "apps" / "server" / "migrations" / "env.py").read_text(encoding="utf-8")
-    assert "from app.config import MIGRATION_DATABASE_URL" in script
-    assert 'config.set_main_option("sqlalchemy.url", MIGRATION_DATABASE_URL.replace("%", "%%"))' in script
-    assert "context.configure(url=MIGRATION_DATABASE_URL" in script
+    assert "os.getenv(\"VETMED_MIGRATION_DATABASE_URL\")" in script
+    assert "os.getenv(\"VETMED_DATABASE_URL\")" in script
+    assert "config.get_main_option(\"sqlalchemy.url\")" in script
+    assert "normalize_database_url(migration_url)" in script
+    assert "context.configure(url=MIGRATION_DATABASE_URL" not in script
     assert "context.configure(url=DATABASE_URL" not in script
+    assert "config.set_main_option(\"sqlalchemy.url\", migration_url.replace(\"%\", \"%%\"))" in script
 
 
 def test_local_server_stops_existing_api_before_replacing_server_files():

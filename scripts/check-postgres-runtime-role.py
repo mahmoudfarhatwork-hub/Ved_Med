@@ -59,6 +59,10 @@ def main() -> None:
             )
             admin.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
             admin.execute(sql.SQL("GRANT USAGE, CREATE ON SCHEMA public TO {}").format(sql.Identifier(owner)))
+            admin.execute(sql.SQL("REVOKE CREATE ON SCHEMA public FROM {}").format(sql.Identifier(role)))
+            admin.execute(sql.SQL("REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM {}").format(sql.Identifier(role)))
+            admin.execute(sql.SQL("REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM {}").format(sql.Identifier(role)))
+            admin.execute(sql.SQL("REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM {}").format(sql.Identifier(role)))
             admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
                 sql.Identifier(parsed.database), sql.Identifier(role)
             ))
@@ -69,6 +73,18 @@ def main() -> None:
             admin.execute(sql.SQL(
                 "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}"
             ).format(sql.Identifier(role)))
+            admin.execute(sql.SQL(
+                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public "
+                "REVOKE ALL ON TABLES FROM {}"
+            ).format(sql.Identifier(owner), sql.Identifier(role)))
+            admin.execute(sql.SQL(
+                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public "
+                "REVOKE ALL ON SEQUENCES FROM {}"
+            ).format(sql.Identifier(owner), sql.Identifier(role)))
+            admin.execute(sql.SQL(
+                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public "
+                "REVOKE ALL ON FUNCTIONS FROM {}"
+            ).format(sql.Identifier(owner), sql.Identifier(role)))
             admin.execute(sql.SQL(
                 "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public "
                 "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {}"
@@ -92,11 +108,11 @@ def main() -> None:
                 if actual_role != role:
                     raise AssertionError(f"Connected as {actual_role}, expected {role}")
                 attributes = admin.execute(
-                    "SELECT rolsuper, rolcreatedb, rolcreaterole, rolbypassrls "
+                    "SELECT rolsuper, rolcreatedb, rolcreaterole, rolinherit, rolbypassrls "
                     "FROM pg_roles WHERE rolname = %s",
                     (role,),
                 ).fetchone()
-                if attributes != (False, False, False, True):
+                if attributes != (False, False, False, False, True):
                     raise AssertionError(f"Unexpected runtime role attributes: {attributes}")
 
                 rows = runtime.execute(

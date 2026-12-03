@@ -6,6 +6,26 @@ $Root = Split-Path -Parent $PSScriptRoot
 $Server = Join-Path $Root 'apps\server'
 $EnvPath = Join-Path $Root $EnvFile
 if (!(Test-Path $EnvPath)) { throw "Missing $EnvPath. Copy .env.example to apps/server/.env and set the database password." }
+
+# Stop the existing API before pip can replace libraries loaded by its process.
+$EarlyExistingTask = Get-ScheduledTask -TaskName 'VetMed API' -ErrorAction SilentlyContinue
+if ($EarlyExistingTask -and $EarlyExistingTask.State -eq 'Running') {
+  Write-Host 'Stopping VetMed API before updating Python dependencies...' -ForegroundColor Cyan
+  Stop-ScheduledTask -TaskName 'VetMed API'
+  $EarlyStopConfirmed = $false
+  for ($attempt = 1; $attempt -le 30; $attempt++) {
+    $CurrentTask = Get-ScheduledTask -TaskName 'VetMed API' -ErrorAction SilentlyContinue
+    if (!$CurrentTask -or $CurrentTask.State -ne 'Running') {
+      $EarlyStopConfirmed = $true
+      break
+    }
+    Start-Sleep -Seconds 1
+  }
+  if (!$EarlyStopConfirmed) {
+    throw 'The existing VetMed API did not stop within 30 seconds. Python dependencies were not updated.'
+  }
+}
+
 if (!(Get-Command py -ErrorAction SilentlyContinue)) { throw 'Install Python 3.12+ and enable the py launcher first.' }
 if (!(Test-Path (Join-Path $Server '.venv'))) { py -3 -m venv (Join-Path $Server '.venv') }
 $Python = Join-Path $Server '.venv\Scripts\python.exe'

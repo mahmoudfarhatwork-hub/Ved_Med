@@ -47,6 +47,9 @@ def test_local_setup_separates_database_owner_and_restricted_runtime_login():
     assert "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM vetmed_app" in script
     assert "GRANT EXECUTE ON ALL FUNCTIONS" not in script
     assert "CREATE TABLE public.vetmed_runtime_ddl_must_fail" in script
+    assert "permission denied for schema public" in script
+    assert "runtimeDdlOutput" in script
+    assert "range(180)" in script
 
 
 def test_local_setup_does_not_replace_a_partial_clinic_ca_automatically():

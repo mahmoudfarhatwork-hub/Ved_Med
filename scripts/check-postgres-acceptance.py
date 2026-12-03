@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 SERVER_SOURCE = Path(__file__).resolve().parents[1] / "apps" / "server"
 sys.path.insert(0, str(SERVER_SOURCE))
 
+from app.schema_guard import get_database_migration_heads, get_expected_migration_heads
 from app.models import (
     AuditEvent,
     CashbookEntry,
@@ -35,7 +36,6 @@ from app.models import (
     Visit,
 )
 
-EXPECTED_REVISION = "0018_cloud_sync_table_security"
 
 
 def require(condition: bool, message: str) -> None:
@@ -103,12 +103,11 @@ def main() -> None:
                 170000 <= server_version < 180000,
                 f"Expected PostgreSQL 17, received server_version_num={server_version}.",
             )
-            revision = connection.execute(
-                text("SELECT version_num FROM alembic_version")
-            ).scalar_one_or_none()
+            expected_heads = get_expected_migration_heads(SERVER_SOURCE)
+            current_heads = get_database_migration_heads(connection)
             require(
-                revision == EXPECTED_REVISION,
-                f"Expected Alembic head {EXPECTED_REVISION}, received {revision!r}.",
+                current_heads == expected_heads,
+                f"Expected Alembic heads {sorted(expected_heads)}, received {sorted(current_heads)}.",
             )
             required_tables = {
                 "users", "owners", "pets", "visits", "audit_events",
@@ -395,7 +394,7 @@ def main() -> None:
             require(conversion_rejected == 4, f"Expected 4 rejected package-unit definition mutations, received {conversion_rejected}.")
             session.rollback()
 
-        print("PostgreSQL 17 migration: PASS (Alembic head 0018_cloud_sync_table_security)")
+        print(f"PostgreSQL 17 migration: PASS (Alembic heads {sorted(get_expected_migration_heads(SERVER_SOURCE))})")
         print("PostgreSQL append-only guards: PASS (16 UPDATE/DELETE attempts rejected across 7 protected ledger tables)")
         print("PostgreSQL package-unit immutability: PASS (3 definition mutations rejected)")
         print("PostgreSQL acceptance: PASS")

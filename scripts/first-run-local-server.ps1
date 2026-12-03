@@ -407,7 +407,20 @@ if (!(Test-Path -LiteralPath $syncCredentialKeyFile -PathType Leaf)) {
     Set-RestrictedAcl -Path $syncCredentialKeyFile
 }
 $syncCredentialKey = (Get-Content -LiteralPath $syncCredentialKeyFile -Raw).Trim()
-if ($syncCredentialKey -notmatch '^[A-Za-z0-9_-]{43}=[IO.File]::WriteAllLines($EnvironmentFile, $environmentLines, (New-Object System.Text.UTF8Encoding($false)))
+if ($syncCredentialKey.Length -ne 44 -or !$syncCredentialKey.EndsWith('=')) {
+    throw 'The protected sync credential key has an invalid length or suffix.'
+}
+try {
+    $decodedSyncCredentialKey = [Convert]::FromBase64String($syncCredentialKey.Replace('-', '+').Replace('_', '/'))
+}
+catch {
+    throw 'The protected sync credential key is not valid URL-safe Base64.'
+}
+if ($decodedSyncCredentialKey.Length -ne 32) {
+    throw 'The protected sync credential key must decode to exactly 32 bytes.'
+}
+if ($backupDirectory) { $environmentLines += "VETMED_BACKUP_DIR=$backupDirectory" }
+[IO.File]::WriteAllLines($EnvironmentFile, $environmentLines, (New-Object System.Text.UTF8Encoding($false)))
 Set-RestrictedAcl -Path $EnvironmentFile
 
 $VenvPython = Join-Path $ServerRoot '.venv\Scripts\python.exe'

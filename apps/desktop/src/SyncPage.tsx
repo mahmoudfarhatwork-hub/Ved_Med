@@ -30,6 +30,10 @@ export default function SyncPage({canManage}:{canManage:boolean}) {
   const [allowPush,setAllowPush] = useState(true);
   const [allowPull,setAllowPull] = useState(true);
   const [oneTimeToken,setOneTimeToken] = useState('');
+  const [connectionPeerUid,setConnectionPeerUid] = useState('');
+  const [remoteBaseUrl,setRemoteBaseUrl] = useState('');
+  const [remoteToken,setRemoteToken] = useState('');
+
 
   async function load() {
     setLoading(true); setError('');
@@ -64,6 +68,49 @@ export default function SyncPage({canManage}:{canManage:boolean}) {
       setOneTimeToken(created.token);
       setMessage('تم إنشاء اعتماد الطرف. التوكن يظهر مرة واحدة فقط؛ انسخه واحفظه في إعداد آمن للطرف المقابل.');
       setPeerNodeUid(''); setDisplayName(''); setAllowPush(true); setAllowPull(true);
+      await load();
+    } catch(e) { setError((e as Error).message); }
+    finally { setSaving(false); }
+  }
+
+  function editConnection(peer:SyncPeer) {
+    setConnectionPeerUid(peer.peer_node_uid);
+    setRemoteBaseUrl(peer.remote_base_url || '');
+    setRemoteToken('');
+    setError('');
+    setMessage('');
+  }
+
+  async function saveConnection(event:FormEvent) {
+    event.preventDefault();
+    if (!canManage || !connectionPeerUid) return;
+    if (!remoteBaseUrl.trim() || !remoteToken.trim()) {
+      setError('أدخل عنوان HTTPS والتوكن الذي أصدره الطرف الآخر لهذه العقدة.');
+      return;
+    }
+    setSaving(true); setError(''); setMessage('');
+    try {
+      await api.configureSyncPeerConnection(connectionPeerUid,{
+        remote_base_url:remoteBaseUrl.trim(),
+        outbound_token:remoteToken.trim(),
+      });
+      setRemoteToken('');
+      setMessage('تم حفظ عنوان الطرف وتشفير التوكن داخل قاعدة البيانات. هذا لا يشغّل النقل التلقائي بعد.');
+      await load();
+    } catch(e) { setError((e as Error).message); }
+    finally { setSaving(false); }
+  }
+
+  async function clearConnection(peer:SyncPeer) {
+    if (!canManage || !peer.connection_configured || !window.confirm(`مسح بيانات الاتصال المحفوظة للطرف ${peer.display_name}؟`)) return;
+    setSaving(true); setError(''); setMessage('');
+    try {
+      await api.clearSyncPeerConnection(peer.peer_node_uid);
+      if (connectionPeerUid === peer.peer_node_uid) {
+        setRemoteBaseUrl('');
+        setRemoteToken('');
+      }
+      setMessage('تم حذف عنوان الاتصال والتوكن المشفر.');
       await load();
     } catch(e) { setError((e as Error).message); }
     finally { setSaving(false); }
@@ -145,17 +192,33 @@ export default function SyncPage({canManage}:{canManage:boolean}) {
         </div>
         <button type="submit" className="primary" disabled={saving}>{saving?'جارٍ إنشاء الاعتماد…':'＋ إضافة طرف موثوق'}</button>
       </form>}
-      {peers.length ? <div className="table-wrap" style={{marginTop:18}}><table><thead><tr><th>الطرف</th><th>UUID</th><th>الاتجاهات المسموحة</th><th>آخر اتصال</th><th>الحالة</th>{canManage && <th>إجراءات</th>}</tr></thead><tbody>
+      {peers.length ? <div className="table-wrap" style={{marginTop:18}}><table><thead><tr><th>الطرف</th><th>UUID</th><th>الاتجاهات المسموحة</th><th>آخر اتصال وارد</th><th>بيانات الاتصال الصادر</th><th>الحالة</th>{canManage && <th>إجراءات</th>}</tr></thead><tbody>
         {peers.map(peer=><tr key={peer.peer_node_uid}>
           <td><b>{peer.display_name}</b></td>
           <td><code className="code-pill" dir="ltr">{peer.peer_node_uid}</code></td>
           <td>{[peer.allow_push?'إرسال':'',peer.allow_pull?'سحب':''].filter(Boolean).join(' + ') || 'لا يوجد'}</td>
           <td>{dateLabel(peer.last_seen_at)}</td>
+          <td><span className={peer.connection_configured?'active-pill':'inactive-pill'}>{peer.connection_configured?'محفوظة ومشفرة':'غير مضبوط'}</span>{peer.remote_base_url && <small className="muted" dir="ltr" style={{display:'block'}}>{peer.remote_base_url}</small>}</td>
           <td><span className={peer.is_active?'active-pill':'inactive-pill'}>{peer.is_active?'نشط':'معطل'}</span></td>
-          {canManage && <td className="table-actions"><button type="button" className="text-button" disabled={saving} onClick={()=>void rotateToken(peer)}>تدوير المفتاح</button>{peer.is_active && <button type="button" className="danger-outline" disabled={saving} onClick={()=>void deactivatePeer(peer)}>تعطيل</button>}</td>}
+          {canManage && <td className="table-actions"><button type="button" className="text-button" disabled={saving} onClick={()=>editConnection(peer)}>إعداد الاتصال</button><button type="button" className="text-button" disabled={saving} onClick={()=>void rotateToken(peer)}>تدوير المفتاح</button>{peer.connection_configured && <button type="button" className="danger-outline" disabled={saving} onClick={()=>void clearConnection(peer)}>مسح الاتصال</button>}{peer.is_active && <button type="button" className="danger-outline" disabled={saving} onClick={()=>void deactivatePeer(peer)}>تعطيل</button>}</td>}
         </tr>)}
       </tbody></table></div> : <div className="empty-state compact"><p>لا توجد أجهزة أو خوادم موثوقة مسجلة بعد.</p></div>}
     </section>
+
+    {connectionPeerUid && <section className="panel">
+      <div className="panel-heading"><div><h2>إعداد الاتصال الصادر</h2><p className="muted">{peers.find(peer=>peer.peer_node_uid===connectionPeerUid)?.display_name || connectionPeerUid}</p></div><span className="status-pill">توكن مشفر</span></div>
+      <div className="notice" role="note">
+        أدخل التوكن الذي أنشأه الطرف الآخر لهذه العقدة، وليس التوكن الذي أصدرته أنت له. يُحفظ مشفرًا في قاعدة البيانات ولا يُعرض بعد الحفظ. إعداد الاتصال لا يعني أن عامل المزامنة التلقائي أصبح نشطًا.
+      </div>
+      <form className="form-stack" onSubmit={saveConnection}>
+        <label>عنوان API للطرف الآخر<input dir="ltr" type="url" value={remoteBaseUrl} onChange={e=>setRemoteBaseUrl(e.target.value)} placeholder="https://clinic-remote.example:8765" autoComplete="url"/></label>
+        <label>التوكن الصادر من الطرف الآخر<textarea dir="ltr" rows={3} value={remoteToken} onChange={e=>setRemoteToken(e.target.value)} placeholder="الصق التوكن الذي يظهر مرة واحدة على الخادم الآخر" autoComplete="off"/></label>
+        <div className="toolbar">
+          <button type="submit" className="primary" disabled={saving}>{saving?'جارٍ الحفظ…':'حفظ مشفر'}</button>
+          <button type="button" className="secondary" disabled={saving} onClick={()=>{setConnectionPeerUid('');setRemoteBaseUrl('');setRemoteToken('');}}>إغلاق</button>
+        </div>
+      </form>
+    </section>}
 
     {oneTimeToken && <section className="panel">
       <div className="panel-heading"><div><h2>مفتاح اتصال — يظهر مرة واحدة</h2><p className="muted">لن يعرض الخادم هذا المفتاح مرة أخرى؛ خزّنه بطريقة آمنة.</p></div><span className="status-pill">سري</span></div>

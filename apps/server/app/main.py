@@ -109,6 +109,16 @@ async def lifespan(application: FastAPI):
                 "ON users (is_primary_admin) WHERE is_primary_admin = TRUE"
             )
 
+        # create_all() does not evolve tables that already exist in local-first
+        # SQLite databases. Keep sync peer credential columns compatible without
+        # requiring a destructive reset or silently dropping registered peers.
+        peer_columns = {column["name"] for column in inspect(engine).get_columns("sync_peers")}
+        with engine.begin() as connection:
+            if "remote_base_url" not in peer_columns:
+                connection.exec_driver_sql("ALTER TABLE sync_peers ADD COLUMN remote_base_url VARCHAR(512)")
+            if "outbound_token_ciphertext" not in peer_columns:
+                connection.exec_driver_sql("ALTER TABLE sync_peers ADD COLUMN outbound_token_ciphertext TEXT")
+
         # Fail closed when a development database contains foreign-currency invoices.
         # Existing values are never relabeled as EGP without an audited FX conversion.
         with SessionLocal() as db:

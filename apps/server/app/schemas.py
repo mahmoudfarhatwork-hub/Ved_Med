@@ -997,6 +997,16 @@ class SyncPeerCreateIn(BaseModel):
         return self
 
 
+class SyncPeerConnectionIn(BaseModel):
+    remote_base_url: str = Field(min_length=8, max_length=512)
+    outbound_token: str = Field(min_length=32, max_length=512)
+
+    @field_validator("remote_base_url", "outbound_token", mode="before")
+    @classmethod
+    def strip_peer_connection_values(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
 class SyncEventIn(BaseModel):
     source_event_id: int = Field(ge=1)
     event_uid: str = Field(min_length=36, max_length=36)

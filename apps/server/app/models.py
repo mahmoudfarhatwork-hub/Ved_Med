@@ -798,6 +798,8 @@ class SyncPeer(Base):
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    remote_base_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    outbound_token_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class SyncCursor(Base):

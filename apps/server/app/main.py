@@ -354,6 +354,7 @@ def _assert_production_schema_current(db: Session) -> None:
     """Read-only schema guard: the runtime role must never apply migrations."""
     server_root = Path(__file__).resolve().parents[1]
     alembic_config = AlembicConfig(str(server_root / "alembic.ini"))
+    alembic_config.set_main_option("script_location", str(server_root / "migrations"))
     expected_heads = set(ScriptDirectory.from_config(alembic_config).get_heads())
     current_heads = set(MigrationContext.configure(db.connection()).get_current_heads())
     if current_heads != expected_heads:

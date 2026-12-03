@@ -42,7 +42,10 @@ def test_local_setup_separates_database_owner_and_restricted_runtime_login():
     assert "-U vetmed_app -d vetmed" in script
     assert "SELECT current_user" in script
     assert "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES" in script
-    assert "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES" in script
+    assert "GRANT USAGE, SELECT ON ALL SEQUENCES" in script
+    assert "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM vetmed_app" in script
+    assert "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM vetmed_app" in script
+    assert "GRANT EXECUTE ON ALL FUNCTIONS" not in script
     assert "CREATE TABLE public.vetmed_runtime_ddl_must_fail" in script
 
 
@@ -147,3 +150,14 @@ def test_destructive_restore_requires_admin_and_protected_migration_credential()
     assert "$env:VETMED_DATABASE_URL = $MigrationUrl" in script
     assert "$Python -m app.backup_tool restore" in script
     assert "restricted application account" in script
+
+
+def test_runtime_role_acceptance_runs_against_postgresql_17_ci_service():
+    repository_root = Path(__file__).resolve().parents[3]
+    script = (repository_root / "scripts" / "check-postgres-runtime-role.py").read_text(encoding="utf-8")
+    assert "BYPASSRLS" in script
+    assert "SELECT, INSERT, UPDATE, DELETE" in script
+    assert "CREATE TABLE" in script
+    assert "ALTER TABLE" in script
+    assert "pg_dump" in script
+    assert 'os.getenv("CI", "").lower() != "true"' in script

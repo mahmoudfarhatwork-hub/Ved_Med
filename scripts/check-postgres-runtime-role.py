@@ -12,7 +12,10 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'apps' / 'server'))
 
 import psycopg
 from psycopg import errors, sql
@@ -82,6 +85,7 @@ def main() -> None:
             ).format(sql.Identifier(table)))
             admin.execute(sql.SQL("ALTER TABLE public.{} ENABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
             admin.execute(sql.SQL("INSERT INTO public.{} (value) VALUES ('seed')").format(sql.Identifier(table)))
+            admin.commit()
 
             with psycopg.connect(runtime_url) as runtime:
                 actual_role = runtime.execute("SELECT current_user").fetchone()[0]

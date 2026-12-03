@@ -18,7 +18,7 @@ import psycopg
 from psycopg import errors, sql
 from sqlalchemy.engine import make_url
 
-from apps.server.app.config import DATABASE_URL
+from app.config import DATABASE_URL
 
 
 def main() -> None:
@@ -145,8 +145,7 @@ def main() -> None:
             with tempfile.TemporaryDirectory(prefix="vetmed-runtime-pg-dump-") as temp:
                 dump_path = Path(temp) / "runtime-role.dump"
                 env = os.environ.copy()
-                if parsed.password:
-                    env["PGPASSWORD"] = password
+                env["PGPASSWORD"] = password
                 args = [pg_dump]
                 if parsed.host:
                     args += ["--host", parsed.host]

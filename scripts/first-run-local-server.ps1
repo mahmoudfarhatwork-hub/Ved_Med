@@ -129,8 +129,8 @@ foreach ($path in $requiredSource) {
 New-Item -ItemType Directory -Force -Path $InstallRoot, $SecretsRoot, $DataRoot | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $InstallRoot 'apps') | Out-Null
 New-Item -ItemType Directory -Force -Path $ServerRoot, $ScriptsRoot | Out-Null
-# The Windows API runs as SYSTEM. Clinic records, uploaded medical files,
-# logs, and credentials are not directly readable by standard employee accounts.
+# The API runs under the restricted LocalService identity. Clinic records,
+# uploaded medical files, logs, and credentials are not readable by standard employees.
 Set-RestrictedAcl -Path $InstallRoot -Directory
 
 $SetupLog = Join-Path $InstallRoot 'setup.log'

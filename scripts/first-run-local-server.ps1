@@ -261,7 +261,7 @@ $sqlFile = Join-Path $SecretsRoot 'configure-database.sql'
 $escapedMigrationPassword = $migrationPassword.Replace("'", "''")
 $escapedRuntimePassword = $runtimePassword.Replace("'", "''")
 $sql = @'
-DO $
+DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vetmed') THEN
         EXECUTE 'ALTER ROLE vetmed WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ' || quote_literal('__MIGRATION_PASSWORD__');
@@ -274,7 +274,7 @@ BEGIN
         EXECUTE 'CREATE ROLE vetmed_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT BYPASSRLS PASSWORD ' || quote_literal('__RUNTIME_PASSWORD__');
     END IF;
 END
-$;
+$$;
 '@
 $sql = $sql.Replace('__MIGRATION_PASSWORD__', $escapedMigrationPassword).Replace('__RUNTIME_PASSWORD__', $escapedRuntimePassword)
 [IO.File]::WriteAllText($sqlFile, $sql, [Text.Encoding]::UTF8)

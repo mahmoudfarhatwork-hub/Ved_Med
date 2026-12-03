@@ -367,7 +367,10 @@ def main() -> None:
             missing_late_settlement = db.get(SupplierCreditSettlement, late_settlement_id)
             missing_late_cashbook = db.get(CashbookEntry, late_cashbook_id)
 
-            require(revision == "0018_cloud_sync_table_security", f"Restore changed Alembic revision: {revision!r}.")
+            require(
+                {revision} == expected_heads,
+                f"Restore changed Alembic revision: received {revision!r}, expected {sorted(expected_heads)}.",
+            )
             require(restored_owner is not None and restored_owner.id == owner_id, "Original owner row was not restored.")
             require(restored_owner.full_name == original_owner_name, "Owner field did not return to its backup value.")
             require(restored_pet is not None and restored_pet.id == pet_id, "Original patient row was not restored.")

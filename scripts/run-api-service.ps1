@@ -25,7 +25,9 @@ from sqlalchemy import create_engine, text
 from app.config import DATABASE_URL
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 last_error = None
-for attempt in range(60):
+attempt = 0
+while True:
+    attempt += 1
     try:
         with engine.connect() as connection:
             connection.execute(text('SELECT 1'))
@@ -34,10 +36,9 @@ for attempt in range(60):
         sys.exit(0)
     except Exception as exc:
         last_error = exc
+        if attempt == 1 or attempt % 12 == 0:
+            print(f'Waiting for PostgreSQL (attempt {attempt}): {last_error}', file=sys.stderr, flush=True)
         time.sleep(5)
-engine.dispose()
-print(f'PostgreSQL did not become ready within 5 minutes: {last_error}', file=sys.stderr)
-sys.exit(1)
 '@
 & $Python -c $WaitForDb *>> $LogFile
 if ($LASTEXITCODE -ne 0) { throw "PostgreSQL is unavailable. Inspect $LogFile" }

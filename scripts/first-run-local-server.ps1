@@ -305,6 +305,7 @@ Set-RestrictedAcl -Path $migrationUrlSecretFile
 $runtimeGrantsFile = Join-Path $SecretsRoot 'configure-runtime-grants.sql'
 $runtimeGrantsSql = @'
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA public TO vetmed;
 GRANT CONNECT ON DATABASE vetmed TO vetmed_app;
 GRANT USAGE ON SCHEMA public TO vetmed_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO vetmed_app;
@@ -335,9 +336,11 @@ if ($appConnectionExit -ne 0 -or $appConnection -cne 'vetmed_app') {
     throw 'The restricted Vet med runtime database account could not connect to its own database.'
 }
 $runtimeDdlExit = 0
+$env:PGPASSWORD = $runtimePassword
 & $Psql -h 127.0.0.1 -p $PostgresPort -U vetmed_app -d vetmed -v ON_ERROR_STOP=1 -c 'CREATE TABLE public.vetmed_runtime_ddl_must_fail (id INTEGER)' *> $null
 $runtimeDdlExit = $LASTEXITCODE
 if ($runtimeDdlExit -eq 0) {
+    $env:PGPASSWORD = $pgSuperPassword
     Invoke-Psql -Arguments @('-h','127.0.0.1','-p',"$PostgresPort",'-U','postgres','-d','vetmed','-c','DROP TABLE IF EXISTS public.vetmed_runtime_ddl_must_fail')
     throw 'The Vet med runtime database account unexpectedly has CREATE privileges.'
 }

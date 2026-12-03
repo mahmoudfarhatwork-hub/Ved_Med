@@ -170,3 +170,27 @@ def test_alembic_online_and_offline_modes_use_migration_database_url():
     assert 'config.set_main_option("sqlalchemy.url", MIGRATION_DATABASE_URL.replace("%", "%%"))' in script
     assert "context.configure(url=MIGRATION_DATABASE_URL" in script
     assert "context.configure(url=DATABASE_URL" not in script
+
+
+def test_local_server_stops_existing_api_before_replacing_server_files():
+    script = _first_run_script()
+    stop = script.index("Stop-ScheduledTask -TaskName 'VetMed API'")
+    copy = script.index("Copy-Item -Path (Join-Path $PackageRoot 'apps\\server\\*')")
+    assert stop < copy
+    assert "The existing VetMed API did not stop within 30 seconds" in script
+
+
+def test_api_update_stops_running_task_before_updating_python_dependencies():
+    script = _api_task_script()
+    stop = script.index("Stop-ScheduledTask -TaskName 'VetMed API'")
+    pip = script.index("& $Python -m pip install --upgrade pip")
+    assert stop < pip
+    assert "Python dependencies were not updated" in script
+
+
+def test_api_startup_waits_for_database_and_scheduler_retries_process_failures():
+    service = _run_api_service_script()
+    task = _api_task_script()
+    assert "while True:" in service
+    assert "time.sleep(5)" in service
+    assert "-RestartCount 999" in task

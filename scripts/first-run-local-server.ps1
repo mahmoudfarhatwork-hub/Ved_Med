@@ -149,6 +149,25 @@ catch {
     throw "Could not open the protected setup log at ${SetupLog}: $($_.Exception.Message)"
 }
 
+# Stop the existing API before replacing runtime files or resetting ACLs.
+$ExistingApiTask = Get-ScheduledTask -TaskName 'VetMed API' -ErrorAction SilentlyContinue
+if ($ExistingApiTask -and $ExistingApiTask.State -eq 'Running') {
+    Write-Host '[Vet med] Stopping the API before updating server files...' -ForegroundColor Cyan
+    Stop-ScheduledTask -TaskName 'VetMed API'
+    $ApiStopped = $false
+    for ($attempt = 1; $attempt -le 30; $attempt++) {
+        $CurrentApiTask = Get-ScheduledTask -TaskName 'VetMed API' -ErrorAction SilentlyContinue
+        if (!$CurrentApiTask -or $CurrentApiTask.State -ne 'Running') {
+            $ApiStopped = $true
+            break
+        }
+        Start-Sleep -Seconds 1
+    }
+    if (!$ApiStopped) {
+        throw 'The existing VetMed API did not stop within 30 seconds. Server files were not replaced.'
+    }
+}
+
 Copy-Item -Path (Join-Path $PackageRoot 'apps\server\*') -Destination $ServerRoot -Recurse -Force
 Copy-Item -Path (Join-Path $PackageRoot 'scripts\*') -Destination $ScriptsRoot -Recurse -Force
 Set-RestrictedAcl -Path $SecretsRoot -Directory

@@ -129,8 +129,8 @@ def test_migrations_use_protected_owner_credential_not_runtime_password():
 
 def test_background_api_only_checks_schema_heads_and_never_applies_migrations():
     script = _run_api_service_script()
-    assert "MigrationContext.configure(connection).get_current_heads()" in script
-    assert "ScriptDirectory.from_config(config).get_heads()" in script
+    assert "assert_database_schema_current(connection, Path.cwd())" in script
+    assert "app.schema_guard" in script
     assert "python -m alembic upgrade head" not in script
     assert "Database schema is not current" in script
 
@@ -138,7 +138,7 @@ def test_background_api_only_checks_schema_heads_and_never_applies_migrations():
 def test_readiness_requires_current_schema_in_production():
     script = _main_api_script()
     assert "_assert_production_schema_current" in script
-    assert "MigrationContext.configure(db.connection()).get_current_heads()" in script
+    assert "assert_database_schema_current(db.connection(), server_root)" in script
     assert "if APP_ENV == \"production\":" in script
     assert "database, schema or file storage unavailable" in script
 

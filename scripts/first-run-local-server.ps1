@@ -363,12 +363,15 @@ if ($appConnectionExit -ne 0 -or $appConnection -cne 'vetmed_app') {
 }
 $runtimeDdlExit = 0
 $env:PGPASSWORD = $runtimePassword
-& $Psql -h 127.0.0.1 -p $PostgresPort -U vetmed_app -d vetmed -v ON_ERROR_STOP=1 -c 'CREATE TABLE public.vetmed_runtime_ddl_must_fail (id INTEGER)' *> $null
+$runtimeDdlOutput = & $Psql -h 127.0.0.1 -p $PostgresPort -U vetmed_app -d vetmed -v ON_ERROR_STOP=1 -c 'CREATE TABLE public.vetmed_runtime_ddl_must_fail (id INTEGER)' 2>&1
 $runtimeDdlExit = $LASTEXITCODE
 if ($runtimeDdlExit -eq 0) {
     $env:PGPASSWORD = $pgSuperPassword
     Invoke-Psql -Arguments @('-h','127.0.0.1','-p',"$PostgresPort",'-U','postgres','-d','vetmed','-c','DROP TABLE IF EXISTS public.vetmed_runtime_ddl_must_fail')
     throw 'The Vet med runtime database account unexpectedly has CREATE privileges.'
+}
+if (($runtimeDdlOutput -join [Environment]::NewLine) -notmatch 'permission denied for schema public') {
+    throw "The runtime DDL denial was not caused by the expected schema privilege boundary: $($runtimeDdlOutput -join ' ')"
 }
 $env:PGPASSWORD = ''
 
@@ -505,7 +508,7 @@ import json, ssl, sys, time, urllib.request
 url = "https://vetmed.local:8765/health/ready"
 context = ssl.create_default_context()
 last = None
-for _ in range(60):
+for _ in range(180):
     try:
         with urllib.request.urlopen(url, timeout=3, context=context) as response:
             body = json.loads(response.read().decode("utf-8"))
@@ -516,7 +519,7 @@ for _ in range(60):
     except Exception as exc:
         last = f"{type(exc).__name__}: {exc}"
     time.sleep(2)
-print(f"Local API did not become ready: {last}", file=sys.stderr)
+print(f"Local API did not become ready after a 6-minute probe: {last}", file=sys.stderr)
 raise SystemExit(1)
 '@
 & $VenvPython -c $probe

@@ -42,9 +42,9 @@ if ($ExistingTask -and $ExistingTask.State -eq 'Running') {
   }
 }
 
-# The in-app backup target must be explicitly configured and accessible to the
-# LocalSystem account used by Task Scheduler. Never create a silent fallback on
-# the Windows system drive.
+# The in-app backup target must be explicitly configured and writable by the
+# restricted LocalService API identity. Never create a silent fallback on the
+# Windows system drive.
 if ($env:VETMED_BACKUP_DIR) {
   try { $BackupDir = [IO.Path]::GetFullPath($env:VETMED_BACKUP_DIR) }
   catch { throw "Invalid VETMED_BACKUP_DIR: $($env:VETMED_BACKUP_DIR)" }
@@ -59,19 +59,37 @@ if ($env:VETMED_BACKUP_DIR) {
     if (!$BackupDrive.IsReady) { throw "Backup drive $BackupDriveRoot is not ready. Connect it before installing the API task." }
   }
   New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
-  & icacls.exe $BackupDir /grant '*S-1-5-18:(OI)(CI)M' /T /C | Out-Null
+  & icacls.exe $BackupDir /grant '*S-1-5-19:(OI)(CI)M' /T /C | Out-Null
   if ($LASTEXITCODE -ne 0) {
-    Write-Warning 'Could not change backup-folder ACLs. Confirm that LocalSystem can write to VETMED_BACKUP_DIR; exFAT/removable filesystems may not support Windows ACLs.'
+    Write-Warning 'Could not grant the VetMed API LocalService identity access to the backup folder. Confirm that LocalService can write to VETMED_BACKUP_DIR; exFAT/removable filesystems may not support Windows ACLs.'
   }
 } else {
   Write-Warning 'VETMED_BACKUP_DIR is not configured. In-app backup creation remains disabled until a separate backup destination is configured and the API task is restarted.'
 }
 
-# Scheduled task runs as LocalSystem: read/execute application files and modify only data/log files.
-& icacls.exe $Server /grant '*S-1-5-18:(OI)(CI)RX' /T /C | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Could not grant the service account read access to the server files.' }
-& icacls.exe $DataDir /grant '*S-1-5-18:(OI)(CI)M' /T /C | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Could not grant the service account write access to the data directory.' }
+# Run the API as the built-in, non-administrative LocalService identity rather
+# than LocalSystem. Grant it only path traversal, read/execute on program files,
+# and modify access to clinic data/logs and the configured backup destination.
+$ServiceSid = '*S-1-5-19' # NT AUTHORITY\LOCAL SERVICE
+$AppsRoot = Join-Path $Root 'apps'
+foreach ($Directory in @($Root, $AppsRoot)) {
+  & icacls.exe $Directory /grant "${ServiceSid}:(RX)" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Could not grant LocalService directory traversal access to $Directory." }
+}
+& icacls.exe $Server /grant "${ServiceSid}:(OI)(CI)RX" /T /C | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not grant LocalService read access to the server files.' }
+& icacls.exe $PSScriptRoot /grant "${ServiceSid}:(OI)(CI)RX" /T /C | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not grant LocalService read access to the service scripts.' }
+& icacls.exe $DataDir /grant "${ServiceSid}:(OI)(CI)M" /T /C | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not grant LocalService write access to the clinic data and log directory.' }
+
+# The API needs the TLS server key, but must never be able to read the clinic
+# CA signing key. An explicit deny overrides the broader server read grant.
+$CaPrivateKey = Join-Path $Server 'certs\vetmed-root-ca.key.pem'
+if (Test-Path -LiteralPath $CaPrivateKey -PathType Leaf) {
+  & icacls.exe $CaPrivateKey /deny "${ServiceSid}:R" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Could not keep the clinic CA signing key inaccessible to the API service identity.' }
+}
 
 Set-Location $Server
 & $Python -m alembic upgrade head
@@ -80,7 +98,7 @@ $ServiceScript = Join-Path $PSScriptRoot 'run-api-service.ps1'
 $Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $ServiceScript + '" -EnvFile "' + $EnvFile + '"'
 $Action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $Arguments
 $Trigger = New-ScheduledTaskTrigger -AtStartup
-$Principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+$Principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\LOCAL SERVICE' -LogonType ServiceAccount -RunLevel Limited
 $Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 2) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName 'VetMed API' -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Description 'Starts the local-first Vet med clinic API after Windows boots.' -Force | Out-Null
 Start-ScheduledTask -TaskName 'VetMed API'

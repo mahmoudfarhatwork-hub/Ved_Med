@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from alembic.config import Config as AlembicConfig
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 import secrets
 import hashlib
 import json
@@ -347,13 +350,27 @@ def health():
     return {"status": "ok", "service": "vetmed-api", "version": app.version}
 
 
+def _assert_production_schema_current(db: Session) -> None:
+    """Read-only schema guard: the runtime role must never apply migrations."""
+    server_root = Path(__file__).resolve().parents[1]
+    alembic_config = AlembicConfig(str(server_root / "alembic.ini"))
+    expected_heads = set(ScriptDirectory.from_config(alembic_config).get_heads())
+    current_heads = set(MigrationContext.configure(db.connection()).get_current_heads())
+    if current_heads != expected_heads:
+        raise RuntimeError(
+            f"Database schema is not current (current={sorted(current_heads)}, expected={sorted(expected_heads)})"
+        )
+
+
 @app.get("/health/ready")
 def readiness():
-    """Readiness probe: verify the configured database and selected file store."""
+    """Readiness probe: verify DB, current schema and selected file store."""
     session_factory = getattr(app.state, "test_session_factory", SessionLocal)
     try:
         with session_factory() as db:
             db.execute(sql_text("SELECT 1"))
+            if APP_ENV == "production":
+                _assert_production_schema_current(db)
         storage = get_storage_backend()
         storage.check_health()
         if BACKUP_STORAGE_BACKEND == "s3":
@@ -365,7 +382,7 @@ def readiness():
             # service, but use a dedicated bucket separate from patient files.
             _get_supabase_backup_store().check_read_health()
     except Exception:
-        raise HTTPException(503, "Vet med is not ready: database or file storage unavailable")
+        raise HTTPException(503, "Vet med is not ready: database, schema or file storage unavailable")
     storage_status = "writable" if storage.is_local else "connected"
     return {
         "status": "ready", "service": "vetmed-api", "version": app.version,

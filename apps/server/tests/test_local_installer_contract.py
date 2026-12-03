@@ -161,3 +161,12 @@ def test_runtime_role_acceptance_runs_against_postgresql_17_ci_service():
     assert "ALTER TABLE" in script
     assert "pg_dump" in script
     assert 'os.getenv("CI", "").lower() != "true"' in script
+
+
+def test_alembic_online_and_offline_modes_use_migration_database_url():
+    repository_root = Path(__file__).resolve().parents[3]
+    script = (repository_root / "apps" / "server" / "migrations" / "env.py").read_text(encoding="utf-8")
+    assert "from app.config import MIGRATION_DATABASE_URL" in script
+    assert 'config.set_main_option("sqlalchemy.url", MIGRATION_DATABASE_URL.replace("%", "%%"))' in script
+    assert "context.configure(url=MIGRATION_DATABASE_URL" in script
+    assert "context.configure(url=DATABASE_URL" not in script

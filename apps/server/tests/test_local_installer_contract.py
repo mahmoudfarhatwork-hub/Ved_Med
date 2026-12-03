@@ -173,6 +173,7 @@ def test_alembic_online_and_offline_modes_use_migration_database_url():
     assert "os.getenv(\"VETMED_DATABASE_URL\")" in script
     assert "config.get_main_option(\"sqlalchemy.url\")" in script
     assert "normalize_database_url(migration_url)" in script
+    assert "context.configure(url=migration_url" in script
     assert "context.configure(url=MIGRATION_DATABASE_URL" not in script
     assert "context.configure(url=DATABASE_URL" not in script
     assert "config.set_main_option(\"sqlalchemy.url\", migration_url.replace(\"%\", \"%%\"))" in script

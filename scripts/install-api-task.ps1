@@ -1,3 +1,4 @@
+#requires -RunAsAdministrator
 # Run once from an elevated PowerShell window on the clinic server PC.
 param([string]$EnvFile = 'apps/server/.env')
 $ErrorActionPreference = 'Stop'
@@ -92,8 +93,26 @@ if (Test-Path -LiteralPath $CaPrivateKey -PathType Leaf) {
 }
 
 Set-Location $Server
-& $Python -m alembic upgrade head
-if ($LASTEXITCODE -ne 0) { throw 'Database migration failed. Check PostgreSQL connectivity and credentials.' }
+$MigrationSecretFile = Join-Path (Join-Path $Root 'secrets') 'database-migration-url.secret'
+if (Test-Path -LiteralPath $MigrationSecretFile -PathType Leaf) {
+  $MigrationUrl = (Get-Content -LiteralPath $MigrationSecretFile -Raw).Trim()
+  if (!$MigrationUrl.StartsWith('postgresql')) { throw 'The protected migration database URL is invalid.' }
+  $PreviousMigrationUrl = $env:VETMED_MIGRATION_DATABASE_URL
+  try {
+    $env:VETMED_MIGRATION_DATABASE_URL = $MigrationUrl
+    & $Python -m alembic upgrade head
+    if ($LASTEXITCODE -ne 0) { throw 'Database migration failed using the protected migration credential.' }
+  }
+  finally {
+    $env:VETMED_MIGRATION_DATABASE_URL = $PreviousMigrationUrl
+    $MigrationUrl = $null
+  }
+} elseif ($env:VETMED_ENV -eq 'production') {
+  throw 'The protected migration credential is missing. Refusing to run production database migrations as the runtime API user.'
+} else {
+  & $Python -m alembic upgrade head
+  if ($LASTEXITCODE -ne 0) { throw 'Database migration failed. Check PostgreSQL connectivity and credentials.' }
+}
 $ServiceScript = Join-Path $PSScriptRoot 'run-api-service.ps1'
 $Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $ServiceScript + '" -EnvFile "' + $EnvFile + '"'
 $Action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $Arguments

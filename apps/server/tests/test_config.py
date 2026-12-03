@@ -27,3 +27,20 @@ def test_normalize_database_url_preserves_stronger_tls_and_non_supabase_urls():
         "@localhost:5432/db"
     )
     assert normalize_database_url("sqlite:///vetmed.db") == "sqlite:///vetmed.db"
+
+
+
+def test_migration_url_prefers_protected_migration_credential(monkeypatch):
+    from app.config import get_migration_database_url
+
+    monkeypatch.setenv("VETMED_DATABASE_URL", "postgresql://runtime:runtime-pass@localhost:55432/vetmed")
+    monkeypatch.setenv("VETMED_MIGRATION_DATABASE_URL", "postgresql://migrator:migration-pass@localhost:55432/vetmed")
+    assert get_migration_database_url() == "postgresql+psycopg://migrator:migration-pass@localhost:55432/vetmed"
+
+
+def test_migration_url_falls_back_to_runtime_url_for_development_and_ci(monkeypatch):
+    from app.config import get_migration_database_url
+
+    monkeypatch.setenv("VETMED_DATABASE_URL", "postgresql://runtime:runtime-pass@localhost:55432/vetmed")
+    monkeypatch.delenv("VETMED_MIGRATION_DATABASE_URL", raising=False)
+    assert get_migration_database_url() == "postgresql+psycopg://runtime:runtime-pass@localhost:55432/vetmed"

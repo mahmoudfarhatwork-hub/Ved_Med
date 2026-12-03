@@ -48,7 +48,7 @@
 .\scripts\install-local-server.ps1
 ```
 
-السكريبت افتراضيًا يشغّل PostgreSQL 17 عبر Docker Compose، ينتظر جاهزية قاعدة البيانات، ثم يجهّز Python والمتطلبات، وينفذ Alembic migrations، ويسجل API في Windows Task Scheduler باسم `VetMed API` ليعمل عند إقلاع Windows. بعد تسجيل المهمة ينتظر السكريبت حتى 120 ثانية لعنوان `/health/ready`؛ ولا يعلن النجاح إلا بعد التحقق من اتصال PostgreSQL وصحة backend التخزين. عند إعادة تشغيل التثبيت، يوقف `install-api-task.ps1` مهمة VetMed API القديمة قبل الترحيلات. لا يفتح السكريبت منفذ الشبكة ولا ينشئ المدير الأول تلقائيًا.
+السكريبت افتراضيًا يشغّل PostgreSQL 17 عبر Docker Compose، ينتظر جاهزية قاعدة البيانات، ثم يجهّز Python والمتطلبات، وينفذ Alembic migrations، ويسجل API في Windows Task Scheduler باسم `VetMed API` ليعمل عند إقلاع Windows بحساب `NT AUTHORITY\\LOCAL SERVICE` غير الإداري، مع صلاحيات قراءة ملفات البرنامج وكتابة مجلد البيانات فقط. لا يحصل حساب التشغيل على حق قراءة مفتاح CA الخاص. بعد تسجيل المهمة ينتظر السكريبت حتى 120 ثانية لعنوان `/health/ready`؛ ولا يعلن النجاح إلا بعد التحقق من اتصال PostgreSQL وصحة backend التخزين. عند إعادة تشغيل التثبيت، يوقف `install-api-task.ps1` مهمة VetMed API القديمة قبل الترحيلات. لا يفتح السكريبت منفذ الشبكة ولا ينشئ المدير الأول تلقائيًا.
 
 إذا كان لديك PostgreSQL 17 مُدار مسبقًا بدل Docker، استخدم:
 

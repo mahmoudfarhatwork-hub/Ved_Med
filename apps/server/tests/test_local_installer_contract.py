@@ -65,3 +65,26 @@ def test_local_setup_removes_sensitive_sql_file_even_when_psql_fails():
     script = _first_run_script()
     assert "try {\n    Invoke-Psql -Arguments" in script
     assert "finally {\n    Remove-Item -LiteralPath $sqlFile -Force -ErrorAction SilentlyContinue\n}" in script
+
+
+def _api_task_script() -> str:
+    repository_root = Path(__file__).resolve().parents[3]
+    path = repository_root / "scripts" / "install-api-task.ps1"
+    return path.read_text(encoding="utf-8")
+
+
+def test_local_api_task_uses_restricted_local_service_not_localsystem():
+    script = _api_task_script()
+    assert "$ServiceSid = '*S-1-5-19'" in script
+    assert "NT AUTHORITY\\LOCAL SERVICE" in script
+    assert "-RunLevel Limited" in script
+    assert "LocalSystem" not in script
+
+
+def test_api_service_has_scoped_file_permissions_and_cannot_read_ca_signing_key():
+    script = _api_task_script()
+    assert '$Server /grant "${ServiceSid}:(OI)(CI)RX"' in script
+    assert '$DataDir /grant "${ServiceSid}:(OI)(CI)M"' in script
+    assert "vetmed-root-ca.key.pem" in script
+    assert '/deny "${ServiceSid}:R"' in script
+    assert "VetMed API LocalService identity" in script

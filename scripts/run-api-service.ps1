@@ -42,26 +42,16 @@ sys.exit(1)
 & $Python -c $WaitForDb *>> $LogFile
 if ($LASTEXITCODE -ne 0) { throw "PostgreSQL is unavailable. Inspect $LogFile" }
 $SchemaProbe = @'
-import sys
-from alembic.config import Config
-from alembic.runtime.migration import MigrationContext
-from alembic.script import ScriptDirectory
 from pathlib import Path
 from sqlalchemy import create_engine
 from app.config import DATABASE_URL
-config = Config("alembic.ini")
-config.set_main_option("script_location", str(Path.cwd() / "migrations"))
-scripts = ScriptDirectory.from_config(config)
+from app.schema_guard import assert_database_schema_current
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 try:
     with engine.connect() as connection:
-        current = set(MigrationContext.configure(connection).get_current_heads())
-    expected = set(scripts.get_heads())
+        assert_database_schema_current(connection, Path.cwd())
 finally:
     engine.dispose()
-if current != expected:
-    print(f"Database schema is not current. Current heads={sorted(current)}, expected heads={sorted(expected)}", file=sys.stderr)
-    raise SystemExit(2)
 print("Database schema is current.")
 '@
 & $Python -c $SchemaProbe *>> $LogFile

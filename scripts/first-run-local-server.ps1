@@ -407,7 +407,290 @@ if (!(Test-Path -LiteralPath $syncCredentialKeyFile -PathType Leaf)) {
     Set-RestrictedAcl -Path $syncCredentialKeyFile
 }
 $syncCredentialKey = (Get-Content -LiteralPath $syncCredentialKeyFile -Raw).Trim()
-if ($syncCredentialKey -notmatch '^[A-Za-z0-9_-]{43}=
+if ($syncCredentialKey -notmatch '^[A-Za-z0-9_-]{43}=if ($backupDirectory) { $environmentLines += "VETMED_BACKUP_DIR=$backupDirectory" }
+[IO.File]::WriteAllLines($EnvironmentFile, $environmentLines, (New-Object System.Text.UTF8Encoding($false)))
+Set-RestrictedAcl -Path $EnvironmentFile
+
+$VenvPython = Join-Path $ServerRoot '.venv\Scripts\python.exe'
+if (!(Test-Path $VenvPython)) {
+    Write-Host '[Vet med] Installing the API runtime and dependencies...' -ForegroundColor Cyan
+    & $pythonPath -m venv (Join-Path $ServerRoot '.venv')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the Vet med Python environment.' }
+}
+& $VenvPython -m pip install --disable-pip-version-check --upgrade pip
+if ($LASTEXITCODE -ne 0) { throw 'Could not prepare pip for the Vet med API.' }
+& $VenvPython -m pip install --disable-pip-version-check -r (Join-Path $ServerRoot 'requirements.txt')
+if ($LASTEXITCODE -ne 0) { throw 'Could not install the Vet med API dependencies.' }
+
+$serverIp = Get-ServerIPv4
+$certDirectory = Join-Path $ServerRoot 'certs'
+$serverCertificate = Join-Path $certDirectory 'vetmed-server.crt.pem'
+$serverKey = Join-Path $certDirectory 'vetmed-server.key.pem'
+$rootCertificate = Join-Path $certDirectory 'vetmed-root-ca.crt.pem'
+$rootKey = Join-Path $certDirectory 'vetmed-root-ca.key.pem'
+$rootDerCertificate = Join-Path $certDirectory 'vetmed-root-ca.cer'
+$certificateFiles = @($serverCertificate, $serverKey, $rootCertificate, $rootKey)
+$certificatePresent = @($certificateFiles | ForEach-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+if ($certificatePresent -notcontains $true) {
+    Push-Location $ServerRoot
+    try {
+        & $VenvPython -m app.tls --output $certDirectory --dns-name vetmed.local --server-ip $serverIp
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create the local HTTPS certificate.' }
+    }
+    finally {
+        Pop-Location
+    }
+} elseif ($certificatePresent -contains $false) {
+    throw 'The existing clinic TLS certificate set is incomplete. Setup stopped to avoid silently replacing the clinic CA and breaking trust on already-joined PCs. Restore the missing certificate/key from a protected backup or perform a deliberate CA rotation.'
+}
+$exportRootCertificate = @'
+from pathlib import Path
+import sys
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
+source, destination = map(Path, sys.argv[1:3])
+certificate = x509.load_pem_x509_certificate(source.read_bytes())
+destination.write_bytes(certificate.public_bytes(Encoding.DER))
+'@
+& $VenvPython -c $exportRootCertificate $rootCertificate $rootDerCertificate
+if ($LASTEXITCODE -ne 0 -or !(Test-Path $rootDerCertificate)) { throw 'Could not export the public clinic CA certificate for Windows trust.' }
+
+& icacls.exe $certDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not secure the local certificate private keys.' }
+& certutil.exe -addstore -f Root $rootDerCertificate *> $null
+if ($LASTEXITCODE -ne 0) { throw 'Could not trust the local Vet med HTTPS certificate on this PC.' }
+
+# The employee package contains only the public CA certificate and clinic
+# endpoint metadata; neither private CA nor server keys ever leave this PC.
+$joinWork = Join-Path $env:TEMP ("VetMed-Join-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $joinWork | Out-Null
+try {
+    Copy-Item -LiteralPath $rootDerCertificate -Destination (Join-Path $joinWork 'vetmed-root-ca.cer')
+    $joinInfo = [ordered]@{
+        version = 1
+        hostname = 'vetmed.local'
+        server_ip = $serverIp
+        api_port = 8765
+    }
+    $joinInfoJson = $joinInfo | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText((Join-Path $joinWork 'clinic.json'), $joinInfoJson, (New-Object System.Text.UTF8Encoding($false)))
+
+    $joinDirectory = Join-Path $env:PUBLIC 'Documents\Vet med'
+    New-Item -ItemType Directory -Force -Path $joinDirectory | Out-Null
+    $joinPackage = Join-Path $joinDirectory 'VetMed-Clinic-Join.zip'
+    Compress-Archive -Path (Join-Path $joinWork '*') -DestinationPath $joinPackage -Force
+    if (!(Test-Path $joinPackage -PathType Leaf)) { throw 'Could not create the employee PC join package.' }
+    & icacls.exe $joinDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set safe read-only permissions on the public clinic join package.' }
+    $joinPackageHash = (Get-FileHash -LiteralPath $joinPackage -Algorithm SHA256).Hash
+    $caHash = (Get-FileHash -LiteralPath $rootDerCertificate -Algorithm SHA256).Hash.ToUpperInvariant()
+    $caPin = $caHash.Substring($caHash.Length - 16)
+    Write-Host ''
+    Write-Host '[CLIENT JOIN PACKAGE]' -ForegroundColor Green
+    Write-Host "File: $joinPackage"
+    Write-Host "CA verification code (last 16 SHA-256 characters): $caPin" -ForegroundColor Yellow
+    Write-Host "Package SHA-256: $joinPackageHash"
+    Write-Host 'Copy this ZIP to a trusted USB drive. Employee PC setup will request it and verify the CA code.'
+}
+finally {
+    Remove-Item -LiteralPath $joinWork -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$hostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+$hostsText = if (Test-Path $hostsFile) { Get-Content -LiteralPath $hostsFile -Raw } else { '' }
+$hostsText = [regex]::Replace($hostsText, '(?im)^\s*\d{1,3}(?:\.\d{1,3}){3}\s+vetmed\.local\s*$', '')
+$hostsText = $hostsText.TrimEnd() + [Environment]::NewLine + "127.0.0.1 vetmed.local" + [Environment]::NewLine
+[IO.File]::WriteAllText($hostsFile, $hostsText, (New-Object System.Text.UTF8Encoding($false)))
+ipconfig.exe /flushdns *> $null
+
+Get-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -ErrorAction SilentlyContinue |
+    Remove-NetFirewallRule -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 -Profile Private -RemoteAddress LocalSubnet | Out-Null
+
+Write-Host '[Vet med] Registering and starting the clinic API...' -ForegroundColor Cyan
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptsRoot 'install-api-task.ps1') -EnvFile 'apps/server/.env'
+if ($LASTEXITCODE -ne 0) { throw 'The Vet med API Windows service could not be registered. Review the setup logs under ProgramData\VetMed\apps\server\data\logs.' }
+
+$probe = @'
+import json, ssl, sys, time, urllib.request
+url = "https://vetmed.local:8765/health/ready"
+context = ssl.create_default_context()
+last = None
+for _ in range(180):
+    try:
+        with urllib.request.urlopen(url, timeout=3, context=context) as response:
+            body = json.loads(response.read().decode("utf-8"))
+            if response.status == 200 and body.get("status") == "ready":
+                print("Local API is ready.")
+                raise SystemExit(0)
+            last = body
+    except Exception as exc:
+        last = f"{type(exc).__name__}: {exc}"
+    time.sleep(2)
+print(f"Local API did not become ready after a 6-minute probe: {last}", file=sys.stderr)
+raise SystemExit(1)
+'@
+& $VenvPython -c $probe
+if ($LASTEXITCODE -ne 0) { throw 'Vet med server setup completed, but the API readiness check failed.' }
+
+Write-Host ''
+Write-Host '[READY] Vet med local server is installed and running.' -ForegroundColor Green
+Write-Host "Clinic server address: https://vetmed.local:8765"
+Write-Host "LAN address for this PC: $serverIp"
+Write-Host "Database: PostgreSQL 17 on localhost:$PostgresPort"
+Write-Host 'The desktop app will now show the one-time manager registration screen.'
+Write-Host 'Only this PC is configured as the clinic host. Other PCs must join this host, not create separate clinic databases.'
+if (!$backupDirectory) { Write-Warning 'No separate data drive was found. Automatic backup is disabled until a separate backup destination is configured.' }
+Stop-Transcript | Out-Null
+) {
+    throw 'The protected sync credential encryption key is invalid. Refusing to overwrite it.'
+}
+$environmentLines = @(
+    'VETMED_ENV=production',
+    "VETMED_DATABASE_URL=postgresql+psycopg://vetmed_app:$databasePassword@127.0.0.1:$PostgresPort/vetmed",
+    "VETMED_DATA_DIR=$DataRoot",
+    "VETMED_SYNC_CREDENTIAL_KEY=$syncCredentialKey",
+    'VETMED_STORAGE_BACKEND=local',
+    "VETMED_BOOTSTRAP_TOKEN_FILE=$DataRoot\bootstrap.token"
+)
+if ($backupDirectory) { $environmentLines += "VETMED_BACKUP_DIR=$backupDirectory" }
+[IO.File]::WriteAllLines($EnvironmentFile, $environmentLines, (New-Object System.Text.UTF8Encoding($false)))
+Set-RestrictedAcl -Path $EnvironmentFile
+
+$VenvPython = Join-Path $ServerRoot '.venv\Scripts\python.exe'
+if (!(Test-Path $VenvPython)) {
+    Write-Host '[Vet med] Installing the API runtime and dependencies...' -ForegroundColor Cyan
+    & $pythonPath -m venv (Join-Path $ServerRoot '.venv')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the Vet med Python environment.' }
+}
+& $VenvPython -m pip install --disable-pip-version-check --upgrade pip
+if ($LASTEXITCODE -ne 0) { throw 'Could not prepare pip for the Vet med API.' }
+& $VenvPython -m pip install --disable-pip-version-check -r (Join-Path $ServerRoot 'requirements.txt')
+if ($LASTEXITCODE -ne 0) { throw 'Could not install the Vet med API dependencies.' }
+
+$serverIp = Get-ServerIPv4
+$certDirectory = Join-Path $ServerRoot 'certs'
+$serverCertificate = Join-Path $certDirectory 'vetmed-server.crt.pem'
+$serverKey = Join-Path $certDirectory 'vetmed-server.key.pem'
+$rootCertificate = Join-Path $certDirectory 'vetmed-root-ca.crt.pem'
+$rootKey = Join-Path $certDirectory 'vetmed-root-ca.key.pem'
+$rootDerCertificate = Join-Path $certDirectory 'vetmed-root-ca.cer'
+$certificateFiles = @($serverCertificate, $serverKey, $rootCertificate, $rootKey)
+$certificatePresent = @($certificateFiles | ForEach-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+if ($certificatePresent -notcontains $true) {
+    Push-Location $ServerRoot
+    try {
+        & $VenvPython -m app.tls --output $certDirectory --dns-name vetmed.local --server-ip $serverIp
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create the local HTTPS certificate.' }
+    }
+    finally {
+        Pop-Location
+    }
+} elseif ($certificatePresent -contains $false) {
+    throw 'The existing clinic TLS certificate set is incomplete. Setup stopped to avoid silently replacing the clinic CA and breaking trust on already-joined PCs. Restore the missing certificate/key from a protected backup or perform a deliberate CA rotation.'
+}
+$exportRootCertificate = @'
+from pathlib import Path
+import sys
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
+source, destination = map(Path, sys.argv[1:3])
+certificate = x509.load_pem_x509_certificate(source.read_bytes())
+destination.write_bytes(certificate.public_bytes(Encoding.DER))
+'@
+& $VenvPython -c $exportRootCertificate $rootCertificate $rootDerCertificate
+if ($LASTEXITCODE -ne 0 -or !(Test-Path $rootDerCertificate)) { throw 'Could not export the public clinic CA certificate for Windows trust.' }
+
+& icacls.exe $certDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not secure the local certificate private keys.' }
+& certutil.exe -addstore -f Root $rootDerCertificate *> $null
+if ($LASTEXITCODE -ne 0) { throw 'Could not trust the local Vet med HTTPS certificate on this PC.' }
+
+# The employee package contains only the public CA certificate and clinic
+# endpoint metadata; neither private CA nor server keys ever leave this PC.
+$joinWork = Join-Path $env:TEMP ("VetMed-Join-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $joinWork | Out-Null
+try {
+    Copy-Item -LiteralPath $rootDerCertificate -Destination (Join-Path $joinWork 'vetmed-root-ca.cer')
+    $joinInfo = [ordered]@{
+        version = 1
+        hostname = 'vetmed.local'
+        server_ip = $serverIp
+        api_port = 8765
+    }
+    $joinInfoJson = $joinInfo | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText((Join-Path $joinWork 'clinic.json'), $joinInfoJson, (New-Object System.Text.UTF8Encoding($false)))
+
+    $joinDirectory = Join-Path $env:PUBLIC 'Documents\Vet med'
+    New-Item -ItemType Directory -Force -Path $joinDirectory | Out-Null
+    $joinPackage = Join-Path $joinDirectory 'VetMed-Clinic-Join.zip'
+    Compress-Archive -Path (Join-Path $joinWork '*') -DestinationPath $joinPackage -Force
+    if (!(Test-Path $joinPackage -PathType Leaf)) { throw 'Could not create the employee PC join package.' }
+    & icacls.exe $joinDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set safe read-only permissions on the public clinic join package.' }
+    $joinPackageHash = (Get-FileHash -LiteralPath $joinPackage -Algorithm SHA256).Hash
+    $caHash = (Get-FileHash -LiteralPath $rootDerCertificate -Algorithm SHA256).Hash.ToUpperInvariant()
+    $caPin = $caHash.Substring($caHash.Length - 16)
+    Write-Host ''
+    Write-Host '[CLIENT JOIN PACKAGE]' -ForegroundColor Green
+    Write-Host "File: $joinPackage"
+    Write-Host "CA verification code (last 16 SHA-256 characters): $caPin" -ForegroundColor Yellow
+    Write-Host "Package SHA-256: $joinPackageHash"
+    Write-Host 'Copy this ZIP to a trusted USB drive. Employee PC setup will request it and verify the CA code.'
+}
+finally {
+    Remove-Item -LiteralPath $joinWork -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$hostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+$hostsText = if (Test-Path $hostsFile) { Get-Content -LiteralPath $hostsFile -Raw } else { '' }
+$hostsText = [regex]::Replace($hostsText, '(?im)^\s*\d{1,3}(?:\.\d{1,3}){3}\s+vetmed\.local\s*$', '')
+$hostsText = $hostsText.TrimEnd() + [Environment]::NewLine + "127.0.0.1 vetmed.local" + [Environment]::NewLine
+[IO.File]::WriteAllText($hostsFile, $hostsText, (New-Object System.Text.UTF8Encoding($false)))
+ipconfig.exe /flushdns *> $null
+
+Get-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -ErrorAction SilentlyContinue |
+    Remove-NetFirewallRule -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 -Profile Private -RemoteAddress LocalSubnet | Out-Null
+
+Write-Host '[Vet med] Registering and starting the clinic API...' -ForegroundColor Cyan
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptsRoot 'install-api-task.ps1') -EnvFile 'apps/server/.env'
+if ($LASTEXITCODE -ne 0) { throw 'The Vet med API Windows service could not be registered. Review the setup logs under ProgramData\VetMed\apps\server\data\logs.' }
+
+$probe = @'
+import json, ssl, sys, time, urllib.request
+url = "https://vetmed.local:8765/health/ready"
+context = ssl.create_default_context()
+last = None
+for _ in range(180):
+    try:
+        with urllib.request.urlopen(url, timeout=3, context=context) as response:
+            body = json.loads(response.read().decode("utf-8"))
+            if response.status == 200 and body.get("status") == "ready":
+                print("Local API is ready.")
+                raise SystemExit(0)
+            last = body
+    except Exception as exc:
+        last = f"{type(exc).__name__}: {exc}"
+    time.sleep(2)
+print(f"Local API did not become ready after a 6-minute probe: {last}", file=sys.stderr)
+raise SystemExit(1)
+'@
+& $VenvPython -c $probe
+if ($LASTEXITCODE -ne 0) { throw 'Vet med server setup completed, but the API readiness check failed.' }
+
+Write-Host ''
+Write-Host '[READY] Vet med local server is installed and running.' -ForegroundColor Green
+Write-Host "Clinic server address: https://vetmed.local:8765"
+Write-Host "LAN address for this PC: $serverIp"
+Write-Host "Database: PostgreSQL 17 on localhost:$PostgresPort"
+Write-Host 'The desktop app will now show the one-time manager registration screen.'
+Write-Host 'Only this PC is configured as the clinic host. Other PCs must join this host, not create separate clinic databases.'
+if (!$backupDirectory) { Write-Warning 'No separate data drive was found. Automatic backup is disabled until a separate backup destination is configured.' }
+Stop-Transcript | Out-Null
+) {
+    throw 'The protected sync credential key is not a valid Fernet key.'
+}
 if ($backupDirectory) { $environmentLines += "VETMED_BACKUP_DIR=$backupDirectory" }
 [IO.File]::WriteAllLines($EnvironmentFile, $environmentLines, (New-Object System.Text.UTF8Encoding($false)))
 Set-RestrictedAcl -Path $EnvironmentFile

@@ -24,6 +24,7 @@ from app.backup_tool import create_backup, decrypt_backup, restore_backup
 from app.database import SessionLocal, engine
 from app.models import (AuditEvent, Attachment, CashbookEntry, InventoryAdjustment, InventoryBatch, InventoryItem, InventoryReceipt, InventoryUnitConversion, Owner, Pet, SupplierCreditSettlement, SupplierReturn, SupplierReturnLine, User, Visit)
 from app.security import hash_password
+from app.schema_guard import get_database_migration_heads, get_expected_migration_heads
 
 
 PASSPHRASE = "VetMed-PostgreSQL-CI-Backup-Restore-2026"
@@ -57,8 +58,12 @@ def main() -> None:
     with engine.connect() as connection:
         server_version = int(connection.execute(text("SHOW server_version_num")).scalar_one())
         require(170000 <= server_version < 180000, f"Expected PostgreSQL 17, got {server_version}.")
-        revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-        require(revision == "0018_cloud_sync_table_security", f"Unexpected Alembic revision before backup: {revision!r}")
+        expected_heads = get_expected_migration_heads(SERVER_SOURCE)
+        current_heads = get_database_migration_heads(connection)
+        require(
+            current_heads == expected_heads,
+            f"Unexpected Alembic heads before backup: expected {sorted(expected_heads)}, received {sorted(current_heads)}",
+        )
 
     dump_major = command_version("pg_dump")
     restore_major = command_version("pg_restore")

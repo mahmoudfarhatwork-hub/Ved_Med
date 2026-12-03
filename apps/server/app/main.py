@@ -53,7 +53,7 @@ from .models import (
 from .schemas import (
     AnesthesiaObservationIn, AnesthesiaRecordCreateIn, AnesthesiaRecordIn, AnesthesiaRecordOut, BootstrapIn, ClinicProfileUpdate, DiagnosisIn, DiagnosticTestIn, DischargeIn, FollowUpIn, HospitalizationIn,
     BackupPassphraseIn, ExpenseCreate, InventoryAdjustmentCreate, InventoryItemCreate, InventoryItemUpdate, InventoryUnitConversionCreate, InventoryReceiptCreate, InventoryReceiptPay, InventoryStocktake, SupplierCreditSettlementCreate, SupplierReturnCreate,
-    SyncPeerCreateIn, SyncInboxBatchIn, SyncAckIn,
+    SyncPeerCreateIn, SyncPeerConnectionIn, SyncInboxBatchIn, SyncAckIn,
     InvoiceCreate, ChangePasswordIn, LoginIn, MedicalHistoryIn, OpeningBalanceCreate, OwnerCreate, OwnerOut, PaymentIn, PetCreate,
     PetOut, PermissionIn, PrescriptionIn, ProcedureIn, RefundIn, UserCreate, UserOut,
     VaccinationIn, VisitCreate, VisitOut, VitalIn,
@@ -70,6 +70,10 @@ from .storage import (
 from .sync import (
     SYNC_ENTITY_CLASSES, SYNC_ENTITY_TABLES, get_sync_node_for_session,
     register_sync_capture,
+)
+from .sync_credentials import (
+    SyncCredentialKeyUnavailable, SyncCredentialInvalid,
+    encrypt_outbound_token, normalize_remote_base_url,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -633,6 +637,8 @@ def list_sync_peers(
                 "is_active": peer.is_active,
                 "created_at": peer.created_at,
                 "last_seen_at": peer.last_seen_at,
+                "remote_base_url": peer.remote_base_url,
+                "connection_configured": bool(peer.remote_base_url and peer.outbound_token_ciphertext),
             }
             for peer in peers
         ],
@@ -688,6 +694,67 @@ def create_sync_peer(
         "token": token,
         "token_display": "shown_once",
     }
+
+
+@app.put("/api/sync/peers/{peer_node_uid}/connection")
+def configure_sync_peer_connection(
+    peer_node_uid: str,
+    payload: SyncPeerConnectionIn,
+    request: Request,
+    user: User = Depends(require_permission("sync.manage")),
+    db: Session = Depends(get_db),
+):
+    try:
+        peer_node_uid = str(uuid.UUID(peer_node_uid))
+    except ValueError:
+        raise HTTPException(422, "Invalid peer UUID") from None
+    peer = db.scalar(select(SyncPeer).where(SyncPeer.peer_node_uid == peer_node_uid).with_for_update())
+    if not peer:
+        raise HTTPException(404, "Sync peer not found")
+    if not peer.is_active:
+        raise HTTPException(409, "Reactivate this peer before configuring its connection")
+    try:
+        remote_base_url = normalize_remote_base_url(payload.remote_base_url, app_env=APP_ENV)
+        encrypted_token = encrypt_outbound_token(payload.outbound_token)
+    except SyncCredentialKeyUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except SyncCredentialInvalid as exc:
+        raise HTTPException(422, str(exc)) from exc
+    peer.remote_base_url = remote_base_url
+    peer.outbound_token_ciphertext = encrypted_token
+    log_event(
+        db, request, user, "SYNC_PEER_CONNECTION_SET", "sync_peer", peer_node_uid,
+        new_value={"remote_base_url": remote_base_url, "credential_encrypted": True},
+    )
+    db.commit()
+    return {
+        "peer_node_uid": peer_node_uid,
+        "remote_base_url": peer.remote_base_url,
+        "connection_configured": True,
+        "credential_storage": "fernet_encrypted",
+        "transport_status": "not_started",
+    }
+
+
+@app.delete("/api/sync/peers/{peer_node_uid}/connection")
+def clear_sync_peer_connection(
+    peer_node_uid: str,
+    request: Request,
+    user: User = Depends(require_permission("sync.manage")),
+    db: Session = Depends(get_db),
+):
+    try:
+        peer_node_uid = str(uuid.UUID(peer_node_uid))
+    except ValueError:
+        raise HTTPException(422, "Invalid peer UUID") from None
+    peer = db.scalar(select(SyncPeer).where(SyncPeer.peer_node_uid == peer_node_uid).with_for_update())
+    if not peer:
+        raise HTTPException(404, "Sync peer not found")
+    peer.remote_base_url = None
+    peer.outbound_token_ciphertext = None
+    log_event(db, request, user, "SYNC_PEER_CONNECTION_CLEAR", "sync_peer", peer_node_uid)
+    db.commit()
+    return {"ok": True, "connection_configured": False}
 
 
 @app.post("/api/sync/peers/{peer_node_uid}/rotate-token")

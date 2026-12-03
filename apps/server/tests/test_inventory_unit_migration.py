@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -113,7 +114,8 @@ def test_0012_migration_backfills_legacy_batches_and_restores_ledger_guards(tmp_
 
         with engine.connect() as connection:
             revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert revision == "0018_cloud_sync_table_security"
+            expected_heads = set(ScriptDirectory.from_config(alembic_cfg).get_heads())
+            assert {revision} == expected_heads
 
             row = connection.execute(
                 text(

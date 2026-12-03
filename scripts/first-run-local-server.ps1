@@ -265,8 +265,12 @@ $$;
 $sql = $sql.Replace('__APP_PASSWORD__', $escapedAppPassword)
 [IO.File]::WriteAllText($sqlFile, $sql, [Text.Encoding]::UTF8)
 Set-RestrictedAcl -Path $sqlFile
-Invoke-Psql -Arguments @('-h','127.0.0.1','-p',"$PostgresPort",'-U','postgres','-d','postgres','-v','ON_ERROR_STOP=1','-f',$sqlFile)
-Remove-Item -LiteralPath $sqlFile -Force -ErrorAction SilentlyContinue
+try {
+    Invoke-Psql -Arguments @('-h','127.0.0.1','-p',"$PostgresPort",'-U','postgres','-d','postgres','-v','ON_ERROR_STOP=1','-f',$sqlFile)
+}
+finally {
+    Remove-Item -LiteralPath $sqlFile -Force -ErrorAction SilentlyContinue
+}
 $dbExists = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'vetmed'").Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Could not check the Vet med database.' }
 if ($dbExists -ne '1') {

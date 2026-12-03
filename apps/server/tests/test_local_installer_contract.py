@@ -78,7 +78,8 @@ def test_local_api_task_uses_restricted_local_service_not_localsystem():
     assert "$ServiceSid = '*S-1-5-19'" in script
     assert "NT AUTHORITY\\LOCAL SERVICE" in script
     assert "-RunLevel Limited" in script
-    assert "LocalSystem" not in script
+    assert "-UserId 'NT AUTHORITY\\LOCAL SERVICE'" in script
+    assert "-UserId 'NT AUTHORITY\\SYSTEM'" not in script
 
 
 def test_api_service_has_scoped_file_permissions_and_cannot_read_ca_signing_key():

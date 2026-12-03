@@ -46,9 +46,11 @@ import sys
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from pathlib import Path
 from sqlalchemy import create_engine
 from app.config import DATABASE_URL
 config = Config("alembic.ini")
+config.set_main_option("script_location", str(Path.cwd() / "migrations"))
 scripts = ScriptDirectory.from_config(config)
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 try:

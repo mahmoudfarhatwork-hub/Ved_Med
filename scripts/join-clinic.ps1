@@ -101,13 +101,15 @@ try {
 
     $ApiUrl = 'https://{0}:{1}/health/ready' -f $Hostname, $Port
     Write-Host "[Vet med] Checking the clinic API at $ApiUrl ..." -ForegroundColor Cyan
+    $apiReady = $false
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $Health = Invoke-RestMethod -Uri $ApiUrl -Method Get -TimeoutSec 12
-        if ($Health.status -ne 'ready') {
-            Write-Warning 'The clinic host responded, but the API is not marked ready yet. The server settings were saved.'
-        } else {
+        if ($Health.status -eq 'ready') {
+            $apiReady = $true
             Write-Host '[PASS] The clinic API is reachable and ready.' -ForegroundColor Green
+        } else {
+            Write-Warning 'The clinic host responded, but the API is not marked ready yet. The connection settings were saved.'
         }
     } catch {
         Write-Warning "The trusted connection is configured, but the clinic API could not be reached yet: $($_.Exception.Message)"
@@ -115,8 +117,14 @@ try {
     }
 
     Write-Host ''
-    Write-Host '[READY] This PC is configured to connect to the same Vet med clinic database.' -ForegroundColor Green
-    Write-Host 'Open Vet med and sign in with the employee account created by the primary manager.'
+    if ($apiReady) {
+        Write-Host '[READY] This PC is configured and verified against the clinic API.' -ForegroundColor Green
+        Write-Host 'Open Vet med and sign in with the employee account created by the primary manager.'
+    } else {
+        Write-Warning '[CONFIGURED - NOT VERIFIED] Network settings were saved, but the clinic API is not confirmed ready.'
+        Write-Warning 'Do not treat this PC as connected until the clinic server is running and the join check succeeds.'
+        exit 2
+    }
 }
 finally {
     Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue

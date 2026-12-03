@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from alembic.config import Config as AlembicConfig
-from alembic.runtime.migration import MigrationContext
-from alembic.script import ScriptDirectory
 import secrets
 import hashlib
 import json
@@ -44,6 +41,7 @@ from .config import (
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
 )
 from .database import Base, engine, get_db
+from .schema_guard import assert_database_schema_current
 from .models import (
     AnesthesiaObservation, AnesthesiaRecord, Attachment, AuthSession, AuditEvent, CashbookEntry,
     Diagnosis, DiagnosticTest, Expense, FollowUp, Hospitalization, InventoryAdjustment, InventoryBatch,
@@ -353,14 +351,7 @@ def health():
 def _assert_production_schema_current(db: Session) -> None:
     """Read-only schema guard: the runtime role must never apply migrations."""
     server_root = Path(__file__).resolve().parents[1]
-    alembic_config = AlembicConfig(str(server_root / "alembic.ini"))
-    alembic_config.set_main_option("script_location", str(server_root / "migrations"))
-    expected_heads = set(ScriptDirectory.from_config(alembic_config).get_heads())
-    current_heads = set(MigrationContext.configure(db.connection()).get_current_heads())
-    if current_heads != expected_heads:
-        raise RuntimeError(
-            f"Database schema is not current (current={sorted(current_heads)}, expected={sorted(expected_heads)})"
-        )
+    assert_database_schema_current(db.connection(), server_root)
 
 
 @app.get("/health/ready")

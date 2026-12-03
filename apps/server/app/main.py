@@ -53,7 +53,7 @@ from .models import (
 from .schemas import (
     AnesthesiaObservationIn, AnesthesiaRecordCreateIn, AnesthesiaRecordIn, AnesthesiaRecordOut, BootstrapIn, ClinicProfileUpdate, DiagnosisIn, DiagnosticTestIn, DischargeIn, FollowUpIn, HospitalizationIn,
     BackupPassphraseIn, ExpenseCreate, InventoryAdjustmentCreate, InventoryItemCreate, InventoryItemUpdate, InventoryUnitConversionCreate, InventoryReceiptCreate, InventoryReceiptPay, InventoryStocktake, SupplierCreditSettlementCreate, SupplierReturnCreate,
-    SyncPeerCreateIn, SyncPeerConnectionIn, SyncInboxBatchIn, SyncAckIn,
+    SyncPeerCreateIn, SyncPeerConnectionIn, SyncPeerTransportIn, SyncInboxBatchIn, SyncAckIn,
     InvoiceCreate, ChangePasswordIn, LoginIn, MedicalHistoryIn, OpeningBalanceCreate, OwnerCreate, OwnerOut, PaymentIn, PetCreate,
     PetOut, PermissionIn, PrescriptionIn, ProcedureIn, RefundIn, UserCreate, UserOut,
     VaccinationIn, VisitCreate, VisitOut, VitalIn,
@@ -73,8 +73,9 @@ from .sync import (
 )
 from .sync_credentials import (
     SyncCredentialKeyUnavailable, SyncCredentialInvalid,
-    encrypt_outbound_token, normalize_remote_base_url,
+    decrypt_outbound_token, encrypt_outbound_token, normalize_remote_base_url,
 )
+from .sync_transport import sync_transport_loop
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -122,6 +123,16 @@ async def lifespan(application: FastAPI):
                 connection.exec_driver_sql("ALTER TABLE sync_peers ADD COLUMN remote_base_url VARCHAR(512)")
             if "outbound_token_ciphertext" not in peer_columns:
                 connection.exec_driver_sql("ALTER TABLE sync_peers ADD COLUMN outbound_token_ciphertext TEXT")
+            if "transport_enabled" not in peer_columns:
+                connection.exec_driver_sql("ALTER TABLE sync_peers ADD COLUMN transport_enabled BOOLEAN NOT NULL DEFAULT FALSE")
+            if "transport_failure_count" not in peer_columns:
+                connection.exec_driver_sql("ALTER TABLE sync_peers ADD COLUMN transport_failure_count INTEGER NOT NULL DEFAULT 0")
+            if "transport_last_attempt_at" not in peer_columns:
+                connection.exec_driver_sql("ALTER TABLE sync_peers ADD COLUMN transport_last_attempt_at TIMESTAMP WITH TIME ZONE")
+            if "transport_last_success_at" not in peer_columns:
+                connection.exec_driver_sql("ALTER TABLE sync_peers ADD COLUMN transport_last_success_at TIMESTAMP WITH TIME ZONE")
+            if "transport_last_error" not in peer_columns:
+                connection.exec_driver_sql("ALTER TABLE sync_peers ADD COLUMN transport_last_error TEXT")
 
         # Fail closed when a development database contains foreign-currency invoices.
         # Existing values are never relabeled as EGP without an audited FX conversion.
@@ -183,7 +194,25 @@ async def lifespan(application: FastAPI):
         except OSError:
             pass
         print(f"Vet med one-time bootstrap token saved to: {BOOTSTRAP_TOKEN_FILE}")
-    yield
+    worker_task = None
+    worker_stop = None
+    if not hasattr(application.state, "test_session_factory"):
+        worker_stop = asyncio.Event()
+        worker_task = asyncio.create_task(sync_transport_loop(SessionLocal, worker_stop, app_env=APP_ENV))
+    try:
+        yield
+    finally:
+        if worker_stop is not None:
+            worker_stop.set()
+        if worker_task is not None:
+            try:
+                await asyncio.wait_for(worker_task, timeout=5)
+            except asyncio.TimeoutError:
+                worker_task.cancel()
+                try:
+                    await worker_task
+                except asyncio.CancelledError:
+                    pass
 
 
 app = FastAPI(
@@ -600,6 +629,11 @@ def sync_status(
         select(func.max(SyncOutbox.occurred_at)).where(SyncOutbox.source_node_uid == node.node_uid)
     )
     latest_peer_seen_at = db.scalar(select(func.max(SyncPeer.last_seen_at)))
+    transport_enabled_peer_count = db.scalar(
+        select(func.count(SyncPeer.id)).where(
+            SyncPeer.is_active.is_(True), SyncPeer.transport_enabled.is_(True)
+        )
+    ) or 0
     db.commit()
     return {
         "node_uid": node.node_uid,
@@ -613,6 +647,7 @@ def sync_status(
         "open_conflicts": int(open_conflicts),
         "latest_outbox_at": latest_outbox_at,
         "latest_peer_seen_at": latest_peer_seen_at,
+        "transport_enabled_peer_count": int(transport_enabled_peer_count),
         "transport_mode": "staging_only",
     }
 
@@ -639,6 +674,11 @@ def list_sync_peers(
                 "last_seen_at": peer.last_seen_at,
                 "remote_base_url": peer.remote_base_url,
                 "connection_configured": bool(peer.remote_base_url and peer.outbound_token_ciphertext),
+                "transport_enabled": bool(peer.transport_enabled),
+                "transport_failure_count": int(peer.transport_failure_count or 0),
+                "transport_last_attempt_at": peer.transport_last_attempt_at,
+                "transport_last_success_at": peer.transport_last_success_at,
+                "transport_last_error": peer.transport_last_error,
             }
             for peer in peers
         ],
@@ -722,6 +762,12 @@ def configure_sync_peer_connection(
         raise HTTPException(422, str(exc)) from exc
     peer.remote_base_url = remote_base_url
     peer.outbound_token_ciphertext = encrypted_token
+    # Endpoint or credential edits require explicit manager re-approval.
+    peer.transport_enabled = False
+    peer.transport_failure_count = 0
+    peer.transport_last_attempt_at = None
+    peer.transport_last_success_at = None
+    peer.transport_last_error = None
     log_event(
         db, request, user, "SYNC_PEER_CONNECTION_SET", "sync_peer", peer_node_uid,
         new_value={"remote_base_url": remote_base_url, "credential_encrypted": True},
@@ -732,7 +778,7 @@ def configure_sync_peer_connection(
         "remote_base_url": peer.remote_base_url,
         "connection_configured": True,
         "credential_storage": "fernet_encrypted",
-        "transport_status": "not_started",
+        "transport_status": "disabled_until_manager_opt_in",
     }
 
 
@@ -752,9 +798,63 @@ def clear_sync_peer_connection(
         raise HTTPException(404, "Sync peer not found")
     peer.remote_base_url = None
     peer.outbound_token_ciphertext = None
+    peer.transport_enabled = False
+    peer.transport_failure_count = 0
+    peer.transport_last_attempt_at = None
+    peer.transport_last_success_at = None
+    peer.transport_last_error = None
     log_event(db, request, user, "SYNC_PEER_CONNECTION_CLEAR", "sync_peer", peer_node_uid)
     db.commit()
     return {"ok": True, "connection_configured": False}
+
+
+@app.put("/api/sync/peers/{peer_node_uid}/transport")
+def configure_sync_peer_transport(
+    peer_node_uid: str,
+    payload: SyncPeerTransportIn,
+    request: Request,
+    user: User = Depends(require_permission("sync.manage")),
+    db: Session = Depends(get_db),
+):
+    try:
+        peer_node_uid = str(uuid.UUID(peer_node_uid))
+    except ValueError:
+        raise HTTPException(422, "Invalid peer UUID") from None
+    peer = db.scalar(select(SyncPeer).where(SyncPeer.peer_node_uid == peer_node_uid).with_for_update())
+    if not peer:
+        raise HTTPException(404, "Sync peer not found")
+
+    if payload.enabled:
+        if not peer.is_active:
+            raise HTTPException(409, "Reactivate this peer before enabling transport")
+        if not peer.allow_pull:
+            raise HTTPException(409, "This peer is not allowed to receive outbound events")
+        if not peer.remote_base_url or not peer.outbound_token_ciphertext:
+            raise HTTPException(409, "Configure the peer address and remote-issued credential first")
+        try:
+            normalize_remote_base_url(peer.remote_base_url, app_env=APP_ENV)
+            decrypt_outbound_token(peer.outbound_token_ciphertext)
+        except SyncCredentialKeyUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except SyncCredentialInvalid as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    peer.transport_enabled = payload.enabled
+    peer.transport_failure_count = 0
+    peer.transport_last_attempt_at = None
+    peer.transport_last_error = None
+    log_event(
+        db, request, user,
+        "SYNC_PEER_TRANSPORT_ENABLE" if payload.enabled else "SYNC_PEER_TRANSPORT_DISABLE",
+        "sync_peer", peer_node_uid,
+        new_value={"transport_enabled": payload.enabled},
+    )
+    db.commit()
+    return {
+        "peer_node_uid": peer_node_uid,
+        "transport_enabled": peer.transport_enabled,
+        "status": "enabled" if peer.transport_enabled else "disabled",
+    }
 
 
 @app.post("/api/sync/peers/{peer_node_uid}/rotate-token")
@@ -808,6 +908,7 @@ def deactivate_sync_peer(
     if not peer:
         raise HTTPException(404, "Sync peer not found")
     peer.is_active = False
+    peer.transport_enabled = False
     node = get_sync_node_for_session(db)
     _refresh_sync_delivery_markers(db, node.node_uid)
     log_event(db, request, user, "SYNC_PEER_DEACTIVATE", "sync_peer", peer_node_uid)
@@ -901,12 +1002,10 @@ def receive_sync_inbox(
         raise HTTPException(413, "Sync batch exceeds the 8 MB limit")
     get_sync_node_for_session(db)
     cursor = _sync_cursor_for_peer(db, peer.peer_node_uid, "pull")
+    # Source outbox IDs are database sequences and can have rollback gaps.
+    # The batch schema enforces strictly increasing IDs; durable cursors and
+    # event digests prevent replay and event-identity reuse.
     new_events = [item for item in payload.events if item.source_event_id > cursor.last_event_id]
-    expected_next_id = cursor.last_event_id + 1
-    for item in new_events:
-        if item.source_event_id != expected_next_id:
-            raise HTTPException(409, "Sync batch has a gap; request the missing events before advancing its cursor")
-        expected_next_id += 1
     accepted = 0
     duplicates = 0
     conflict_count = 0

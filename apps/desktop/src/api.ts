@@ -293,6 +293,7 @@ export const api = {
   createSyncPeer: (body:{peer_node_uid:string;display_name:string;allow_push:boolean;allow_pull:boolean}) => request<SyncPeerCreateResult>('/api/sync/peers',{method:'POST',body:JSON.stringify(body)}),
   configureSyncPeerConnection: (peerNodeUid:string, body:{remote_base_url:string;outbound_token:string}) => request<{peer_node_uid:string;remote_base_url:string;connection_configured:boolean;credential_storage:string;transport_status:string}>(`/api/sync/peers/${encodeURIComponent(peerNodeUid)}/connection`,{method:'PUT',body:JSON.stringify(body)}),
   clearSyncPeerConnection: (peerNodeUid:string) => request<{ok:boolean;connection_configured:boolean}>(`/api/sync/peers/${encodeURIComponent(peerNodeUid)}/connection`,{method:'DELETE'}),
+  setSyncPeerTransport: (peerNodeUid:string, enabled:boolean) => request<{peer_node_uid:string;transport_enabled:boolean;status:string}>(('/api/sync/peers/' + encodeURIComponent(peerNodeUid) + '/transport'),{method:'PUT',body:JSON.stringify({enabled})}),
   rotateSyncPeerToken: (peerNodeUid:string) => request<{peer_node_uid:string;token:string;token_display:'shown_once'}>(`/api/sync/peers/${encodeURIComponent(peerNodeUid)}/rotate-token`,{method:'POST'}),
   deactivateSyncPeer: (peerNodeUid:string) => request<{ok:boolean}>(`/api/sync/peers/${encodeURIComponent(peerNodeUid)}`,{method:'DELETE'}),
   syncInbox: () => request<SyncInboxEvent[]>('/api/sync/inbox?limit=100'),

@@ -67,7 +67,7 @@ def test_manager_can_save_and_remove_encrypted_outbound_peer_connection(client, 
     )
     assert configured.status_code == 200, configured.text
     assert configured.json()["credential_storage"] == "fernet_encrypted"
-    assert configured.json()["transport_status"] == "not_started"
+    assert configured.json()["transport_status"] == "disabled_until_manager_opt_in"
 
     with client.app.state.test_session_factory() as db:
         peer = db.scalar(select(SyncPeer).where(SyncPeer.peer_node_uid == peer_uid))
@@ -115,3 +115,81 @@ def test_manager_cannot_save_peer_secret_without_encryption_key(client, admin_he
     )
     assert response.status_code == 503
     assert "sync encryption key" in response.text.lower()
+
+
+def test_manager_can_enable_and_disable_outbound_transport(client, admin_headers, monkeypatch):
+    monkeypatch.setenv("VETMED_SYNC_CREDENTIAL_KEY", Fernet.generate_key().decode("ascii"))
+    peer_uid = str(uuid.uuid4())
+    created = client.post(
+        "/api/sync/peers",
+        headers=admin_headers,
+        json={
+            "peer_node_uid": peer_uid,
+            "display_name": "Outbound peer",
+            "allow_push": True,
+            "allow_pull": True,
+        },
+    )
+    assert created.status_code == 200, created.text
+    token = "remote-issued-token-" + ("q" * 48)
+    configured = client.put(
+        f"/api/sync/peers/{peer_uid}/connection",
+        headers=admin_headers,
+        json={"remote_base_url": "https://remote.example.invalid:8765", "outbound_token": token},
+    )
+    assert configured.status_code == 200, configured.text
+
+    enabled = client.put(
+        f"/api/sync/peers/{peer_uid}/transport",
+        headers=admin_headers,
+        json={"enabled": True},
+    )
+    assert enabled.status_code == 200, enabled.text
+    assert enabled.json()["transport_enabled"] is True
+
+    disabled = client.put(
+        f"/api/sync/peers/{peer_uid}/transport",
+        headers=admin_headers,
+        json={"enabled": False},
+    )
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json()["transport_enabled"] is False
+
+    listed = client.get("/api/sync/peers", headers=admin_headers)
+    peer = next(item for item in listed.json()["peers"] if item["peer_node_uid"] == peer_uid)
+    assert peer["transport_enabled"] is False
+    assert token not in listed.text
+    assert "outbound_token_ciphertext" not in listed.text
+
+
+def test_manager_cannot_enable_outbound_transport_without_pull_permission(client, admin_headers, monkeypatch):
+    monkeypatch.setenv("VETMED_SYNC_CREDENTIAL_KEY", Fernet.generate_key().decode("ascii"))
+    peer_uid = str(uuid.uuid4())
+    created = client.post(
+        "/api/sync/peers",
+        headers=admin_headers,
+        json={
+            "peer_node_uid": peer_uid,
+            "display_name": "Push-only peer",
+            "allow_push": True,
+            "allow_pull": False,
+        },
+    )
+    assert created.status_code == 200, created.text
+    configured = client.put(
+        f"/api/sync/peers/{peer_uid}/connection",
+        headers=admin_headers,
+        json={
+            "remote_base_url": "https://remote.example.invalid:8765",
+            "outbound_token": "remote-issued-token-" + ("q" * 48),
+        },
+    )
+    assert configured.status_code == 200, configured.text
+
+    response = client.put(
+        f"/api/sync/peers/{peer_uid}/transport",
+        headers=admin_headers,
+        json={"enabled": True},
+    )
+    assert response.status_code == 409
+    assert "not allowed to receive outbound events" in response.text

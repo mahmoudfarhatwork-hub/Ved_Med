@@ -800,6 +800,11 @@ class SyncPeer(Base):
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     remote_base_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     outbound_token_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    transport_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    transport_failure_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    transport_last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    transport_last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    transport_last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class SyncCursor(Base):

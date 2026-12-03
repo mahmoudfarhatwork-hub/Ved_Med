@@ -1007,6 +1007,10 @@ class SyncPeerConnectionIn(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+class SyncPeerTransportIn(BaseModel):
+    enabled: bool
+
+
 class SyncEventIn(BaseModel):
     source_event_id: int = Field(ge=1)
     event_uid: str = Field(min_length=36, max_length=36)

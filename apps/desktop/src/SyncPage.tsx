@@ -116,6 +116,23 @@ export default function SyncPage({canManage}:{canManage:boolean}) {
     finally { setSaving(false); }
   }
 
+
+  async function toggleTransport(peer:SyncPeer, enabled:boolean) {
+    if (!canManage) return;
+    if (enabled && !window.confirm(
+      'تفعيل النقل التلقائي إلى ' + peer.display_name + '؟ سيتم إرسال أحداث البيانات إلى خادم الطرف الآخر، وستُحفظ هناك في Inbox فقط دون تطبيقها على سجلات العيادة.'
+    )) return;
+    setSaving(true); setError(''); setMessage('');
+    try {
+      await api.setSyncPeerTransport(peer.peer_node_uid, enabled);
+      setMessage(enabled
+        ? 'تم تفعيل النقل الدوري. سيبدأ إرسال الدفعات تلقائيًا، وتظل الأحداث الواردة غير مطبقة.'
+        : 'تم إيقاف النقل التلقائي لهذا الطرف.');
+      await load();
+    } catch(e) { setError((e as Error).message); }
+    finally { setSaving(false); }
+  }
+
   async function rotateToken(peer:SyncPeer) {
     if (!canManage || !window.confirm(`تدوير مفتاح اتصال ${peer.display_name}؟ المفتاح السابق سيتوقف فورًا.`)) return;
     setSaving(true); setError(''); setMessage(''); setOneTimeToken('');
@@ -192,15 +209,16 @@ export default function SyncPage({canManage}:{canManage:boolean}) {
         </div>
         <button type="submit" className="primary" disabled={saving}>{saving?'جارٍ إنشاء الاعتماد…':'＋ إضافة طرف موثوق'}</button>
       </form>}
-      {peers.length ? <div className="table-wrap" style={{marginTop:18}}><table><thead><tr><th>الطرف</th><th>UUID</th><th>الاتجاهات المسموحة</th><th>آخر اتصال وارد</th><th>بيانات الاتصال الصادر</th><th>الحالة</th>{canManage && <th>إجراءات</th>}</tr></thead><tbody>
+      {peers.length ? <div className="table-wrap" style={{marginTop:18}}><table><thead><tr><th>الطرف</th><th>UUID</th><th>الاتجاهات المسموحة</th><th>آخر اتصال وارد</th><th>بيانات الاتصال الصادر</th><th>النقل التلقائي</th><th>الحالة</th>{canManage && <th>إجراءات</th>}</tr></thead><tbody>
         {peers.map(peer=><tr key={peer.peer_node_uid}>
           <td><b>{peer.display_name}</b></td>
           <td><code className="code-pill" dir="ltr">{peer.peer_node_uid}</code></td>
           <td>{[peer.allow_push?'إرسال':'',peer.allow_pull?'سحب':''].filter(Boolean).join(' + ') || 'لا يوجد'}</td>
           <td>{dateLabel(peer.last_seen_at)}</td>
           <td><span className={peer.connection_configured?'active-pill':'inactive-pill'}>{peer.connection_configured?'محفوظة ومشفرة':'غير مضبوط'}</span>{peer.remote_base_url && <small className="muted" dir="ltr" style={{display:'block'}}>{peer.remote_base_url}</small>}</td>
+          <td><span className={peer.transport_enabled?'active-pill':'inactive-pill'}>{peer.transport_enabled?'مفعل':'متوقف'}</span><small className="muted" style={{display:'block'}}>آخر نجاح: {dateLabel(peer.transport_last_success_at)}</small>{peer.transport_last_error && <small className="notice error" style={{display:'block'}}>{peer.transport_last_error}</small>}{peer.transport_enabled && peer.transport_failure_count>0 && <small className="muted" style={{display:'block'}}>إخفاقات متتالية: {peer.transport_failure_count}</small>}</td>
           <td><span className={peer.is_active?'active-pill':'inactive-pill'}>{peer.is_active?'نشط':'معطل'}</span></td>
-          {canManage && <td className="table-actions"><button type="button" className="text-button" disabled={saving} onClick={()=>editConnection(peer)}>إعداد الاتصال</button><button type="button" className="text-button" disabled={saving} onClick={()=>void rotateToken(peer)}>تدوير المفتاح</button>{peer.connection_configured && <button type="button" className="danger-outline" disabled={saving} onClick={()=>void clearConnection(peer)}>مسح الاتصال</button>}{peer.is_active && <button type="button" className="danger-outline" disabled={saving} onClick={()=>void deactivatePeer(peer)}>تعطيل</button>}</td>}
+          {canManage && <td className="table-actions"><button type="button" className="text-button" disabled={saving} onClick={()=>editConnection(peer)}>إعداد الاتصال</button>{peer.connection_configured && peer.allow_pull && peer.is_active && <button type="button" className="text-button" disabled={saving} onClick={()=>void toggleTransport(peer,!peer.transport_enabled)}>{peer.transport_enabled?'إيقاف النقل':'تفعيل النقل'}</button>}<button type="button" className="text-button" disabled={saving} onClick={()=>void rotateToken(peer)}>تدوير المفتاح</button>{peer.connection_configured && <button type="button" className="danger-outline" disabled={saving} onClick={()=>void clearConnection(peer)}>مسح الاتصال</button>}{peer.is_active && <button type="button" className="danger-outline" disabled={saving} onClick={()=>void deactivatePeer(peer)}>تعطيل</button>}</td>}
         </tr>)}
       </tbody></table></div> : <div className="empty-state compact"><p>لا توجد أجهزة أو خوادم موثوقة مسجلة بعد.</p></div>}
     </section>
@@ -208,7 +226,7 @@ export default function SyncPage({canManage}:{canManage:boolean}) {
     {connectionPeerUid && <section className="panel">
       <div className="panel-heading"><div><h2>إعداد الاتصال الصادر</h2><p className="muted">{peers.find(peer=>peer.peer_node_uid===connectionPeerUid)?.display_name || connectionPeerUid}</p></div><span className="status-pill">توكن مشفر</span></div>
       <div className="notice" role="note">
-        أدخل التوكن الذي أنشأه الطرف الآخر لهذه العقدة، وليس التوكن الذي أصدرته أنت له. يُحفظ مشفرًا في قاعدة البيانات ولا يُعرض بعد الحفظ. إعداد الاتصال لا يعني أن عامل المزامنة التلقائي أصبح نشطًا.
+        أدخل التوكن الذي أنشأه الطرف الآخر لهذه العقدة، وليس التوكن الذي أصدرته أنت له. يُحفظ مشفرًا في قاعدة البيانات ولا يُعرض بعد الحفظ. بعد الحفظ، فعّل النقل صراحةً من صف هذا الجهاز.
       </div>
       <form className="form-stack" onSubmit={saveConnection}>
         <label>عنوان API للطرف الآخر<input dir="ltr" type="url" value={remoteBaseUrl} onChange={e=>setRemoteBaseUrl(e.target.value)} placeholder="https://clinic-remote.example:8765" autoComplete="url"/></label>

@@ -3635,18 +3635,17 @@ def test_sync_transport_rejects_wrong_peer_identity_and_future_ack(client, admin
     assert future_ack.status_code == 409
 
 
-def test_sync_inbox_rejects_event_id_gaps_before_advancing_peer_cursor(
+def test_sync_inbox_accepts_sparse_source_ids_from_rolled_back_outbox_sequences(
     client, admin_headers
 ):
     peer_uid = str(uuid.uuid4())
     created = client.post(
         "/api/sync/peers",
         headers=admin_headers,
-        json={"peer_node_uid": peer_uid, "display_name": "Gap peer"},
+        json={"peer_node_uid": peer_uid, "display_name": "Sparse sequence peer"},
     )
     assert created.status_code == 200
     token = created.json()["token"]
-    now = datetime.now(timezone.utc).isoformat()
     event_payload = {
         "source_event_id": 2,
         "event_uid": str(uuid.uuid4()),
@@ -3656,7 +3655,7 @@ def test_sync_inbox_rejects_event_id_gaps_before_advancing_peer_cursor(
         "revision": 1,
         "operation": "delete",
         "payload": {"source_local_id": 22},
-        "occurred_at": now,
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
     }
     response = client.post(
         "/api/sync/v1/inbox",
@@ -3666,13 +3665,14 @@ def test_sync_inbox_rejects_event_id_gaps_before_advancing_peer_cursor(
         },
         json={"events": [event_payload]},
     )
-    assert response.status_code == 409
+    assert response.status_code == 200, response.text
+    assert response.json()["accepted"] == 1
     with app.state.test_session_factory() as db:
         cursor = db.query(SyncCursor).filter_by(
             peer_node_uid=peer_uid, direction="pull"
         ).one()
-        assert cursor.last_event_id == 0
-        assert db.query(SyncInbox).filter_by(source_node_uid=peer_uid).count() == 0
+        assert cursor.last_event_id == 2
+        assert db.query(SyncInbox).filter_by(source_node_uid=peer_uid).count() == 1
 
 
 def test_sync_ack_cannot_skip_outbox_events_that_were_never_offered(

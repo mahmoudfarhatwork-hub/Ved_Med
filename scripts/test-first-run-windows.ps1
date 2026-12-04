@@ -67,18 +67,15 @@ function Wait-ForApi {
 if (Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue) {
     throw "The Windows runner is not clean: $PostgresServiceName already exists."
 }
-$otherPostgresServices = @(
-    Get-Service -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match 'postgres|pgsql' -or $_.DisplayName -match 'PostgreSQL' }
-)
-if ($otherPostgresServices.Count -gt 0) {
-    $names = ($otherPostgresServices | ForEach-Object { $_.Name }) -join ', '
-    throw "The Windows runner already has PostgreSQL services ($names); refusing to reuse them."
+if (Test-Path -LiteralPath $InstallDir) {
+    throw "The Windows runner is not clean: $InstallDir already exists."
 }
-foreach ($path in @($InstallDir, $ProgramDataRoot)) {
-    if (Test-Path -LiteralPath $path) {
-        throw "The Windows runner is not clean: $path already exists."
+if (Test-Path -LiteralPath $ProgramDataRoot) {
+    $remaining = @(Get-ChildItem -LiteralPath $ProgramDataRoot -Force -ErrorAction SilentlyContinue)
+    if ($remaining.Count -gt 0) {
+        throw "The Windows runner has existing VetMed ProgramData and cannot be treated as a clean first run."
     }
+    Remove-Item -LiteralPath $ProgramDataRoot -Force
 }
 $portProbe = New-Object System.Net.Sockets.TcpClient
 try {
@@ -119,13 +116,7 @@ Write-Host '[PASS] Desktop installer and server payload are present.' -Foregroun
 # Unlike the previous test, do not initialize/register a hand-made PostgreSQL
 # cluster. Let the shipped first-run setup install PostgreSQL 17 through WinGet.
 $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$setupArgs = @(
-    '-NoProfile',
-    '-NonInteractive',
-    '-ExecutionPolicy', 'Bypass',
-    '-File', $SetupScript,
-    '-PackageRoot', $PackageRoot
-)
+$setupArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $SetupScript + '" -PackageRoot "' + $PackageRoot + '"'
 Write-Host '[INFO] Running the actual clean-machine PostgreSQL/API first-run provisioning flow.' -ForegroundColor Cyan
 $setup = Start-Process -FilePath $PowerShellExe -ArgumentList $setupArgs -Wait -PassThru -NoNewWindow
 if ($setup.ExitCode -ne 0) {

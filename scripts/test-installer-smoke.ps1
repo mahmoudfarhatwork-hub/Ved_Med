@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$InstallerPath,
     [ValidateRange(3, 60)]
-    [int]$LaunchWaitSeconds = 8
+    [int]$LaunchWaitSeconds = 8,
+    [string]$UiSmokeTestDll = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -163,6 +164,16 @@ finally {
 }
 
 Write-Host "Installed application executable: $($Application.FullName)" -ForegroundColor Cyan
+
+if (-not [string]::IsNullOrWhiteSpace($UiSmokeTestDll)) {
+    $UiSmokeTestDll = (Resolve-Path -LiteralPath $UiSmokeTestDll).Path
+    Write-Host 'Running FlaUI UI Automation smoke test against the installed application...' -ForegroundColor Cyan
+    & dotnet $UiSmokeTestDll $Application.FullName
+    if ($LASTEXITCODE -ne 0) {
+        throw "FlaUI UI Automation smoke test failed with exit code $LASTEXITCODE."
+    }
+    Write-Host '[PASS] FlaUI verified the installed Vet med login window and accessible controls.' -ForegroundColor Green
+}
 
 $AppProcess = Start-Process -FilePath $Application.FullName -PassThru
 try {

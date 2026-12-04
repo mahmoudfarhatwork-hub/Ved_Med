@@ -172,7 +172,7 @@ VETMED_BACKUP_S3_PREFIX=vetmed-backups</pre>
           <li>من جهاز الخادم افتح PowerShell كمسؤول وشغّل أداة الاستعادة، مع استبدال المسار بمكان ملف النسخة:</li>
         </ol>
         <pre>powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\VetMed\scripts\restore-backup.ps1" -File "E:\VetMedBackups\VetMed_....vmbak" -ConfirmDestructive</pre>
-        <ol start="4">
+        <ol start={4}>
           <li>اترك API متوقفًا حتى تفحص سجلات المرضى والمرفقات وسلسلة التدقيق. بعد التأكد أعد تشغيل مهمة <code>VetMed API</code>.</li>
         </ol>
       </>}

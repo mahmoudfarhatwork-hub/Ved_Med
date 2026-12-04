@@ -31,7 +31,9 @@ $ScriptNames = @(
     'load-server-env.ps1',
     'run-api-service.ps1',
     'allow-lan-api.ps1',
-    'join-clinic.ps1'
+    'join-clinic.ps1',
+    'restore-backup.ps1',
+    'set-backup-destination.ps1'
 )
 foreach ($Name in $ScriptNames) {
     $Source = Join-Path $ScriptsSource $Name

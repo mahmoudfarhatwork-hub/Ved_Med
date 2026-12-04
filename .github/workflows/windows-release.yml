@@ -238,13 +238,24 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($api)) { $api = 'https://vetmed.local:8765' }
           ./scripts/build-desktop-windows.ps1 -ApiBaseUrl $api
 
+      - name: Set up .NET SDK for FlaUI
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build FlaUI UI automation smoke test
+        shell: pwsh
+        run: dotnet build ./tests/windows-ui/FlaUI.Smoke.csproj --configuration Release --verbosity minimal
+
       - name: Smoke test NSIS install, launch and uninstall
         shell: pwsh
         run: |
           $bundle = './apps/desktop/src-tauri/target/release/bundle/nsis'
           $installer = Get-ChildItem $bundle -Filter '*_x64-setup.exe' -File | Select-Object -First 1
           if (-not $installer) { throw "NSIS installer not found in $bundle." }
-          ./scripts/test-installer-smoke.ps1 -InstallerPath $installer.FullName
+          $uiTest = './tests/windows-ui/bin/Release/net10.0-windows/FlaUI.Smoke.dll'
+          if (-not (Test-Path $uiTest -PathType Leaf)) { throw "FlaUI test assembly not found: $uiTest" }
+          ./scripts/test-installer-smoke.ps1 -InstallerPath $installer.FullName -UiSmokeTestDll $uiTest
 
       - name: Exercise first-run local server setup on a real Windows VM
         shell: pwsh

@@ -120,7 +120,9 @@ $requiredSource = @(
     (Join-Path $PackageRoot 'apps\server\requirements.txt'),
     (Join-Path $PackageRoot 'scripts\install-api-task.ps1'),
     (Join-Path $PackageRoot 'scripts\load-server-env.ps1'),
-    (Join-Path $PackageRoot 'scripts\run-api-service.ps1')
+    (Join-Path $PackageRoot 'scripts\run-api-service.ps1'),
+    (Join-Path $PackageRoot 'scripts\restore-backup.ps1'),
+    (Join-Path $PackageRoot 'scripts\set-backup-destination.ps1')
 )
 foreach ($path in $requiredSource) {
     if (!(Test-Path -LiteralPath $path)) { throw "The installer is missing a required server component: $path" }

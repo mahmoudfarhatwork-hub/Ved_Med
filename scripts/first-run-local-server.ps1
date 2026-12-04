@@ -423,6 +423,21 @@ catch {
 if ($decodedSyncCredentialKey.Length -ne 32) {
     throw 'The protected sync credential key must decode to exactly 32 bytes.'
 }
+
+# Build a complete Local-only service environment. Cloud credentials and automatic
+# peer transport are deliberately absent from this edition; the encrypted sync key
+# remains provisioned so the Hybrid feature can be re-enabled in a later edition.
+$environmentLines = @(
+    'VETMED_ENV=production',
+    'VETMED_CLINIC_NAME=Vet med Veterinary Clinic',
+    'VETMED_SESSION_TTL_HOURS=12',
+    "VETMED_DATA_DIR=$DataRoot",
+    'VETMED_STORAGE_BACKEND=local',
+    'VETMED_BACKUP_STORAGE_BACKEND=local',
+    "VETMED_DATABASE_URL=postgresql+psycopg://vetmed_app:$databasePassword@127.0.0.1:$PostgresPort/vetmed",
+    "VETMED_SYNC_CREDENTIAL_KEY=$syncCredentialKey",
+    'VETMED_SYNC_TRANSPORT_ENABLED=false'
+)
 if ($backupDirectory) { $environmentLines += "VETMED_BACKUP_DIR=$backupDirectory" }
 [IO.File]::WriteAllLines($EnvironmentFile, $environmentLines, (New-Object System.Text.UTF8Encoding($false)))
 Set-RestrictedAcl -Path $EnvironmentFile

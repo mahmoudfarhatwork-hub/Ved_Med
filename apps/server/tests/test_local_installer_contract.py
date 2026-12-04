@@ -202,6 +202,29 @@ def test_api_startup_waits_for_database_and_scheduler_retries_process_failures()
     assert "time.sleep(5)" in service
     assert "-RestartCount 999" in task
 
+def test_local_backup_destination_helper_requires_external_drive_and_sets_service_access():
+    repository_root = Path(__file__).resolve().parents[3]
+    script = (repository_root / "scripts" / "set-backup-destination.ps1").read_text(encoding="utf-8")
+    assert script.startswith("#requires -RunAsAdministrator")
+    assert "AutoDetect" in script
+    assert "Win32_LogicalDisk" in script
+    assert "$BackupDriveRoot -ieq $SystemDriveRoot" in script
+    assert "S-1-5-19:(OI)(CI)M" in script
+    assert "VETMED_BACKUP_DIR=$BackupDirectory" in script
+    assert "Stop-ScheduledTask -TaskName 'VetMed API'" in script
+    assert "Start-ScheduledTask -TaskName 'VetMed API'" in script
+
+
+def test_local_server_bundle_contains_backup_destination_and_restore_tools():
+    repository_root = Path(__file__).resolve().parents[3]
+    bundle_script = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
+    first_run = _first_run_script()
+    assert "'set-backup-destination.ps1'" in bundle_script
+    assert "'restore-backup.ps1'" in bundle_script
+    assert "scripts\\set-backup-destination.ps1" in first_run
+    assert "scripts\\restore-backup.ps1" in first_run
+
+
 def test_first_run_script_creates_local_only_service_environment_and_disables_peer_transport():
     script = _first_run_script()
     assert "$environmentLines = @(" in script

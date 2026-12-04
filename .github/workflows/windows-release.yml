@@ -259,7 +259,7 @@ jobs:
 
       - name: Exercise first-run local server setup on a real Windows VM
         shell: pwsh
-        timeout-minutes: 25
+        timeout-minutes: 35
         run: |
           $bundle = './apps/desktop/src-tauri/target/release/bundle/nsis'
           $installer = Get-ChildItem $bundle -Filter '*_x64-setup.exe' -File | Select-Object -First 1

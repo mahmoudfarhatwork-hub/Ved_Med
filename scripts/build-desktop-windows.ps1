@@ -4,7 +4,8 @@
 param(
     [ValidateNotNullOrEmpty()]
     [string]$ApiBaseUrl = 'https://vetmed.local:8765',
-    [string]$Registry = ''
+    [string]$Registry = '',
+    [switch]$EnableSyncUi
 )
 
 $ErrorActionPreference = 'Stop'
@@ -100,7 +101,8 @@ $OverrideJson = $Override | ConvertTo-Json -Depth 20 -Compress
 [IO.File]::WriteAllText($TempConfig, $OverrideJson, (New-Object System.Text.UTF8Encoding($false)))
 
 $env:VITE_API_BASE_URL = $ApiOrigin
-Write-Host "Building Vet med for API origin: $ApiOrigin" -ForegroundColor Cyan
+$env:VITE_VETMED_ENABLE_SYNC_UI = if ($EnableSyncUi) { 'true' } else { 'false' }
+Write-Host "Building Vet med for API origin: $ApiOrigin (Hybrid UI: $($env:VITE_VETMED_ENABLE_SYNC_UI))" -ForegroundColor Cyan
 
 Push-Location $Desktop
 try {

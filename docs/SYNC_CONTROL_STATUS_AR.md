@@ -52,7 +52,7 @@
 
 أُضيف `scripts/run-lan-sandbox.py` وWorkflow `.github/workflows/lan-sandbox.yml` على فرع PR #4.
 
-نتيجة التشغيل رقم 1: ناجحة بالكامل. أنشأ Runner ثلاث قواعد PostgreSQL 17 مستقلة وثلاث عمليات FastAPI منفصلة (خادم وعميلان) مع UUID منفصل لكل عقدة.
+نتيجة التشغيل رقم 17: ناجحة بالكامل على رأس الكود `cf5086e9d4e5f0a6f63f36c54b5fa9d0ee9a5b05`. أنشأ Runner ثلاث قواعد PostgreSQL 17 مستقلة وثلاث عمليات FastAPI منفصلة (خادم وعميلان) مع UUID منفصل لكل عقدة.
 
 التحققات التي نجحت:
 - تشغيل العقد الثلاث واختبار readiness لكل API.
@@ -67,6 +67,16 @@
 - إعادة تشغيل B مع بقاء Inbox محفوظًا في PostgreSQL.
 - رفض استخدام رمز B مع UUID الخاص بـ C.
 
-[سجل LAN sandbox](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/47217941779).
+[سجل LAN sandbox #17](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/47347728678).
 
 **حدود الدليل:** هذه محاكاة LAN عبر Docker service containers وثلاث عمليات API، وليست ثلاث VMs كاملة أو أجهزة Windows فعلية. كما أنها تختبر النقل والتخزين فقط. رد API ما زال `staged_not_applied` ولا يطبق الحدث على قاعدة العيادة؛ لذلك لا تُعد مزامنة Hybrid مكتملة ولا تُستخدم بيانات حقيقية.
+
+
+## تحديث أدلة النقل — 4 ديسمبر 2026
+
+- Windows workflow #105 على نفس رأس الكود اجتاز 6/6 وظائف، وشمل اختبارات Backend وعددها 233 ناجحًا (48 تحذيرًا)، migrations، PostgreSQL 17، النسخ المشفر والاستعادة، وبناء/اختبار NSIS.
+- LAN sandbox #17 اجتاز تشغيل ثلاث عقد مستقلة؛ لكنه لا يغيّر حالة التطبيق: Inbox ما زال `staged_not_applied`.
+- كود العامل الدوري موجود في `apps/server/app/sync_transport.py` ومربوط بـFastAPI lifespan. دورة النقل كل 15 ثانية عند تفعيل الطرف، مع دفعات محدودة وHTTPS ورفض redirects وRetry/Backoff حتى 5 دقائق.
+- اختبار النقل الآلي يغطي تسليم الأحداث بعد إقرار Inbox، ترك المؤشر معلقًا بعد فشل الإرسال، تعطيل الطرف، ومنع redirects. لا يغطي تطبيق الأحداث الواردة على الجداول الطبية/المالية.
+- لذلك حالة النقل: **موجود ومختبر آليًا**؛ حالة Hybrid apply/conflicts/attachments/failover: **غير مكتملة**.
+- التقرير الشامل: [VERIFICATION_REPORT_AR.md](VERIFICATION_REPORT_AR.md).

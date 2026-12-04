@@ -39,6 +39,7 @@ from .config import (
     BACKUP_SUPABASE_BUCKET,
     BOOTSTRAP_TOKEN, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
+    SYNC_TRANSPORT_ENABLED,
 )
 from .database import Base, engine, get_db
 from .schema_guard import assert_database_schema_current
@@ -196,7 +197,7 @@ async def lifespan(application: FastAPI):
         print(f"Vet med one-time bootstrap token saved to: {BOOTSTRAP_TOKEN_FILE}")
     worker_task = None
     worker_stop = None
-    if not hasattr(application.state, "test_session_factory"):
+    if SYNC_TRANSPORT_ENABLED and not hasattr(application.state, "test_session_factory"):
         worker_stop = asyncio.Event()
         worker_task = asyncio.create_task(sync_transport_loop(SessionLocal, worker_stop, app_env=APP_ENV))
     try:

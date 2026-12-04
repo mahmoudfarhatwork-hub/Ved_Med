@@ -76,11 +76,17 @@ if ($LASTEXITCODE -ne 0) {
 $existingLines = [IO.File]::ReadAllLines($EnvironmentFile)
 $updatedLines = New-Object 'System.Collections.Generic.List[string]'
 $backupSettingWritten = $false
+$backupBackendWritten = $false
 foreach ($line in $existingLines) {
     if ($line -match '^\s*VETMED_BACKUP_DIR\s*=') {
         if (!$backupSettingWritten) {
             $updatedLines.Add("VETMED_BACKUP_DIR=$BackupDirectory")
             $backupSettingWritten = $true
+        }
+    } elseif ($line -match '^\s*VETMED_BACKUP_STORAGE_BACKEND\s*=') {
+        if (!$backupBackendWritten) {
+            $updatedLines.Add('VETMED_BACKUP_STORAGE_BACKEND=local')
+            $backupBackendWritten = $true
         }
     } else {
         $updatedLines.Add($line)
@@ -89,7 +95,7 @@ foreach ($line in $existingLines) {
 if (!$backupSettingWritten) {
     $updatedLines.Add("VETMED_BACKUP_DIR=$BackupDirectory")
 }
-if ($updatedLines -notcontains 'VETMED_BACKUP_STORAGE_BACKEND=local') {
+if (!$backupBackendWritten) {
     $updatedLines.Add('VETMED_BACKUP_STORAGE_BACKEND=local')
 }
 

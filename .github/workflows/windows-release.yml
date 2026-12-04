@@ -3,7 +3,7 @@ name: Vet med — Windows release
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [main, master, 'work/**', 'phase-3/**']
     tags: ['v*']
   pull_request:
     branches: [main, master, phase-3/postgres-17-acceptance]

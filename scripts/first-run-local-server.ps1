@@ -223,9 +223,13 @@ if (!$service) {
     Set-RestrictedAcl -Path $postgresOptionFile
     Write-Host '[Vet med] Installing the dedicated PostgreSQL 17 service...' -ForegroundColor Cyan
     try {
-        & winget.exe install --id PostgreSQL.PostgreSQL.17 --exact --scope machine --silent --accept-source-agreements --accept-package-agreements --override ("--optionfile " + $postgresOptionFile)
-        if ($LASTEXITCODE -ne 0) {
-            throw "PostgreSQL 17 could not be installed automatically (winget exit code $LASTEXITCODE)."
+        & winget.exe install --id PostgreSQL.PostgreSQL.17 --exact --source winget --scope machine --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --override ("--optionfile " + $postgresOptionFile)
+        $wingetExitCode = $LASTEXITCODE
+        if ($wingetExitCode -eq -1978335189) {
+            throw 'WinGet reports PostgreSQL 17 is already installed and no update applies, but the Vet med managed service is absent. Vet med will not adopt or overwrite an unknown PostgreSQL cluster; remove the unmanaged PostgreSQL 17 installation and retry.'
+        }
+        if ($wingetExitCode -ne 0) {
+            throw "PostgreSQL 17 could not be installed automatically (winget exit code $wingetExitCode)."
         }
     }
     finally {

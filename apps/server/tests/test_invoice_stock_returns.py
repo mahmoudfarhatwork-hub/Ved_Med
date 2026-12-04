@@ -55,6 +55,7 @@ def _seed_invoice_with_stock_movement(client, *, expiry_days: int = 365):
             name="Synthetic Medication",
             category="medication",
             stock_unit="tablet",
+            created_by=admin_id,
         )
         db.add_all([visit, item])
         db.flush()

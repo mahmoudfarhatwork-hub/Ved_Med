@@ -168,9 +168,33 @@ Write-Host "Installed application executable: $($Application.FullName)" -Foregro
 if (-not [string]::IsNullOrWhiteSpace($UiSmokeTestDll)) {
     $UiSmokeTestDll = (Resolve-Path -LiteralPath $UiSmokeTestDll).Path
     Write-Host 'Running FlaUI UI Automation smoke test against the installed application...' -ForegroundColor Cyan
-    & dotnet $UiSmokeTestDll $Application.FullName
-    if ($LASTEXITCODE -ne 0) {
-        throw "FlaUI UI Automation smoke test failed with exit code $LASTEXITCODE."
+    # WebView2 enables renderer accessibility on demand in normal desktop use.
+    # Force the accessibility tree only for this automated test process; do not
+    # persist this diagnostic browser flag in the installed app or release.
+    $PreviousWebView2Arguments = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+    $WebView2Arguments = @()
+    if (-not [string]::IsNullOrWhiteSpace($PreviousWebView2Arguments)) {
+        $WebView2Arguments += @(
+            $PreviousWebView2Arguments -split '\s+' |
+                Where-Object { $_ -and $_ -ne '--disable-renderer-accessibility' }
+        )
+    }
+    $WebView2Arguments += '--force-renderer-accessibility'
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $WebView2Arguments -join ' '
+    try {
+        & dotnet $UiSmokeTestDll $Application.FullName
+        $UiSmokeExitCode = $LASTEXITCODE
+    }
+    finally {
+        if ($null -eq $PreviousWebView2Arguments) {
+            Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $PreviousWebView2Arguments
+        }
+    }
+    if ($UiSmokeExitCode -ne 0) {
+        throw "FlaUI UI Automation smoke test failed with exit code $UiSmokeExitCode."
     }
     Write-Host '[PASS] FlaUI verified the installed Vet med login window and accessible controls.' -ForegroundColor Green
 }

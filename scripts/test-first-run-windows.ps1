@@ -177,6 +177,23 @@ if (!$superPassword -or !$runtimePassword) {
     throw 'A provisioned PostgreSQL credential file is empty.'
 }
 
+$ServerRoot = Join-Path $ProgramDataRoot 'apps\server'
+$ServerPython = Join-Path $ServerRoot '.venv\Scripts\python.exe'
+if (!(Test-Path -LiteralPath $ServerPython -PathType Leaf)) {
+    throw 'The Local server Python environment is missing after first-run provisioning.'
+}
+Push-Location $ServerRoot
+try {
+    $expectedMigrationHead = (& $ServerPython -c 'from alembic.config import Config; from alembic.script import ScriptDirectory; print(ScriptDirectory.from_config(Config("alembic.ini")).get_current_head())').Trim()
+    $expectedMigrationExit = $LASTEXITCODE
+}
+finally {
+    Pop-Location
+}
+if ($expectedMigrationExit -ne 0 -or [string]::IsNullOrWhiteSpace($expectedMigrationHead)) {
+    throw 'Could not resolve the latest Alembic migration bundled with the Local server.'
+}
+
 $env:PGPASSWORD = $superPassword
 try {
     $serverVersion = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc 'SHOW server_version_num').Trim()
@@ -184,8 +201,8 @@ try {
         throw "Expected a PostgreSQL 17 server; server_version_num was '$serverVersion'."
     }
     $migrationHead = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d vetmed -tAc 'SELECT version_num FROM alembic_version').Trim()
-    if ($LASTEXITCODE -ne 0 -or $migrationHead -ne '0020_sync_transport') {
-        throw "Fresh clinic database did not reach migration 0020_sync_transport (found '$migrationHead')."
+    if ($LASTEXITCODE -ne 0 -or $migrationHead -cne $expectedMigrationHead) {
+        throw "Fresh clinic database did not reach the bundled migration head '$expectedMigrationHead' (found '$migrationHead')."
     }
     $databaseOwner = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'vetmed'").Trim()
     if ($LASTEXITCODE -ne 0 -or $databaseOwner -cne 'vetmed') {

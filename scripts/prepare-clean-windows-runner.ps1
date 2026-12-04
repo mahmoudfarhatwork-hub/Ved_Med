@@ -174,9 +174,11 @@ foreach ($registryRoot in $uninstallRegistryRoots) {
         if ([string]::IsNullOrWhiteSpace([string]$entry.InstallLocation) -or
             [string]::IsNullOrWhiteSpace([string]$entry.UninstallString)) { continue }
 
-        $registeredInstall = [System.IO.Path]::GetFullPath([string]$entry.InstallLocation).TrimEnd('\')
+        $registeredInstallValue = [Environment]::ExpandEnvironmentVariables([string]$entry.InstallLocation)
+        $registeredInstall = [System.IO.Path]::GetFullPath($registeredInstallValue).TrimEnd('\')
         if ($registeredInstall -ine $runnerPostgresRoot) { continue }
-        if ([string]$entry.UninstallString.IndexOf($runnerPostgresRoot, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+        $uninstallCommand = [Environment]::ExpandEnvironmentVariables([string]$entry.UninstallString)
+        if ($uninstallCommand.IndexOf($runnerPostgresRoot, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
 
         Write-Host "[INFO] Removing orphaned PostgreSQL 17 ARP registration at $($registryKey.Name)"
         Remove-Item -LiteralPath $registryKey.PSPath -Recurse -Force

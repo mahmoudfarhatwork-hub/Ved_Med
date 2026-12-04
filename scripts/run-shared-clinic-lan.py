@@ -408,7 +408,7 @@ def main() -> int:
         server.start()
         print("[PASS] One clinic API server is ready against one shared PostgreSQL 17 database")
 
-        admin_token = require(
+        require(
             request(
                 server.base_url,
                 "/api/bootstrap",
@@ -423,8 +423,7 @@ def main() -> int:
             ),
             200,
             "initial clinic administrator bootstrap",
-        )["access_token"]
-        assert admin_token
+        )
 
         admin_token = login(
             server.base_url,

@@ -2540,6 +2540,24 @@ def invoice_detail(invoice_id: int, request: Request, user: User = Depends(requi
         ).all()
         for movement, batch in movement_rows:
             invoice_stock_movements.setdefault(movement.source_id, []).append((movement, batch))
+    returned_by_movement = {}
+    if invoice_item_ids:
+        return_rows = db.execute(
+            select(
+                InvoiceStockReturnLine.source_movement_id,
+                func.coalesce(func.sum(InvoiceStockReturnLine.quantity), 0),
+            )
+            .join(
+                InvoiceStockReturn,
+                InvoiceStockReturn.id == InvoiceStockReturnLine.return_id,
+            )
+            .where(InvoiceStockReturn.invoice_id == invoice.id)
+            .group_by(InvoiceStockReturnLine.source_movement_id)
+        ).all()
+        returned_by_movement = {
+            int(movement_id): Decimal(quantity)
+            for movement_id, quantity in return_rows
+        }
     log_event(db, request, user, "VIEW_FINANCIAL_DETAIL", "invoice", invoice.id)
     db.commit()
     return {
@@ -2564,8 +2582,13 @@ def invoice_detail(invoice_id: int, request: Request, user: User = Depends(requi
                 "base_units_per_sale_unit": str(row.base_units_per_sale_unit) if row.base_units_per_sale_unit is not None else None,
                 "stock_allocations": [
                     {
-                        "batch_id": movement.batch_id, "batch_number": batch.batch_number,
-                        "quantity": str(movement.quantity), "movement_code": movement.movement_code,
+                        "movement_id": movement.id,
+                        "batch_id": movement.batch_id,
+                        "batch_number": batch.batch_number,
+                        "quantity": str(movement.quantity),
+                        "returned_quantity": str(stock_quantity(returned_by_movement.get(movement.id, Decimal("0")))),
+                        "returnable_quantity": str(stock_quantity(Decimal(movement.quantity) - returned_by_movement.get(movement.id, Decimal("0")))),
+                        "movement_code": movement.movement_code,
                     }
                     for movement, batch in invoice_stock_movements.get(row.id, [])
                 ],

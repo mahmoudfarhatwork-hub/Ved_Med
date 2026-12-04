@@ -4,6 +4,10 @@ import { api } from './api';
 import type { CashbookSnapshot, ClinicProfile, InventoryItem, InventoryUnitConversion, Invoice, InvoiceDetail } from './types';
 
 type EntryMode = 'payment' | 'refund' | null;
+type StockReturnCondition = 'unopened_intact'|'opened_or_damaged'|'temperature_excursion'|'expired';
+type StockReturnDisposition = 'restock'|'quarantine'|'discard';
+type StockAllocation = NonNullable<InvoiceDetail['items'][number]['stock_allocations']>[number];
+type StockReturnTarget = {invoiceItemId:number;description:string;allocation:StockAllocation};
 type InvoiceDraftItem = {id:string;description:string;quantity:string;unit_price:string;inventory_item_id?:number;unit_conversion_id?:number};
 type InvoiceDraft = {visit_id:string;items:InvoiceDraftItem[];discount:string;idempotency_key:string};
 
@@ -11,7 +15,7 @@ function emptyInvoiceDraft():InvoiceDraft {
   return {visit_id:'',items:[{id:'item-1',description:'كشف / خدمة',quantity:'1',unit_price:''}],discount:'0',idempotency_key:crypto.randomUUID()};
 }
 
-export default function FinancePage({ canCreate, canPay, canRefund, canPrint, canCreateExpense, canSetOpeningBalance, canViewInventory, clinicProfile }: {canCreate:boolean; canPay:boolean; canRefund:boolean; canPrint:boolean; canCreateExpense:boolean; canSetOpeningBalance:boolean; canViewInventory:boolean; clinicProfile:ClinicProfile}) {
+export default function FinancePage({ canCreate, canPay, canRefund, canPrint, canCreateExpense, canSetOpeningBalance, canViewInventory, canManageInventory, clinicProfile }: {canCreate:boolean; canPay:boolean; canRefund:boolean; canPrint:boolean; canCreateExpense:boolean; canSetOpeningBalance:boolean; canViewInventory:boolean; canManageInventory:boolean; clinicProfile:ClinicProfile}) {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [cashbook, setCashbook] = useState<CashbookSnapshot | null>(null);
   const [cashbookLoading, setCashbookLoading] = useState(true);
@@ -21,6 +25,8 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
   const [openingDraft, setOpeningDraft] = useState({amount:'',direction:'income' as 'income'|'expense'});
   const [selected, setSelected] = useState<Invoice | null>(null);
   const [details, setDetails] = useState<InvoiceDetail | null>(null);
+  const [stockReturnTarget,setStockReturnTarget] = useState<StockReturnTarget|null>(null);
+  const [stockReturnDraft,setStockReturnDraft] = useState<{quantity:string;reason:string;condition:StockReturnCondition;disposition:StockReturnDisposition}>({quantity:'',reason:'',condition:'unopened_intact',disposition:'restock'});
   const [entryMode, setEntryMode] = useState<EntryMode>(null);
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('cash');
@@ -38,16 +44,17 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   useEffect(() => {
-    if (!creating && !details && !(selected && entryMode)) return;
+    if (!creating && !details && !stockReturnTarget && !(selected && entryMode)) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || busy) return;
       if (creating) setCreating(false);
+      else if (stockReturnTarget) setStockReturnTarget(null);
       else if (selected && entryMode) { setSelected(null); setEntryMode(null); }
       else setDetails(null);
     };
     window.addEventListener('keydown',handleKeyDown);
     return () => window.removeEventListener('keydown',handleKeyDown);
-  },[creating,details,selected,entryMode,busy]);
+  },[creating,details,stockReturnTarget,selected,entryMode,busy]);
 
   async function load() { setLoading(true); setError(''); try { setInvoices(await api.invoices()); } catch(e) { setError((e as Error).message); } finally { setLoading(false); } }
   async function loadCashbook() { setCashbookLoading(true); try { setCashbook(await api.cashbook()); } catch(e) { setError((e as Error).message); } finally { setCashbookLoading(false); } }
@@ -197,6 +204,57 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
     try { setDetails(await api.invoiceDetail(invoice.id)); }
     catch(e) { setError((e as Error).message); }
     finally { setDetailLoading(false); }
+  }
+
+  function beginStockReturn(invoiceItemId:number,description:string,allocation:StockAllocation) {
+    if (!canManageInventory || Number(allocation.returnable_quantity)<=0) return;
+    setError('');
+    setMessage('');
+    setStockReturnDraft({
+      quantity:allocation.returnable_quantity,
+      reason:'إرجاع عميل من فاتورة',
+      condition:'unopened_intact',
+      disposition:'restock',
+    });
+    setStockReturnTarget({invoiceItemId,description,allocation});
+  }
+
+  async function recordStockReturn(event:FormEvent) {
+    event.preventDefault();
+    if (!details || !stockReturnTarget || !canManageInventory) return;
+    const quantity=Number(stockReturnDraft.quantity);
+    const remaining=Number(stockReturnTarget.allocation.returnable_quantity);
+    if (!Number.isFinite(quantity) || quantity<=0 || quantity>remaining) {
+      setError('الكمية يجب أن تكون أكبر من صفر ولا تتجاوز المتاح للإرجاع ('+remaining+').');
+      return;
+    }
+    if (stockReturnDraft.disposition==='restock' && stockReturnDraft.condition!=='unopened_intact') {
+      setError('لا يمكن إعادة الصنف للمخزون القابل للبيع إلا إذا كان مغلقًا وسليمًا.');
+      return;
+    }
+    setBusy(true); setError(''); setMessage('');
+    try {
+      const result=await api.createInvoiceStockReturn(details.id,{
+        idempotency_key:crypto.randomUUID(),
+        reason:stockReturnDraft.reason.trim(),
+        lines:[{
+          invoice_item_id:stockReturnTarget.invoiceItemId,
+          source_movement_id:stockReturnTarget.allocation.movement_id,
+          quantity:String(stockReturnDraft.quantity),
+          condition:stockReturnDraft.condition,
+          disposition:stockReturnDraft.disposition,
+        }],
+      });
+      setMessage('تم تسجيل مرتجع المخزون '+result.return_code+'. لم يتم إنشاء استرداد مالي تلقائي.');
+      setStockReturnTarget(null);
+      setStockReturnDraft({quantity:'',reason:'',condition:'unopened_intact',disposition:'restock'});
+      const [freshDetails]=await Promise.all([api.invoiceDetail(details.id),load()]);
+      setDetails(freshDetails);
+    } catch(e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function printDetails() {

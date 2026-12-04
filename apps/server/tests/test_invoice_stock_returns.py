@@ -158,6 +158,16 @@ def test_invoice_stock_return_restock_is_limited_to_original_movement_and_idempo
     assert first_result["lines"][0]["disposition"] == "restock"
     assert first_result["lines"][0]["quantity"] == "1.000"
 
+    invoice_detail = client.get(
+        f"/api/finance/invoices/{seed['invoice_id']}",
+        headers=admin_headers,
+    )
+    assert invoice_detail.status_code == 200, invoice_detail.text
+    allocation = invoice_detail.json()["items"][0]["stock_allocations"][0]
+    assert allocation["movement_id"] == seed["movement_id"]
+    assert allocation["returned_quantity"] == "1.000"
+    assert allocation["returnable_quantity"] == "2.000"
+
     replay = client.post(url, headers=admin_headers, json=payload)
     assert replay.status_code == 200, replay.text
     assert replay.json()["duplicate_request"] is True

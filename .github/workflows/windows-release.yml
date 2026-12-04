@@ -259,16 +259,10 @@ jobs:
 
       - name: Remove image-provided PostgreSQL 17 from the ephemeral runner
         shell: pwsh
-        run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-            throw 'This PostgreSQL cleanup is restricted to ephemeral GitHub-hosted runners.'
-          }
+        run: ./scripts/prepare-clean-windows-runner.ps1
 
-          # The hosted Windows image may already register PostgreSQL 17 in WinGet.
-          # Remove only that image-provided package so the following test exercises
-          # the shipped first-run installer from a genuinely empty PG17 state.
-          $knownServices = @(Get-Service -ErrorAction Stop | Where-Object {
-            $_.Name -match '^(postgresql-x64-17|VetMedPostgreSQL17)        shell: pwsh
+      - name: Exercise first-run local server setup on a real Windows VM
+        shell: pwsh
         timeout-minutes: 35
         run: |
           $bundle = './apps/desktop/src-tauri/target/release/bundle/nsis'

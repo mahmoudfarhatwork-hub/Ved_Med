@@ -201,3 +201,13 @@ def test_api_startup_waits_for_database_and_scheduler_retries_process_failures()
     assert "while True:" in service
     assert "time.sleep(5)" in service
     assert "-RestartCount 999" in task
+
+def test_first_run_script_is_single_complete_powershell_program_with_fernet_key_guard():
+    script = _first_run_script()
+    assert script.rstrip().endswith("Stop-Transcript | Out-Null")
+    assert script.count("function New-Secret") == 1
+    assert script.count("[READY] Vet med local server is installed and running.") == 1
+    assert "$syncCredentialKey -notmatch '^[A-Za-z0-9_-]{43}=$'" in script
+    assert "$decodedSyncCredentialKey.Length -ne 32" in script
+    assert not any(line.strip() == ") {" for line in script.splitlines())
+

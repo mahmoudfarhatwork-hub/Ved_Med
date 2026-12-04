@@ -18,7 +18,7 @@ $Port=55432
 $Data=Join-Path $env:ProgramData 'VetMedPostgreSQL17-CI\data'
 $Secrets=Join-Path $env:ProgramData 'VetMed\secrets'
 $Secret=Join-Path $Secrets 'postgres-superuser.secret'
-function Run([string]$Exe,[string[]]$Args){& $Exe @Args;if($LASTEXITCODE -ne 0){throw "Command failed: $Exe (exit $LASTEXITCODE)"}}
+function Run([string]$Exe,[string[]]$ArgList){& $Exe @ArgList;if($LASTEXITCODE -ne 0){throw "Command failed: $Exe (exit $LASTEXITCODE)"}}
 function Ready([int]$Seconds=120){
   $end=[DateTime]::UtcNow.AddSeconds($Seconds);$last='No response'
   while([DateTime]::UtcNow -lt $end){

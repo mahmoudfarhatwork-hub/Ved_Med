@@ -64,8 +64,20 @@ function Wait-ForApi {
 
 # Fail rather than silently reuse a pre-existing PostgreSQL service, database,
 # app install, or clinic ProgramData. This makes this a real first-run test.
-if (Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue) {
-    throw "The Windows runner is not clean: $PostgresServiceName already exists."
+$existingPostgresServices = @(Get-Service -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -match '(?i)postgresql|vetmedpostgres'
+})
+if ($existingPostgresServices.Count -gt 0) {
+    $serviceNames = ($existingPostgresServices | ForEach-Object { $_.Name }) -join ', '
+    throw "The Windows runner is not clean: PostgreSQL services already exist ($serviceNames)."
+}
+$existingPostgresProcesses = @(Get-Process -Name postgres,pg_ctl -ErrorAction SilentlyContinue)
+if ($existingPostgresProcesses.Count -gt 0) {
+    throw 'The Windows runner is not clean: PostgreSQL server processes are already running.'
+}
+$postgresInstallRoot = Join-Path $env:ProgramFiles 'PostgreSQL\17'
+if (Test-Path -LiteralPath $postgresInstallRoot) {
+    throw "The Windows runner is not clean: PostgreSQL 17 binaries/data already exist at $postgresInstallRoot."
 }
 if (Test-Path -LiteralPath $InstallDir) {
     throw "The Windows runner is not clean: $InstallDir already exists."
@@ -77,18 +89,30 @@ if (Test-Path -LiteralPath $ProgramDataRoot) {
     }
     Remove-Item -LiteralPath $ProgramDataRoot -Force
 }
-$portProbe = New-Object System.Net.Sockets.TcpClient
-try {
-    $connect = $portProbe.BeginConnect('127.0.0.1', $PostgresPort, $null, $null)
-    if ($connect.AsyncWaitHandle.WaitOne(1000) -and $portProbe.Connected) {
-        throw "TCP port $PostgresPort is already occupied; refusing to change another service."
+foreach ($port in @(5432, 5433, $PostgresPort)) {
+    $portProbe = New-Object System.Net.Sockets.TcpClient
+    try {
+        $connect = $portProbe.BeginConnect('127.0.0.1', $port, $null, $null)
+        if ($connect.AsyncWaitHandle.WaitOne(1000) -and $portProbe.Connected) {
+            throw "TCP port $port is already occupied; refusing to change another service."
+        }
+    }
+    finally {
+        $portProbe.Dispose()
     }
 }
-finally {
-    $portProbe.Dispose()
-}
-if (!(Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+$wingetCommand = Get-Command winget.exe -ErrorAction SilentlyContinue
+if (!$wingetCommand) {
     throw 'Windows App Installer (winget) is not available on this runner; the actual PostgreSQL first-run installer cannot be tested.'
+}
+$packageInventory = @(& $wingetCommand.Source list --id PostgreSQL.PostgreSQL.17 --exact --source winget --accept-source-agreements --disable-interactivity 2>&1)
+$packageInventoryExit = $LASTEXITCODE
+$packageInventoryText = $packageInventory -join [Environment]::NewLine
+if ($packageInventoryText -match '(?i)PostgreSQL\.PostgreSQL\.17') {
+    throw 'The runner still reports PostgreSQL 17 as installed. The Windows workflow must remove the image-provided package before a clean first-run test.'
+}
+if ($packageInventoryExit -ne 0 -and $packageInventoryText -notmatch '(?i)no installed package|no package found|no installed') {
+    throw "Could not verify a clean WinGet PostgreSQL inventory (exit code $packageInventoryExit): $packageInventoryText"
 }
 
 Write-Host '[INFO] Installing the Vet med desktop payload without bypassing its first-run test script.' -ForegroundColor Cyan

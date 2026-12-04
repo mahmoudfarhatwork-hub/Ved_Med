@@ -208,4 +208,11 @@ if (!(Test-Path -LiteralPath $PreservationMarker -PathType Leaf)) {
     throw 'The uninstaller removed the ProgramData preservation marker. Clinic data must survive app removal.'
 }
 Remove-Item -LiteralPath $PreservationMarker -Force
+$VetMedProgramData = Join-Path $env:ProgramData 'VetMed'
+if (Test-Path -LiteralPath $VetMedProgramData -PathType Container) {
+    $RemainingProgramData = @(Get-ChildItem -LiteralPath $VetMedProgramData -Force -ErrorAction SilentlyContinue)
+    if ($RemainingProgramData.Count -eq 0) {
+        Remove-Item -LiteralPath $VetMedProgramData -Force
+    }
+}
 Write-Host '[PASS] NSIS install, bundled server payload, launch, uninstall and data-preservation smoke tests completed.' -ForegroundColor Green

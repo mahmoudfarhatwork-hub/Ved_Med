@@ -217,6 +217,10 @@ async def lifespan(application: FastAPI):
 
 app = FastAPI(
     title="Vet med API", version="0.4.21", description="LAN-first veterinary clinic management API", lifespan=lifespan,
+    # The clinic uses its own audit trail and does not configure OpenTelemetry.
+    # Disable FastAPI's optional native OTel hooks so an unrelated SDK/API
+    # signature change cannot break request handling in production or CI.
+    telemetry={"tracing": False, "metrics": False, "logs": False},
     docs_url=None if APP_ENV == "production" else "/docs",
     redoc_url=None if APP_ENV == "production" else "/redoc",
     openapi_url=None if APP_ENV == "production" else "/openapi.json",

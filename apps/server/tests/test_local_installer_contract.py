@@ -202,6 +202,26 @@ def test_api_startup_waits_for_database_and_scheduler_retries_process_failures()
     assert "time.sleep(5)" in service
     assert "-RestartCount 999" in task
 
+def test_first_run_script_creates_local_only_service_environment_and_disables_peer_transport():
+    script = _first_run_script()
+    assert "$environmentLines = @(" in script
+    assert "VETMED_ENV=production" in script
+    assert "VETMED_STORAGE_BACKEND=local" in script
+    assert "VETMED_BACKUP_STORAGE_BACKEND=local" in script
+    assert "VETMED_DATABASE_URL=postgresql+psycopg://vetmed_app:" in script
+    assert "VETMED_SYNC_CREDENTIAL_KEY=$syncCredentialKey" in script
+    assert "VETMED_SYNC_TRANSPORT_ENABLED=false" in script
+
+
+def test_local_first_run_acceptance_compares_database_to_bundled_alembic_head():
+    repository_root = Path(__file__).resolve().parents[3]
+    script = (repository_root / "scripts" / "test-first-run-windows.ps1").read_text(encoding="utf-8")
+    assert "ScriptDirectory.from_config" in script
+    assert "get_current_head()" in script
+    assert "$migrationHead -cne $expectedMigrationHead" in script
+    assert "0020_sync_transport" not in script
+
+
 def test_first_run_script_is_single_complete_powershell_program_with_fernet_key_guard():
     script = _first_run_script()
     assert script.rstrip().endswith("Stop-Transcript | Out-Null")

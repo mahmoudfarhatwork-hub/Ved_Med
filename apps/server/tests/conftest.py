@@ -12,6 +12,15 @@ from app.models import User, UserPermission
 from app.security import hash_password
 
 
+@pytest.fixture(autouse=True)
+def reset_storage_backend_between_tests():
+    from app.storage import reset_storage_backend
+
+    reset_storage_backend()
+    yield
+    reset_storage_backend()
+
+
 @pytest.fixture()
 def client():
     engine = create_engine(
@@ -49,7 +58,7 @@ def client():
 
     app.dependency_overrides[get_db] = override_get_db
     with TestingSession() as db:
-        admin = User(username="admin", full_name="Clinic Admin", password_hash=hash_password("StrongPass!2026"), is_admin=True)
+        admin = User(username="admin", full_name="Clinic Admin", password_hash=hash_password("StrongPass!2026"), is_admin=True, is_primary_admin=True)
         staff = User(username="staff", full_name="Clinic Staff", password_hash=hash_password("StaffPass!2026"), is_admin=False)
         db.add_all([admin, staff])
         db.flush()

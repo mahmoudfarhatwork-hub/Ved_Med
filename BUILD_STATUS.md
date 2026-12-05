@@ -1,67 +1,84 @@
 # Vet med — Build & Acceptance Status
 
-**Source candidate:** `0.4.21`  
-**Latest published Windows installer:** `v0.4.20`  
-**Snapshot:** 27 November 2026  
-**Repository:** `veterinarydev-png/Ved_Med`
+**آخر تحديث:** 1 ديسمبر 2026  
+**المستودع المعتمد للعمل:** `mahmoudfarhatwork-hub/Ved_Med` — الحساب الاحتياطي  
+**فرع العمل:** `work/cloud-readiness-2026-11-30`  
+**النسخة المرشحة:** `0.4.21`  
+**الحالة:** Auto-setup implementation is in review/CI; not yet production-certified.
 
-## Current Git state
+## الحالة التنفيذية
 
-- PR #12 — supplier-credit partial/full settlement, immutable settlement ledger and PostgreSQL concurrency/restore coverage: merged into `main`; included in published `v0.4.20`.
-- PR #14 — invoice draft catalogue selection: merged into `main`.
-- PR #15 — in-app medical attachment preview (JPEG, PNG, WebP, GIF and PDF): merged into `main`.
-- Both PR #14 and PR #15 passed all five CI jobs on their final PR heads. Each run reported 86 backend tests passed, PostgreSQL 17 migration/append-only, FEFO/supplier/invoice concurrency, encrypted backup/restore, and Windows NSIS build/install/launch/uninstall.
-- The PR #15 head included the PR #14 invoice composer changes; the final merge contains both features once.
-- The main-branch merge push starts a fresh full validation run. A PR green run is not a substitute for verifying the merge-commit run.
+- PR #2 مفتوح كـ Draft ولم يُدمج. لا تغييرات على `main`.
+- آخر تقييم آلي: CI run [46535041358](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46535041358) على commit `3cfaa5a0212bdabd1018cf7423d98e88561b718e`.
+- Backend tests، Desktop frontend build، PostgreSQL 17 migrations/append-only، concurrency، encrypted backup/restore، وفحص PowerShell syntax ظهرت جميعها **success** في ذلك التشغيل.
+- Windows NSIS build في التشغيل نفسه لم يظهر له نجاح نهائي وقت آخر تحديث؛ لذلك لا نعتمد المثبّت أو checksum حتى يصدر حكم CI النهائي.
+- تم الاحتفاظ بمثبت `0.4.21` السابق كـDraft قديم فقط؛ لا يضم إعداد الخادم التلقائي الجديد.
+- التعديلات الجديدة تضيف حزمة Server ومigrations داخل موارد المثبت، إعداد Local first-run على جهاز العيادة الرئيسي، وbootstrap للمدير من التطبيق دون نسخ رمز محلي.
+- لم يتم دمج PR #2، ولم يتم تعديل `main`، ولم يتم نشر Render أو Cloud API.
+- لم يتم دمج PR #2، ولم يتم تعديل `main`، ولم يتم نشر Render.
 
-## Implemented product scope
+## ما اكتمل أو اجتاز الاختبار
 
-- Clinical records: owners, pets, visits, history, vitals, diagnoses, prescriptions, vaccinations, diagnostics, procedures, anesthesia/monitoring, hospitalization, follow-ups and attachments.
-- Identity/security: administrator-provisioned users, username/password authentication, Argon2id password hashing, expiring/revocable sessions, login throttling and granular API-enforced permissions.
-- Audit: hash-chained events and database protection against ordinary UPDATE/DELETE attempts on protected ledgers.
-- Finance: EGP invoices, discounts, partial payments, refunds, expenses, opening balance and append-only cashbook; supplier credit notes with partial/full settlement.
-- Inventory: SKU catalogue, supplier receipts, batches/lots/expiry, FEFO dispensing, adjustments, physical stocktake and supplier returns.
-- Desktop: Arabic-first RTL Windows client; invoice draft catalogue picker; in-app preview for supported medical images and PDFs.
-- Backup: encrypted database + attachment backup, in-app list/create/verify; destructive restore remains an offline maintenance operation.
+- الهوية والصلاحيات: حساب المدير الرئيسي، تقييد صلاحيات الموظفين، وتغيير كلمة المرور المؤقتة عند أول دخول ضمن الفرع.
+- نشاط الموظفين: سجل تدقيق وسلسلة تحقق، وتغذية نشاط لحظية للمدير عبر SSE مع إعادة الاتصال.
+- المخزون: الوحدات الأساسية وتحويلات العبوات، الدفعات والصلاحية، FEFO، التسويات والمرتجعات.
+- ربط الفاتورة بالمخزون: حفظ صنف المخزون ووحدة البيع، خصم ذري ضمن معاملة الفاتورة، FEFO، منع المخزون غير الكافي، مفتاح Idempotency لمنع تكرار الخصم، حفظ تفاصيل الدفعات، وسجل التدقيق.
+- اختبار التحويل: بيع عبوتين بمعامل 5 يخصم 10 وحدات أساسية ويحتفظ بتفاصيل العبوة والدفعة.
+- المالية: فواتير ومدفوعات واستردادات ومصروفات ودفتر نقدية وتسويات موردين.
+- النسخ المحلي: PostgreSQL + المرفقات في حزمة مشفرة، واختبارات إنشاء/تحقق/استعادة.
+- Windows Desktop: بناء NSIS واختبار التثبيت والتشغيل والإزالة بنجاح.
+- Local first-run: المثبت يضم server payload، ويجهز PostgreSQL 17 وPython 3.12، role/database وsecrets، TLS، firewall محدودًا إلى Private/LocalSubnet، وScheduled Task للـAPI؛ ثم يفتح شاشة المدير الأول مباشرة.
+- إعداد أجهزة الموظفين: جهاز الاستضافة ينشئ ZIP عامًّا يحتوي CA certificate وIP/hostname فقط. يختاره العميل أثناء التثبيت، ويقارن 16 خانة من SHA-256 قبل تثبيت CA وإضافة DNS محليًا. لا يحتوي ZIP أي مفاتيح خاصة.
+- الإعداد المحلي لا يحتاج نسخ bootstrap token؛ الخادم يسمح به فقط من loopback وTauri Origin موثوق، ويمنعه نهائيًا بعد إنشاء أول مستخدم.
+- مجلدات التطبيق والبيانات والمفاتيح في ProgramData مقيدة إلى SYSTEM وAdministrators بصلاحيات recursive، ويُكتب سجل إعداد محمي في C:\ProgramData\VetMed\setup.log؛ إزالة Desktop يجب ألا تحذف بيانات العيادة.
+- اختبار NSIS يضيف تحققًا من وجود ملفات server payload ووجود marker في ProgramData بعد إزالة التطبيق.
 
-## Release pipeline
+## Local — المتبقي
 
-- CI gates: frontend typecheck/build, backend tests + SQLite migration smoke test, PostgreSQL 17 migration/append-only validation, PostgreSQL concurrency acceptance, encrypted PostgreSQL backup/restore, and Windows NSIS build/install/launch/uninstall smoke test.
-- Production Release assets must be published only by pushing a version tag matching all package metadata (for example `v0.4.21`). A normal push to `main` must never overwrite an existing release.
-- The desktop installer is the Windows client only. It does not install PostgreSQL or deploy the FastAPI server.
+- اختبار التثبيت التلقائي end-to-end على جهاز Windows 10/11 نظيف مع PostgreSQL installer الفعلي، ثم التحقق من Windows Service وAPI بعد reboot.
+- اختبار أن مدير العيادة يستطيع إنشاء الحساب الأول من شاشة التطبيق وأن bootstrap يُرفض للمرة الثانية.
+- نقل ملف الانضمام العام عبر USB موثوق إلى كل عميل، ثم اختبار HTTPS فعليًا بعد مطابقة البصمة؛ لم يُنفذ اختبار أجهزة LAN حقيقي بعد.
+- اختبار جهازين أو ثلاثة على LAN، الكتابة المتزامنة، إعادة الاتصال بعد انقطاع، وتحقق صلاحيات الملفات/مجلدات البيانات.
+- اختيار قرص منفصل للنسخ، وإجراء restore drill في بيئة معزولة.
+- اختبار إلغاء تثبيت Desktop مع التأكد من بقاء PostgreSQL وProgramData والنسخ والمرفقات.
 
-## Phase 1 — package-unit conversion in active development
+نجاح Windows CI لا يساوي قبول شبكة عيادة فعلية. لا تستخدم بيانات مرضى أو بيانات مالية حقيقية قبل إغلاق هذه الخطوات.
 
-Branch: `feat/inventory-package-units-0.4.21` (unreleased; do not tag or distribute yet).
+## Supabase / Cloud
 
-- Versioned package-to-base-unit conversions per inventory item.
-- Stock, FEFO, dispensing, returns, adjustments and stocktakes remain in the base stock unit.
-- Receipts calculate base quantity and unit cost on the server; incompatible precision is rejected rather than silently rounded.
-- Every batch stores its original package label, quantity, factor and package cost, while per-base-unit cost uses 8 decimal places.
-- Old conversion definitions cannot be edited/reactivated/deleted; deactivation plus a new version preserves history.
-- Supplier-return credits use cumulative batch-level rounding to reconcile repeated partial returns to the original package price.
-- Arabic manager UI supports defining/deactivating package units and choosing them on receipt.
+المشروع `Ved_Med` نشط على PostgreSQL 17.12 في `eu-central-1`.
 
-Acceptance pending on the exact final branch head: API/SQLite immutability tests, legacy 0011-to-0012 data migration test, PostgreSQL 17 migration/guards, encrypted backup/restore snapshot test, FEFO and return reconciliation, Linux frontend quality, Windows NSIS install/launch/uninstall.
+- 37 جدولًا في public وRLS مفعّل على 37/37.
+- 37 سياسة حماية موجودة.
+- ثلاث migrations مسجلة في Supabase.
+- ثلاث Storage buckets خاصة: `medical-attachments` (25 MiB)، `profile-photos` (5 MiB)، `user-profile-photos` (5 MiB).
+- Security Advisor لم يعرض مخالفات أمنية عند آخر فحص.
+- لا توجد سجلات عيادة أو مستخدمون؛ لم يتم إنشاء المدير الأول.
+- Performance Advisor يعرض 88 ملاحظة INFO عن فهارس غير مستخدمة؛ لا تُحذف قبل ظهور workload فعلي وقياسه.
 
-## Remaining product work — tracked in implementation order
+**المتبقي:** نشر/تشغيل FastAPI متصل بـSupabase، اختبار Bootstrap/Login والصلاحيات ورفع/تنزيل/حذف الملفات من Desktop، ثم Cloud backup/restore مشفر لقاعدة البيانات وكل ملفات Storage في حزمة واحدة. لا توجد خدمة Render حاليًا؛ لا تنشأ موارد قد ترتب تكلفة قبل موافقة صريحة على الخطة والتكلفة.
 
-1. Invoice-to-inventory posting (after package conversions merge): explicit catalogue item linkage, atomic stock movements, concurrent oversell protection, retries/idempotency, and refunds/cancellations as compensating movements.
-2. Cloud backup and synchronization architecture (Supabase/R2 requirements, encryption/key ownership, retention, conflict model and tested recovery/failover; not currently implemented).
-4. Duplicate owner/pet merge with audited reassignment and conflict-safe rules.
-5. Consent and emergency workflows.
-6. Species-specific clinical decision-support requirements and clinician-reviewed guardrails.
-7. Clinic-branded A4 PDF/receipt templates and English/LTR localization.
+Cloud backup/restore ما زال مغلقًا عمدًا في API حتى يدعم قاعدة البيانات والتخزين معًا.
 
-## Production acceptance — not yet certified
+## Hybrid / Sync / Failover
 
-Before real patient or financial data is entered, the clinic must complete and record:
-- PostgreSQL staging migration and restore on separate physical backup media.
-- Two or more real clinic PCs over the actual LAN, including concurrent transactions and server/network restart recovery.
-- Windows service account, Task Scheduler, TLS trust, firewall scope and filesystem ACL checks on clinic hardware.
-- Role isolation using real staff accounts.
-- Printer/PDF acceptance and clinic-owner approval.
-- Backup retention/rotation, off-site copy and recovery-point objectives.
-- Code signing/SmartScreen and privacy/retention review.
+غير منفذة بعد:
+- Outbox للأحداث وSync cursors وretry/backoff وidempotent replay.
+- معرفات ثابتة ومصدر/إصدار السجل وtombstones.
+- مزامنة ملفات مع checksums واستكمال النقل عند الانقطاع.
+- شاشة تعارضات ومراجعة المدير، خاصة للماليات والمخزون والملفات الطبية.
+- Cutover مضبوط بين Local وCloud، ومنع split-brain، وrollback وautomatic failover.
 
-**Decision:** source is a strong feature-complete candidate for controlled dummy-data clinic trials, but is not production-certified. Do not use real clinic data until the manual acceptance gates above pass.
+لا تبدأ هذه المرحلة قبل اكتمال Local وCloud backup/restore.
+
+## الأعمال التالية حسب ترتيب الأولوية
+
+1. إغلاق تجربة Local على Windows/LAN بعد إنهاء الكود الجاهز.
+2. إكمال تشغيل Cloud من طرف إلى طرف والنسخ/الاستعادة السحابية.
+3. بناء Hybrid والمزامنة وحل التعارضات والتحويل الآمن.
+4. استكمال إجراءات إلغاء/استرداد الفاتورة المرتبطة بالمخزون بحركات عكسية معتمدة، ودمج المالك/الحيوان، والموافقات والطوارئ، والتقارير والطباعة.
+5. قبول عيادة فعلي، ثم إصدار Production بعد مراجعة PR وموافقة الدمج.
+
+## قرار الاستخدام
+
+النسخة الحالية مرشح قوي لتجربة تقنية ببيانات وهمية بعد تجهيز خادم Local. لا تعتبر Cloud أو Hybrid أو Failover جاهزة، ولا تعتبر النسخة Production-certified.

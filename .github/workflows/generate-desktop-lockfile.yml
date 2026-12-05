@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - phase-8/supplier-credit-settlement
+      - work/cloud-readiness-2026-11-30
     paths:
       - '.github/workflows/generate-desktop-lockfile.yml'
       - 'apps/desktop/package.json'

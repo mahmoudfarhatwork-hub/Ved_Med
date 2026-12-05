@@ -94,7 +94,7 @@ if ($LASTEXITCODE -ne 0) {
 # Create a narrow CSP override for the exact API origin used in this build.
 # The static default only permits vetmed.local and localhost; without this merge
 # a custom LAN hostname/IP would be rejected by the desktop WebView.
-$csp = "default-src 'self'; frame-src 'self' blob:; connect-src ipc: http://ipc.localhost https://ipc.localhost http://127.0.0.1:8765 $ApiOrigin; img-src 'self' asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+$csp = "default-src 'self'; frame-src 'self' blob:; connect-src ipc: http://ipc.localhost https://ipc.localhost http://127.0.0.1:8765 $ApiOrigin https:; img-src 'self' asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
 $Override = @{ app = @{ security = @{ csp = $csp } } }
 $OverrideJson = $Override | ConvertTo-Json -Depth 20 -Compress
 [IO.File]::WriteAllText($TempConfig, $OverrideJson, (New-Object System.Text.UTF8Encoding($false)))
@@ -110,6 +110,11 @@ try {
 
     if (!(Test-Path 'package-lock.json')) { throw 'Dependency step did not produce package-lock.json.' }
     if (!(Test-Path 'dist\index.html')) { throw 'Vite did not produce dist/index.html.' }
+
+    $PrepareServerBundle = Join-Path $PSScriptRoot 'prepare-server-bundle.ps1'
+    if (!(Test-Path $PrepareServerBundle)) { throw "Server bundle preparation script is missing: $PrepareServerBundle" }
+    & $PrepareServerBundle
+    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the self-contained local server payload for the NSIS installer.' }
 
     Invoke-Native 'npm' @('run', 'tauri', '--', 'build', '--bundles', 'nsis', '--config', $TempConfig) 'Tauri Windows build failed'
 

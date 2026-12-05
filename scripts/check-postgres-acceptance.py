@@ -8,7 +8,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import create_engine, delete, text, update
+from sqlalchemy import create_engine, delete, inspect, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -35,7 +35,7 @@ from app.models import (
     Visit,
 )
 
-EXPECTED_REVISION = "0012_inventory_unit_conversions"
+EXPECTED_REVISION = "0014_invoice_inventory_posting"
 
 
 def require(condition: bool, message: str) -> None:
@@ -126,6 +126,43 @@ def main() -> None:
             )
             missing = sorted(required_tables - existing_tables)
             require(not missing, f"PostgreSQL schema is missing tables: {', '.join(missing)}")
+
+            invoice_item_fks = {
+                tuple(item.get("constrained_columns", [])): item.get("referred_table")
+                for item in inspect(connection).get_foreign_keys("invoice_items")
+            }
+            require(
+                invoice_item_fks.get(("inventory_item_id",)) == "inventory_items",
+                "Invoice inventory item foreign key is missing.",
+            )
+            require(
+                invoice_item_fks.get(("unit_conversion_id",)) == "inventory_unit_conversions",
+                "Invoice package-unit foreign key is missing.",
+            )
+            dispense_fks = {
+                tuple(item.get("constrained_columns", [])): item.get("referred_table")
+                for item in inspect(connection).get_foreign_keys("inventory_dispenses")
+            }
+            require(
+                dispense_fks.get(("invoice_item_id",)) == "invoice_items",
+                "Invoice dispense foreign key is missing.",
+            )
+            dispense_checks = {
+                item.get("name"): item.get("sqltext", "")
+                for item in inspect(connection).get_check_constraints("inventory_dispenses")
+            }
+            require(
+                "invoice_item_id" in dispense_checks.get("ck_inventory_dispense_single_source", ""),
+                "Inventory dispense source check does not permit invoice lines exclusively.",
+            )
+            stock_checks = {
+                item.get("name"): item.get("sqltext", "")
+                for item in inspect(connection).get_check_constraints("stock_movements")
+            }
+            require(
+                "'invoice'" in stock_checks.get("ck_stock_movement_source_type", ""),
+                "Stock movement source check does not permit invoice posting.",
+            )
 
         factory = sessionmaker(bind=engine, expire_on_commit=False)
         suffix = uuid.uuid4().hex[:12]
@@ -358,7 +395,7 @@ def main() -> None:
             require(conversion_rejected == 4, f"Expected 4 rejected package-unit definition mutations, received {conversion_rejected}.")
             session.rollback()
 
-        print("PostgreSQL 17 migration: PASS (Alembic head 0012_inventory_unit_conversions)")
+        print("PostgreSQL 17 migration: PASS (Alembic head 0014_invoice_inventory_posting)")
         print("PostgreSQL append-only guards: PASS (16 UPDATE/DELETE attempts rejected across 7 protected ledger tables)")
         print("PostgreSQL package-unit immutability: PASS (3 definition mutations rejected)")
         print("PostgreSQL acceptance: PASS")

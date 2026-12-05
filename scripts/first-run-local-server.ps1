@@ -1,0 +1,406 @@
+#requires -RunAsAdministrator
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$PackageRoot
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+if ($env:OS -ne 'Windows_NT') {
+    throw 'Automatic Vet med server setup is supported on Windows 10/11 x64 only.'
+}
+
+$PackageRoot = (Resolve-Path -LiteralPath $PackageRoot).Path
+$InstallRoot = Join-Path $env:ProgramData 'VetMed'
+$ServerRoot = Join-Path $InstallRoot 'apps\server'
+$ScriptsRoot = Join-Path $InstallRoot 'scripts'
+$DataRoot = Join-Path $InstallRoot 'data'
+$SecretsRoot = Join-Path $InstallRoot 'secrets'
+$EnvironmentFile = Join-Path $ServerRoot '.env'
+$PostgresServiceName = 'VetMedPostgreSQL17'
+$PostgresPort = 55432
+$PostgresPrefix = Join-Path $env:ProgramFiles 'PostgreSQL\17'
+$PostgresBin = Join-Path $PostgresPrefix 'bin'
+$Psql = Join-Path $PostgresBin 'psql.exe'
+$CreatedAt = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+
+function New-Secret {
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        do {
+            # Base64 from 49 random bytes always contains a non-alphanumeric
+            # "=" suffix; enforce uppercase, lowercase and digits for Windows
+            # local-account password complexity as well.
+            $bytes = New-Object byte[] 49
+            $rng.GetBytes($bytes)
+            $candidate = [Convert]::ToBase64String($bytes)
+        } while (
+            $candidate -cnotmatch '[A-Z]' -or
+            $candidate -cnotmatch '[a-z]' -or
+            $candidate -cnotmatch '[0-9]' -or
+            $candidate -notmatch '[^A-Za-z0-9]'
+        )
+    }
+    finally {
+        $rng.Dispose()
+    }
+    return $candidate
+}
+
+function Refresh-ProcessPath {
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $env:Path = (@($machinePath, $userPath, $env:Path) | Where-Object { $_ }) -join ';'
+}
+
+function Require-Winget {
+    if (!(Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+        throw 'Microsoft App Installer (winget) is unavailable. Install or update App Installer, then run Vet med setup again.'
+    }
+}
+
+function Install-PythonRuntime {
+    $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
+    if ($launcher) {
+        & $launcher.Source -3.12 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,12) else 1)' *> $null
+        if ($LASTEXITCODE -eq 0) { return }
+    }
+
+    Require-Winget
+    Write-Host '[Vet med] Installing Python 3.12 runtime...' -ForegroundColor Cyan
+    & winget.exe install --id Python.Python.3.12 --exact --scope machine --silent --accept-source-agreements --accept-package-agreements
+    if ($LASTEXITCODE -ne 0) {
+        throw "Python 3.12 could not be installed automatically (winget exit code $LASTEXITCODE)."
+    }
+    Refresh-ProcessPath
+    $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
+    if (!$launcher) { throw 'Python setup finished but the Windows py launcher was not found. Restart Windows and rerun Vet med setup.' }
+    & $launcher.Source -3.12 -c 'import sys; print(sys.version)'
+    if ($LASTEXITCODE -ne 0) { throw 'Python 3.12 could not be started after installation.' }
+}
+
+function Get-ServerIPv4 {
+    $candidate = Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPv4DefaultGateway -and $_.IPv4Address } |
+        ForEach-Object { $_.IPv4Address } |
+        ForEach-Object { $_.IPAddress } |
+        Where-Object { $_ -and $_ -notlike '127.*' -and $_ -notlike '169.254.*' } |
+        Select-Object -First 1
+    if (!$candidate) {
+        $candidate = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.AddressState -eq 'Preferred' } |
+            Sort-Object InterfaceMetric |
+            Select-Object -ExpandProperty IPAddress -First 1
+    }
+    if (!$candidate) { throw 'No active IPv4 network address was found. Connect this PC to the clinic network and retry.' }
+    return $candidate
+}
+
+function Set-RestrictedAcl([string]$Path, [switch]$Directory) {
+    if ($Directory) {
+        & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
+    } else {
+        & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Could not secure permissions for $Path." }
+}
+
+function Invoke-Psql([string[]]$Arguments) {
+    & $Psql @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "PostgreSQL command failed (exit code $LASTEXITCODE)." }
+}
+
+Write-Host '[Vet med] Preparing the local clinic server...' -ForegroundColor Cyan
+$requiredSource = @(
+    (Join-Path $PackageRoot 'apps\server\app'),
+    (Join-Path $PackageRoot 'apps\server\migrations'),
+    (Join-Path $PackageRoot 'apps\server\alembic.ini'),
+    (Join-Path $PackageRoot 'apps\server\requirements.txt'),
+    (Join-Path $PackageRoot 'scripts\install-api-task.ps1'),
+    (Join-Path $PackageRoot 'scripts\load-server-env.ps1'),
+    (Join-Path $PackageRoot 'scripts\run-api-service.ps1')
+)
+foreach ($path in $requiredSource) {
+    if (!(Test-Path -LiteralPath $path)) { throw "The installer is missing a required server component: $path" }
+}
+
+New-Item -ItemType Directory -Force -Path $InstallRoot, $SecretsRoot, $DataRoot | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $InstallRoot 'apps') | Out-Null
+New-Item -ItemType Directory -Force -Path $ServerRoot, $ScriptsRoot | Out-Null
+# The Windows API runs as SYSTEM. Clinic records, uploaded medical files,
+# logs, and credentials are not directly readable by standard employee accounts.
+Set-RestrictedAcl -Path $InstallRoot -Directory
+
+$SetupLog = Join-Path $InstallRoot 'setup.log'
+trap {
+    $Failure = $_
+    try {
+        Write-Host "[FAILED] $Failure" -ForegroundColor Red
+        Stop-Transcript | Out-Null
+    } catch { }
+    exit 1
+}
+try {
+    Start-Transcript -Path $SetupLog -Append -Force | Out-Null
+}
+catch {
+    throw "Could not open the protected setup log at ${SetupLog}: $($_.Exception.Message)"
+}
+
+Copy-Item -Path (Join-Path $PackageRoot 'apps\server\*') -Destination $ServerRoot -Recurse -Force
+Copy-Item -Path (Join-Path $PackageRoot 'scripts\*') -Destination $ScriptsRoot -Recurse -Force
+Set-RestrictedAcl -Path $SecretsRoot -Directory
+
+# Install only the dedicated Vet med PostgreSQL service. Never modify another
+# PostgreSQL instance or reuse an unknown database cluster.
+$service = Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue
+$superSecretFile = Join-Path $SecretsRoot 'postgres-superuser.secret'
+$serviceSecretFile = Join-Path $SecretsRoot 'postgres-service.secret'
+$appSecretFile = Join-Path $SecretsRoot 'database-app.secret'
+if (!$service) {
+    $occupied = New-Object System.Net.Sockets.TcpClient
+    try {
+        $connect = $occupied.BeginConnect('127.0.0.1', $PostgresPort, $null, $null)
+        if ($connect.AsyncWaitHandle.WaitOne(1500) -and $occupied.Connected) {
+            throw "Port $PostgresPort is already in use by another service. Vet med did not change it."
+        }
+    } finally { $occupied.Dispose() }
+
+    Require-Winget
+    if (!(Test-Path $superSecretFile)) {
+        [IO.File]::WriteAllText($superSecretFile, (New-Secret), [Text.Encoding]::ASCII)
+        Set-RestrictedAcl -Path $superSecretFile
+    }
+    if (!(Test-Path $serviceSecretFile)) {
+        [IO.File]::WriteAllText($serviceSecretFile, (New-Secret), [Text.Encoding]::ASCII)
+        Set-RestrictedAcl -Path $serviceSecretFile
+    }
+    $pgSuperPassword = (Get-Content -LiteralPath $superSecretFile -Raw).Trim()
+    $pgServicePassword = (Get-Content -LiteralPath $serviceSecretFile -Raw).Trim()
+    if (!$pgServicePassword) { throw 'The protected PostgreSQL service-account credential is empty.' }
+    $override = '--mode unattended --unattendedmodeui none --superaccount postgres --superpassword ' +
+        $pgSuperPassword + ' --servicepassword ' + $pgServicePassword +
+        ' --servicename ' + $PostgresServiceName +
+        ' --serviceaccount VetMedPostgres' +
+        ' --enable_acledit 1' +
+        ' --serverport ' + $PostgresPort +
+        ' --prefix "' + $PostgresPrefix + '" --enable-components server,commandlinetools --disable-components pgAdmin,stackbuilder'
+    Write-Host '[Vet med] Installing the dedicated PostgreSQL 17 service...' -ForegroundColor Cyan
+    & winget.exe install --id PostgreSQL.PostgreSQL.17 --exact --scope machine --silent --accept-source-agreements --accept-package-agreements --override $override
+    if ($LASTEXITCODE -ne 0) {
+        Remove-Item -LiteralPath (Join-Path $env:TEMP 'install-postgresql.log') -Force -ErrorAction SilentlyContinue
+        throw "PostgreSQL 17 could not be installed automatically (winget exit code $LASTEXITCODE)."
+    }
+    # EDB's installer log may contain the database superuser password.
+    Remove-Item -LiteralPath (Join-Path $env:TEMP 'install-postgresql.log') -Force -ErrorAction SilentlyContinue
+    Refresh-ProcessPath
+    $service = Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue
+    if (!$service) { throw 'PostgreSQL installer completed but the dedicated Vet med service was not registered.' }
+} else {
+    if (!(Test-Path $superSecretFile)) {
+        throw 'A Vet med PostgreSQL service exists but its protected setup credential is missing. Setup stopped without changing that database.'
+    }
+}
+if (!(Test-Path $Psql)) { throw "PostgreSQL command-line tools were not found at $Psql." }
+
+$pgSuperPassword = (Get-Content -LiteralPath $superSecretFile -Raw).Trim()
+if (!$pgSuperPassword) { throw 'The protected PostgreSQL setup credential is empty.' }
+if ($service.Status -ne 'Running') { Start-Service -Name $PostgresServiceName }
+$env:PGPASSWORD = $pgSuperPassword
+$pgReady = Join-Path $PostgresBin 'pg_isready.exe'
+$databaseReady = $false
+for ($attempt = 1; $attempt -le 60; $attempt++) {
+    & $pgReady -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres *> $null
+    if ($LASTEXITCODE -eq 0) { $databaseReady = $true; break }
+    Start-Sleep -Seconds 3
+}
+if (!$databaseReady) { throw 'The PostgreSQL service did not become ready within three minutes.' }
+
+if (!(Test-Path $appSecretFile)) {
+    [IO.File]::WriteAllText($appSecretFile, (New-Secret), [Text.Encoding]::ASCII)
+    Set-RestrictedAcl -Path $appSecretFile
+}
+$appPassword = (Get-Content -LiteralPath $appSecretFile -Raw).Trim()
+if (!$appPassword) { throw 'The protected application database credential is empty.' }
+$sqlFile = Join-Path $SecretsRoot 'configure-database.sql'
+$escapedAppPassword = $appPassword.Replace("'", "''")
+$sql = @'
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vetmed') THEN
+        EXECUTE 'ALTER ROLE vetmed WITH LOGIN PASSWORD ' || quote_literal('__APP_PASSWORD__');
+    ELSE
+        EXECUTE 'CREATE ROLE vetmed WITH LOGIN PASSWORD ' || quote_literal('__APP_PASSWORD__');
+    END IF;
+END
+$$;
+'@
+$sql = $sql.Replace('__APP_PASSWORD__', $escapedAppPassword)
+[IO.File]::WriteAllText($sqlFile, $sql, [Text.Encoding]::UTF8)
+Set-RestrictedAcl -Path $sqlFile
+Invoke-Psql -Arguments @('-h','127.0.0.1','-p',"$PostgresPort",'-U','postgres','-d','postgres','-v','ON_ERROR_STOP=1','-f',$sqlFile)
+Remove-Item -LiteralPath $sqlFile -Force -ErrorAction SilentlyContinue
+$dbExists = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'vetmed'").Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Could not check the Vet med database.' }
+if ($dbExists -ne '1') {
+    & (Join-Path $PostgresBin 'createdb.exe') -h 127.0.0.1 -p $PostgresPort -U postgres -O vetmed vetmed
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the Vet med database.' }
+}
+$env:PGPASSWORD = ''
+
+Install-PythonRuntime
+Refresh-ProcessPath
+$pythonPath = (& py.exe -3.12 -c 'import sys; print(sys.executable)').Trim()
+if ($LASTEXITCODE -ne 0 -or !(Test-Path $pythonPath)) { throw 'Could not locate the Python 3.12 executable.' }
+
+$backupDirectory = $null
+$systemDrive = $env:SystemDrive.TrimEnd('\')
+$secondaryDrive = Get-CimInstance Win32_LogicalDisk |
+    Where-Object { $_.DriveType -in @(2, 3) -and $_.DeviceID -ne $systemDrive -and $_.FreeSpace -gt 2GB } |
+    Sort-Object DriveType |
+    Select-Object -First 1
+if ($secondaryDrive) {
+    $backupDirectory = Join-Path ($secondaryDrive.DeviceID + '\') 'VetMedBackups'
+    New-Item -ItemType Directory -Force -Path $backupDirectory | Out-Null
+}
+
+$databasePassword = [Uri]::EscapeDataString($appPassword)
+$environmentLines = @(
+    'VETMED_ENV=production',
+    "VETMED_DATABASE_URL=postgresql+psycopg://vetmed:$databasePassword@127.0.0.1:$PostgresPort/vetmed",
+    "VETMED_DATA_DIR=$DataRoot",
+    'VETMED_STORAGE_BACKEND=local',
+    "VETMED_BOOTSTRAP_TOKEN_FILE=$DataRoot\bootstrap.token"
+)
+if ($backupDirectory) { $environmentLines += "VETMED_BACKUP_DIR=$backupDirectory" }
+[IO.File]::WriteAllLines($EnvironmentFile, $environmentLines, (New-Object System.Text.UTF8Encoding($false)))
+Set-RestrictedAcl -Path $EnvironmentFile
+
+$VenvPython = Join-Path $ServerRoot '.venv\Scripts\python.exe'
+if (!(Test-Path $VenvPython)) {
+    Write-Host '[Vet med] Installing the API runtime and dependencies...' -ForegroundColor Cyan
+    & $pythonPath -m venv (Join-Path $ServerRoot '.venv')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the Vet med Python environment.' }
+}
+& $VenvPython -m pip install --disable-pip-version-check --upgrade pip
+if ($LASTEXITCODE -ne 0) { throw 'Could not prepare pip for the Vet med API.' }
+& $VenvPython -m pip install --disable-pip-version-check -r (Join-Path $ServerRoot 'requirements.txt')
+if ($LASTEXITCODE -ne 0) { throw 'Could not install the Vet med API dependencies.' }
+
+$serverIp = Get-ServerIPv4
+$certDirectory = Join-Path $ServerRoot 'certs'
+$serverCertificate = Join-Path $certDirectory 'vetmed-server.crt.pem'
+$serverKey = Join-Path $certDirectory 'vetmed-server.key.pem'
+$rootCertificate = Join-Path $certDirectory 'vetmed-root-ca.crt.pem'
+$rootDerCertificate = Join-Path $certDirectory 'vetmed-root-ca.cer'
+if (!(Test-Path $serverCertificate) -or !(Test-Path $serverKey) -or !(Test-Path $rootCertificate)) {
+    Push-Location $ServerRoot
+    try {
+        & $VenvPython -m app.tls --output $certDirectory --dns-name vetmed.local --server-ip $serverIp
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create the local HTTPS certificate.' }
+    }
+    finally {
+        Pop-Location
+    }
+}
+$exportRootCertificate = @'
+from pathlib import Path
+import sys
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
+source, destination = map(Path, sys.argv[1:3])
+certificate = x509.load_pem_x509_certificate(source.read_bytes())
+destination.write_bytes(certificate.public_bytes(Encoding.DER))
+'@
+& $VenvPython -c $exportRootCertificate $rootCertificate $rootDerCertificate
+if ($LASTEXITCODE -ne 0 -or !(Test-Path $rootDerCertificate)) { throw 'Could not export the public clinic CA certificate for Windows trust.' }
+
+& icacls.exe $certDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not secure the local certificate private keys.' }
+& certutil.exe -addstore -f Root $rootDerCertificate *> $null
+if ($LASTEXITCODE -ne 0) { throw 'Could not trust the local Vet med HTTPS certificate on this PC.' }
+
+# The employee package contains only the public CA certificate and clinic
+# endpoint metadata; neither private CA nor server keys ever leave this PC.
+$joinWork = Join-Path $env:TEMP ("VetMed-Join-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $joinWork | Out-Null
+try {
+    Copy-Item -LiteralPath $rootDerCertificate -Destination (Join-Path $joinWork 'vetmed-root-ca.cer')
+    $joinInfo = [ordered]@{
+        version = 1
+        hostname = 'vetmed.local'
+        server_ip = $serverIp
+        api_port = 8765
+    }
+    $joinInfoJson = $joinInfo | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText((Join-Path $joinWork 'clinic.json'), $joinInfoJson, (New-Object System.Text.UTF8Encoding($false)))
+
+    $joinDirectory = Join-Path $env:PUBLIC 'Documents\Vet med'
+    New-Item -ItemType Directory -Force -Path $joinDirectory | Out-Null
+    $joinPackage = Join-Path $joinDirectory 'VetMed-Clinic-Join.zip'
+    Compress-Archive -Path (Join-Path $joinWork '*') -DestinationPath $joinPackage -Force
+    if (!(Test-Path $joinPackage -PathType Leaf)) { throw 'Could not create the employee PC join package.' }
+    & icacls.exe $joinDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set safe read-only permissions on the public clinic join package.' }
+    $joinPackageHash = (Get-FileHash -LiteralPath $joinPackage -Algorithm SHA256).Hash
+    $caHash = (Get-FileHash -LiteralPath $rootDerCertificate -Algorithm SHA256).Hash.ToUpperInvariant()
+    $caPin = $caHash.Substring($caHash.Length - 16)
+    Write-Host ''
+    Write-Host '[CLIENT JOIN PACKAGE]' -ForegroundColor Green
+    Write-Host "File: $joinPackage"
+    Write-Host "CA verification code (last 16 SHA-256 characters): $caPin" -ForegroundColor Yellow
+    Write-Host "Package SHA-256: $joinPackageHash"
+    Write-Host 'Copy this ZIP to a trusted USB drive. Employee PC setup will request it and verify the CA code.'
+}
+finally {
+    Remove-Item -LiteralPath $joinWork -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$hostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+$hostsText = if (Test-Path $hostsFile) { Get-Content -LiteralPath $hostsFile -Raw } else { '' }
+$hostsText = [regex]::Replace($hostsText, '(?im)^\s*\d{1,3}(?:\.\d{1,3}){3}\s+vetmed\.local\s*$', '')
+$hostsText = $hostsText.TrimEnd() + [Environment]::NewLine + "127.0.0.1 vetmed.local" + [Environment]::NewLine
+[IO.File]::WriteAllText($hostsFile, $hostsText, (New-Object System.Text.UTF8Encoding($false)))
+ipconfig.exe /flushdns *> $null
+
+Get-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -ErrorAction SilentlyContinue |
+    Remove-NetFirewallRule -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 -Profile Private -RemoteAddress LocalSubnet | Out-Null
+
+Write-Host '[Vet med] Registering and starting the clinic API...' -ForegroundColor Cyan
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptsRoot 'install-api-task.ps1') -EnvFile 'apps/server/.env'
+if ($LASTEXITCODE -ne 0) { throw 'The Vet med API Windows service could not be registered. Review the setup logs under ProgramData\VetMed\apps\server\data\logs.' }
+
+$probe = @'
+import json, ssl, sys, time, urllib.request
+url = "https://vetmed.local:8765/health/ready"
+context = ssl.create_default_context()
+last = None
+for _ in range(60):
+    try:
+        with urllib.request.urlopen(url, timeout=3, context=context) as response:
+            body = json.loads(response.read().decode("utf-8"))
+            if response.status == 200 and body.get("status") == "ready":
+                print("Local API is ready.")
+                raise SystemExit(0)
+            last = body
+    except Exception as exc:
+        last = f"{type(exc).__name__}: {exc}"
+    time.sleep(2)
+print(f"Local API did not become ready: {last}", file=sys.stderr)
+raise SystemExit(1)
+'@
+& $VenvPython -c $probe
+if ($LASTEXITCODE -ne 0) { throw 'Vet med server setup completed, but the API readiness check failed.' }
+
+Write-Host ''
+Write-Host '[READY] Vet med local server is installed and running.' -ForegroundColor Green
+Write-Host "Clinic server address: https://vetmed.local:8765"
+Write-Host "LAN address for this PC: $serverIp"
+Write-Host "Database: PostgreSQL 17 on localhost:$PostgresPort"
+Write-Host 'The desktop app will now show the one-time manager registration screen.'
+Write-Host 'Only this PC is configured as the clinic host. Other PCs must join this host, not create separate clinic databases.'
+if (!$backupDirectory) { Write-Warning 'No separate data drive was found. Automatic backup is disabled until a separate backup destination is configured.' }
+Stop-Transcript | Out-Null

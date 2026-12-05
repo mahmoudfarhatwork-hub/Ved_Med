@@ -23,7 +23,7 @@ class BackupPassphraseIn(BaseModel):
 
 
 class BootstrapIn(BaseModel):
-    token: str
+    token: str = Field(default="", max_length=256)
     username: str = Field(min_length=3, max_length=80)
     full_name: str = Field(min_length=2, max_length=160)
     password: str = Field(min_length=12, max_length=256)
@@ -249,11 +249,18 @@ class LoginIn(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+class ChangePasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=12, max_length=256)
+
+
 class UserOut(ORMModel):
     id: int
     username: str
     full_name: str
     is_admin: bool
+    is_primary_admin: bool
+    must_change_password: bool
     is_active: bool
     photo_available: bool = False
 
@@ -534,12 +541,21 @@ class InvoiceItemIn(BaseModel):
     description: str = Field(min_length=1, max_length=250)
     quantity: Decimal = Field(default=Decimal("1"), gt=0, max_digits=12, decimal_places=3)
     unit_price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    inventory_item_id: int | None = Field(default=None, ge=1)
+    unit_conversion_id: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def conversion_requires_inventory_item(self):
+        if self.unit_conversion_id is not None and self.inventory_item_id is None:
+            raise ValueError("unit_conversion_id requires inventory_item_id")
+        return self
 
 
 class InvoiceCreate(BaseModel):
     visit_id: int = Field(ge=1)
     items: list[InvoiceItemIn] = Field(min_length=1, max_length=200)
     discount: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
+    idempotency_key: str | None = Field(default=None, min_length=16, max_length=64)
 
 
 class PaymentIn(BaseModel):

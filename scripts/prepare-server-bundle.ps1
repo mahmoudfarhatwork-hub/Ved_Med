@@ -34,7 +34,8 @@ $ScriptNames = @(
     'join-clinic.ps1',
     'restore-backup.ps1',
     'set-backup-destination.ps1',
-    'assert-postgres17-install-safe.ps1'
+    'assert-postgres17-install-safe.ps1',
+    'download-postgres17-installer.ps1'
 )
 foreach ($Name in $ScriptNames) {
     $Source = Join-Path $ScriptsSource $Name

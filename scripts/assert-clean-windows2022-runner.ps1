@@ -20,6 +20,11 @@ if (Test-Path -LiteralPath $pg17Root) {
     throw "PostgreSQL 17 is already present at $pg17Root. Refusing to uninstall or alter the image."
 }
 
+$imagePostgres17Service = Get-Service -Name 'postgresql-x64-17' -ErrorAction SilentlyContinue
+if ($imagePostgres17Service) {
+    throw 'The PostgreSQL 17 image service is already registered. Refusing to stop, delete, or uninstall it.'
+}
+
 $unexpectedServices = @(Get-Service -ErrorAction SilentlyContinue | Where-Object {
     $_.Name -match '(?i)postgresql|vetmedpostgres' -and
     $_.Name -ine 'postgresql-x64-14'

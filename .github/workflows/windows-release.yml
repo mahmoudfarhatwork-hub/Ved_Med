@@ -230,10 +230,22 @@ jobs:
       - name: Exercise one local API/database with two authenticated clinic clients
         run: python scripts/run-shared-clinic-lan.py
 
+  windows-existing-postgres-protection:
+    name: Existing PostgreSQL 17 preservation guard
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Assert original Windows 2025 PostgreSQL 17 baseline
+        shell: pwsh
+        run: ./scripts/assert-isolated-windows2025-runner.ps1
+      - name: Verify Vet med refuses to upgrade an existing PostgreSQL 17 installation
+        shell: pwsh
+        run: ./scripts/test-postgres17-install-protection.ps1
+
   windows-installer:
     name: Build Vet med NSIS installer
-    runs-on: windows-2025
-    needs: [frontend-quality, backend-tests, postgres-17-acceptance, postgres-fefo-concurrency, postgres-backup-restore-acceptance, shared-clinic-lan]
+    runs-on: windows-2022
+    needs: [frontend-quality, backend-tests, postgres-17-acceptance, postgres-fefo-concurrency, postgres-backup-restore-acceptance, shared-clinic-lan, windows-existing-postgres-protection]
     permissions:
       contents: write
     steps:
@@ -246,9 +258,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - name: Assert isolated Windows 2025 PostgreSQL baseline
+      - name: Assert isolated Windows 2022 PostgreSQL baseline
         shell: pwsh
-        run: ./scripts/assert-isolated-windows2025-runner.ps1
+        run: ./scripts/assert-isolated-windows2022-runner.ps1
 
       - name: Download signed PostgreSQL 17 Windows installer
         shell: pwsh

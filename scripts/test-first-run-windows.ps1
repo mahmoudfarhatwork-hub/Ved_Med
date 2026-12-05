@@ -84,14 +84,14 @@ if ($UseIsolatedPostgresInstaller) {
     $imageService = Get-Service -Name $ImagePostgresServiceName -ErrorAction Stop
     $imageServiceDetails = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ImagePostgresServiceName'" -ErrorAction Stop
     if ($imageService.Status -ne 'Stopped' -or $imageServiceDetails.StartMode -ne 'Disabled') {
-        throw 'The image PostgreSQL 17 service must remain stopped and disabled. Refusing to change or reuse it.'
+        throw 'The image PostgreSQL 14 service must remain stopped and disabled. Refusing to change or reuse it.'
     }
     $expectedImagePath = Join-Path $env:ProgramFiles 'PostgreSQL\14\bin\pg_ctl.exe'
     if ([string]$imageServiceDetails.PathName -notmatch [regex]::Escape($expectedImagePath)) {
-        throw "The image PostgreSQL 17 service points to an unexpected path: $($imageServiceDetails.PathName)"
+        throw "The image PostgreSQL 14 service points to an unexpected path: $($imageServiceDetails.PathName)"
     }
     if (!(Test-Path -LiteralPath $ImagePostgresRoot -PathType Container)) {
-        throw "The preserved image PostgreSQL 17 directory is missing: $ImagePostgresRoot"
+        throw "The preserved image PostgreSQL 14 directory is missing: $ImagePostgresRoot"
     }
 } else {
     $imageService = Get-Service -Name $ImagePostgresServiceName -ErrorAction SilentlyContinue

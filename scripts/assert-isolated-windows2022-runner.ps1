@@ -63,6 +63,12 @@ foreach ($port in @(5432, 5433, 55432)) {
     }
 }
 
+$safetyCheck = Join-Path $PSScriptRoot 'assert-postgres17-install-safe.ps1'
+if (!(Test-Path -LiteralPath $safetyCheck -PathType Leaf)) {
+    throw "PostgreSQL 17 safety helper is missing: $safetyCheck"
+}
+& $safetyCheck -ManagedServiceName 'VetMedPostgreSQL17' -PostgresInstallRoot $isolatedPostgresRoot
+
 $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
 if (!$winget) {
     throw 'WinGet is required to download the official PostgreSQL 17 installer on this runner.'

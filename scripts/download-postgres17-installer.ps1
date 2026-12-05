@@ -26,7 +26,30 @@ if ($downloadExit -ne 0) {
 }
 
 $installers = @(Get-ChildItem -LiteralPath $DownloadDirectory -Recurse -File -Filter '*.exe' |
-    Where-Object { $_.Name -match '(?i)^postgresql-17.*windows-x64.*\.exe$' })
+    Where-Object { $_.Name -match '(?i)^postgresql[ _-]*17.*\.exe)
+if ($installers.Count -ne 1) {
+    $found = ($installers | ForEach-Object { $_.FullName }) -join '; '
+    throw "Expected exactly one PostgreSQL 17 x64 Windows installer; found $($installers.Count): $found"
+}
+
+$installer = $installers[0]
+$signature = Get-AuthenticodeSignature -FilePath $installer.FullName
+if ($signature.Status -ne 'Valid') {
+    throw "The downloaded PostgreSQL installer signature is not valid: $($signature.Status)"
+}
+if (!$signature.SignerCertificate -or $signature.SignerCertificate.Subject -notmatch '(?i)EnterpriseDB') {
+    throw "The downloaded PostgreSQL installer is not signed by the expected EnterpriseDB publisher: $($signature.SignerCertificate.Subject)"
+}
+
+$hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
+Write-Host "[PASS] PostgreSQL 17 installer downloaded and signature verified: $($installer.FullName)" -ForegroundColor Green
+Write-Host "[INFO] SHA-256: $hash"
+
+if ([string]::IsNullOrWhiteSpace($env:GITHUB_ENV)) {
+    throw 'GITHUB_ENV is not available; cannot pass the verified installer path to the first-run test.'
+}
+[IO.File]::AppendAllText($env:GITHUB_ENV, "VETMED_POSTGRES_INSTALLER_PATH=$($installer.FullName)$([Environment]::NewLine)", [Text.Encoding]::UTF8)
+ })
 if ($installers.Count -ne 1) {
     $found = ($installers | ForEach-Object { $_.FullName }) -join '; '
     throw "Expected exactly one PostgreSQL 17 x64 Windows installer; found $($installers.Count): $found"

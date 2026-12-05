@@ -182,8 +182,38 @@ $setupArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $Set
 if ($UseIsolatedPostgresInstaller) {
     $setupArgs += ' -PostgresInstallRoot "' + $PostgresInstallRoot + '" -PostgresInstallerPath "' + $PostgresInstallerPath + '"'
 }
+
+# GitHub Actions runs this test from PowerShell 7, but the shipped NSIS hook
+# starts Windows PowerShell 5.1. PowerShell 7 prepends its own module folders
+# to PSModulePath; inheriting that mixed path in Windows PowerShell 5.1 can
+# load duplicate ObjectSecurity type members before the setup script starts.
+# Use the native Windows PowerShell module locations for this child process,
+# then restore the caller's environment immediately afterward.
+$windowsPowerShellModulePaths = @(
+    @(
+        (Join-Path $env:USERPROFILE 'Documents\WindowsPowerShell\Modules')
+        (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')
+        (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules')
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+)
+if ($windowsPowerShellModulePaths.Count -eq 0) {
+    throw 'Could not locate the native Windows PowerShell module directories.'
+}
+
 Write-Host '[INFO] Running the actual clean-machine PostgreSQL/API first-run provisioning flow.' -ForegroundColor Cyan
-$setup = Start-Process -FilePath $PowerShellExe -ArgumentList $setupArgs -Wait -PassThru -NoNewWindow
+$previousPSModulePath = $env:PSModulePath
+try {
+    $env:PSModulePath = $windowsPowerShellModulePaths -join [IO.Path]::PathSeparator
+    $setup = Start-Process -FilePath $PowerShellExe -ArgumentList $setupArgs -Wait -PassThru -NoNewWindow
+}
+finally {
+    if ($null -eq $previousPSModulePath) {
+        Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:PSModulePath = $previousPSModulePath
+    }
+}
 if ($setup.ExitCode -ne 0) {
     $log = Join-Path $ProgramDataRoot 'setup.log'
     if (Test-Path -LiteralPath $log) {

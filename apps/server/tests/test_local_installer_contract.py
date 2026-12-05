@@ -316,7 +316,7 @@ def test_postgres17_install_safety_guard_is_bundled_and_blocks_existing_unmanage
     bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
     test = (repository_root / "scripts" / "test-postgres17-install-protection.ps1").read_text(encoding="utf-8")
     assert "'assert-postgres17-install-safe.ps1'" in bundle
-    assert "'assert-postgres17-install-safe.ps1'" in first_run
+    assert "scripts\\assert-postgres17-install-safe.ps1" in first_run
     assert "& $postgresSafetyCheck -ManagedServiceName $PostgresServiceName -PostgresInstallRoot $PostgresPrefix" in first_run
     assert "Win32_Service" in helper
     assert "HKLM:\\SOFTWARE\\PostgreSQL\\Installations" in helper

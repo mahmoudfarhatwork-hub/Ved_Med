@@ -9,6 +9,12 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+function Get-OptionalPropertyValue([object]$Object, [string]$Name) {
+    $member = $Object.PSObject.Properties[$Name]
+    if ($null -eq $member) { return '' }
+    return [string]$member.Value
+}
+
 $evidence = New-Object System.Collections.Generic.List[string]
 $services = @(Get-CimInstance -ClassName Win32_Service -ErrorAction Stop)
 foreach ($service in $services) {
@@ -31,10 +37,10 @@ foreach ($registryRoot in $registryRoots) {
     foreach ($key in @(Get-ChildItem -LiteralPath $registryRoot -ErrorAction Stop)) {
         $properties = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction Stop
         $major = 0
-        [void][int]::TryParse([string]$properties.VersionMajor, [ref]$major)
-        $version = [string]$properties.Version
-        $baseDirectory = [string]$properties.'Base Directory'
-        $serviceId = [string]$properties.'Service ID'
+        [void][int]::TryParse((Get-OptionalPropertyValue -Object $properties -Name 'VersionMajor'), [ref]$major)
+        $version = Get-OptionalPropertyValue -Object $properties -Name 'Version'
+        $baseDirectory = Get-OptionalPropertyValue -Object $properties -Name 'Base Directory'
+        $serviceId = Get-OptionalPropertyValue -Object $properties -Name 'Service ID'
         if (
             $major -eq 17 -or
             $version -match '^17(?:\.|$)' -or

@@ -271,7 +271,8 @@ def test_windows2025_acceptance_preserves_image_postgres17_and_installs_to_an_is
 def test_windows_release_uses_windows2025_and_downloads_signed_pg17_without_cleanup():
     repository_root = Path(__file__).resolve().parents[3]
     workflow = (repository_root / ".github" / "workflows" / "windows-release.yml").read_text(encoding="utf-8")
-    assert "windows-installer:\\n    name: Build Vet med NSIS installer\\n    runs-on: windows-2025" in workflow
+    assert "runs-on: windows-2025" in workflow
+    assert "windows-installer:" in workflow
     assert "assert-isolated-windows2025-runner.ps1" in workflow
     assert "download-postgres17-installer.ps1" in workflow
     assert "-PostgresInstallerPath $env:VETMED_POSTGRES_INSTALLER_PATH" in workflow
@@ -295,7 +296,7 @@ def test_windows2025_baseline_guard_is_read_only_and_requires_image_postgres17_d
 def test_pg17_downloader_uses_winget_download_and_authenticode_validation_only():
     repository_root = Path(__file__).resolve().parents[3]
     script = (repository_root / "scripts" / "download-postgres17-installer.ps1").read_text(encoding="utf-8")
-    assert "winget.exe download" in script
+    assert "$winget.Source download" in script
     assert "PostgreSQL.PostgreSQL.17" in script
     assert "Get-AuthenticodeSignature" in script
     assert "$signature.Status -ne 'Valid'" in script

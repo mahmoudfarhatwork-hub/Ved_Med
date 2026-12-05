@@ -137,19 +137,30 @@ foreach ($port in @(5432, 5433, $PostgresPort)) {
         $portProbe.Dispose()
     }
 }
-$wingetCommand = Get-Command winget.exe -ErrorAction SilentlyContinue
-if (!$wingetCommand) {
-    throw 'WinGet is unavailable. This runner cannot perform the first-run dependencies check.'
+$existingPostgres17Service = Get-Service -Name 'postgresql-x64-17' -ErrorAction SilentlyContinue
+$defaultPostgres17Root = Join-Path $env:ProgramFiles 'PostgreSQL\17'
+$managedPostgres17Service = Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue
+if ($existingPostgres17Service -or (Test-Path -LiteralPath $defaultPostgres17Root)) {
+    throw 'An unmanaged PostgreSQL 17 installation is already present; refusing to run a first-run install test on this runner.'
 }
-if (!$UseIsolatedPostgresInstaller) {
-    $packageInventory = @(& $wingetCommand.Source list --id PostgreSQL.PostgreSQL.17 --exact --source winget --accept-source-agreements --disable-interactivity 2>&1)
-    $packageInventoryExit = $LASTEXITCODE
-    $packageInventoryText = $packageInventory -join [Environment]::NewLine
-    if ($packageInventoryText -match '(?i)PostgreSQL\.PostgreSQL\.17') {
-        throw 'PostgreSQL 17 is already registered in WinGet inventory; refusing to adopt or overwrite it.'
-    }
-    if ($packageInventoryExit -ne 0 -and $packageInventoryText -notmatch '(?i)no installed package|no package found|no installed') {
-        throw "Could not verify the WinGet PostgreSQL inventory (exit code $packageInventoryExit): $packageInventoryText"
+if ($managedPostgres17Service) {
+    throw 'The Vet med PostgreSQL 17 service already exists; refusing to reuse it in the clean first-run test.'
+}
+$registryRoots = @(
+    'HKLM:\SOFTWARE\PostgreSQL\Installations',
+    'HKLM:\SOFTWARE\WOW6432Node\PostgreSQL\Installations'
+)
+foreach ($registryRoot in $registryRoots) {
+    if (!(Test-Path -LiteralPath $registryRoot)) { continue }
+    foreach ($key in @(Get-ChildItem -LiteralPath $registryRoot -ErrorAction Stop)) {
+        $properties = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction Stop
+        $versionProperty = $properties.PSObject.Properties['Version']
+        $majorProperty = $properties.PSObject.Properties['VersionMajor']
+        $version = if ($null -eq $versionProperty) { '' } else { [string]$versionProperty.Value }
+        $major = if ($null -eq $majorProperty) { '' } else { [string]$majorProperty.Value }
+        if ($major -eq '17' -or $version -match '^17(?:\.|$)') {
+            throw "PostgreSQL 17 is already registered in Windows installation inventory ($($key.PSChildName)); refusing to adopt or overwrite it."
+        }
     }
 }
 
@@ -175,8 +186,8 @@ if (!(Test-Path -LiteralPath $SetupScript -PathType Leaf)) {
 }
 Write-Host '[PASS] Desktop installer and server payload are present.' -ForegroundColor Green
 
-# Unlike the previous test, do not initialize/register a hand-made PostgreSQL
-# cluster. Let the shipped first-run setup install PostgreSQL 17 through WinGet.
+# Do not initialize or register a hand-made PostgreSQL cluster. Let the shipped
+# first-run setup download the checksum- and signature-verified EDB installer.
 $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $setupArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $SetupScript + '" -PackageRoot "' + $PackageRoot + '"'
 if ($UseIsolatedPostgresInstaller) {
@@ -236,7 +247,7 @@ if ($LASTEXITCODE -ne 0 -or $psqlVersion -notmatch '\(PostgreSQL\)\s+17\.') {
 if ($UseIsolatedPostgresInstaller) {
     Write-Host '[PASS] The isolated EDB PostgreSQL 17 instance and Vet med service started.' -ForegroundColor Green
 } else {
-    Write-Host '[PASS] WinGet installed PostgreSQL 17 and the dedicated service started.' -ForegroundColor Green
+    Write-Host '[PASS] The EDB downloader installed PostgreSQL 17 and the dedicated service started.' -ForegroundColor Green
 }
 
 $superSecretFile = Join-Path $SecretsRoot 'postgres-superuser.secret'

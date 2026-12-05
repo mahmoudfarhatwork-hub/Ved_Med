@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [string]$InstallerPath
+    [string]$InstallerPath,
+    [string]$PostgresInstallerPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,7 +19,22 @@ $PackageRoot = Join-Path $InstallDir 'resources\server-package'
 $SetupScript = Join-Path $PackageRoot 'scripts\first-run-local-server.ps1'
 $ProgramDataRoot = Join-Path $env:ProgramData 'VetMed'
 $SecretsRoot = Join-Path $ProgramDataRoot 'secrets'
-$PostgresBin = Join-Path $env:ProgramFiles 'PostgreSQL\17\bin'
+$UseIsolatedPostgresInstaller = ![string]::IsNullOrWhiteSpace($PostgresInstallerPath)
+$ImagePostgresServiceName = 'postgresql-x64-17'
+$ImagePostgresRoot = Join-Path $env:ProgramFiles 'PostgreSQL\17'
+$PostgresInstallRoot = if ($UseIsolatedPostgresInstaller) {
+    Join-Path $env:ProgramFiles 'VetMedPostgreSQL17-CI'
+} else {
+    $ImagePostgresRoot
+}
+if ($UseIsolatedPostgresInstaller) {
+    $PostgresInstallerPath = (Resolve-Path -LiteralPath $PostgresInstallerPath -ErrorAction Stop).Path
+    $installerSignature = Get-AuthenticodeSignature -FilePath $PostgresInstallerPath
+    if ($installerSignature.Status -ne 'Valid') {
+        throw "The downloaded PostgreSQL 17 installer signature is not valid: $($installerSignature.Status)"
+    }
+}
+$PostgresBin = Join-Path $PostgresInstallRoot 'bin'
 $Psql = Join-Path $PostgresBin 'psql.exe'
 $PgReady = Join-Path $PostgresBin 'pg_isready.exe'
 $PostgresServiceName = 'VetMedPostgreSQL17'
@@ -62,33 +78,42 @@ function Wait-ForApi {
     throw "Local API readiness failed after $TimeoutSeconds seconds: $lastError"
 }
 
-# Fail rather than silently reuse a pre-existing PostgreSQL service, database,
-# app install, or clinic ProgramData. This makes this a real first-run test.
-# Windows Server 2022 hosted images include one disabled PostgreSQL 14
-# service. It is an image prerequisite, not a Vet med database, and must remain
-# untouched. All other PostgreSQL services (especially PostgreSQL 17) are rejected.
+# The image PostgreSQL 17 instance is preserved. The Vet med test gets a
+# separate installation root, database directory and Windows service.
+if ($UseIsolatedPostgresInstaller) {
+    $imageService = Get-Service -Name $ImagePostgresServiceName -ErrorAction Stop
+    $imageServiceDetails = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ImagePostgresServiceName'" -ErrorAction Stop
+    if ($imageService.Status -ne 'Stopped' -or $imageServiceDetails.StartMode -ne 'Disabled') {
+        throw 'The image PostgreSQL 17 service must remain stopped and disabled. Refusing to change or reuse it.'
+    }
+    $expectedImagePath = Join-Path $env:ProgramFiles 'PostgreSQL\17\bin\pg_ctl.exe'
+    if ([string]$imageServiceDetails.PathName -notmatch [regex]::Escape($expectedImagePath)) {
+        throw "The image PostgreSQL 17 service points to an unexpected path: $($imageServiceDetails.PathName)"
+    }
+    if (!(Test-Path -LiteralPath $ImagePostgresRoot -PathType Container)) {
+        throw "The preserved image PostgreSQL 17 directory is missing: $ImagePostgresRoot"
+    }
+} else {
+    $imageService = Get-Service -Name $ImagePostgresServiceName -ErrorAction SilentlyContinue
+    if ($imageService) {
+        throw 'The default clean first-run test cannot reuse an image PostgreSQL service. Use isolated installer mode.'
+    }
+}
+
 $existingPostgresServices = @(Get-Service -ErrorAction SilentlyContinue | Where-Object {
     $_.Name -match '(?i)postgresql|vetmedpostgres' -and
-    $_.Name -ine 'postgresql-x64-14'
+    (!$UseIsolatedPostgresInstaller -or $_.Name -ine $ImagePostgresServiceName)
 })
 if ($existingPostgresServices.Count -gt 0) {
     $serviceNames = ($existingPostgresServices | ForEach-Object { $_.Name }) -join ', '
-    throw "The Windows runner is not clean: unexpected PostgreSQL services already exist ($serviceNames)."
-}
-$imagePostgres14 = Get-Service -Name 'postgresql-x64-14' -ErrorAction SilentlyContinue
-if ($imagePostgres14) {
-    $imagePostgres14Details = Get-CimInstance -ClassName Win32_Service -Filter "Name='postgresql-x64-14'" -ErrorAction Stop
-    if ($imagePostgres14.Status -ne 'Stopped' -or $imagePostgres14Details.StartMode -ne 'Disabled') {
-        throw 'The image PostgreSQL 14 service must remain stopped and disabled; refusing to alter it.'
-    }
+    throw "Unexpected PostgreSQL services already exist: $serviceNames"
 }
 $existingPostgresProcesses = @(Get-Process -Name postgres,pg_ctl -ErrorAction SilentlyContinue)
 if ($existingPostgresProcesses.Count -gt 0) {
-    throw 'The Windows runner is not clean: PostgreSQL server processes are already running.'
+    throw 'PostgreSQL server processes are already running; refusing to change any existing instance.'
 }
-$postgresInstallRoot = Join-Path $env:ProgramFiles 'PostgreSQL\17'
-if (Test-Path -LiteralPath $postgresInstallRoot) {
-    throw "The Windows runner is not clean: PostgreSQL 17 binaries/data already exist at $postgresInstallRoot."
+if (Test-Path -LiteralPath $PostgresInstallRoot) {
+    throw "The new Vet med PostgreSQL 17 installation path already exists: $PostgresInstallRoot"
 }
 if (Test-Path -LiteralPath $InstallDir) {
     throw "The Windows runner is not clean: $InstallDir already exists."
@@ -114,16 +139,18 @@ foreach ($port in @(5432, 5433, $PostgresPort)) {
 }
 $wingetCommand = Get-Command winget.exe -ErrorAction SilentlyContinue
 if (!$wingetCommand) {
-    throw 'Windows App Installer (winget) is not available on this runner; the actual PostgreSQL first-run installer cannot be tested.'
+    throw 'WinGet is unavailable. This runner cannot perform the first-run dependencies check.'
 }
-$packageInventory = @(& $wingetCommand.Source list --id PostgreSQL.PostgreSQL.17 --exact --source winget --accept-source-agreements --disable-interactivity 2>&1)
-$packageInventoryExit = $LASTEXITCODE
-$packageInventoryText = $packageInventory -join [Environment]::NewLine
-if ($packageInventoryText -match '(?i)PostgreSQL\.PostgreSQL\.17') {
-    throw 'The runner still reports PostgreSQL 17 as installed. The Windows workflow must remove the image-provided package before a clean first-run test.'
-}
-if ($packageInventoryExit -ne 0 -and $packageInventoryText -notmatch '(?i)no installed package|no package found|no installed') {
-    throw "Could not verify a clean WinGet PostgreSQL inventory (exit code $packageInventoryExit): $packageInventoryText"
+if (!$UseIsolatedPostgresInstaller) {
+    $packageInventory = @(& $wingetCommand.Source list --id PostgreSQL.PostgreSQL.17 --exact --source winget --accept-source-agreements --disable-interactivity 2>&1)
+    $packageInventoryExit = $LASTEXITCODE
+    $packageInventoryText = $packageInventory -join [Environment]::NewLine
+    if ($packageInventoryText -match '(?i)PostgreSQL\.PostgreSQL\.17') {
+        throw 'PostgreSQL 17 is already registered in WinGet inventory; refusing to adopt or overwrite it.'
+    }
+    if ($packageInventoryExit -ne 0 -and $packageInventoryText -notmatch '(?i)no installed package|no package found|no installed') {
+        throw "Could not verify the WinGet PostgreSQL inventory (exit code $packageInventoryExit): $packageInventoryText"
+    }
 }
 
 Write-Host '[INFO] Installing the Vet med desktop payload without bypassing its first-run test script.' -ForegroundColor Cyan
@@ -152,6 +179,9 @@ Write-Host '[PASS] Desktop installer and server payload are present.' -Foregroun
 # cluster. Let the shipped first-run setup install PostgreSQL 17 through WinGet.
 $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $setupArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $SetupScript + '" -PackageRoot "' + $PackageRoot + '"'
+if ($UseIsolatedPostgresInstaller) {
+    $setupArgs += ' -PostgresInstallRoot "' + $PostgresInstallRoot + '" -PostgresInstallerPath "' + $PostgresInstallerPath + '"'
+}
 Write-Host '[INFO] Running the actual clean-machine PostgreSQL/API first-run provisioning flow.' -ForegroundColor Cyan
 $setup = Start-Process -FilePath $PowerShellExe -ArgumentList $setupArgs -Wait -PassThru -NoNewWindow
 if ($setup.ExitCode -ne 0) {
@@ -173,7 +203,11 @@ $psqlVersion = (& $Psql --version).Trim()
 if ($LASTEXITCODE -ne 0 -or $psqlVersion -notmatch '\(PostgreSQL\)\s+17\.') {
     throw "Expected PostgreSQL 17 client tools; detected: $psqlVersion"
 }
-Write-Host '[PASS] WinGet installed PostgreSQL 17 and the dedicated service started.' -ForegroundColor Green
+if ($UseIsolatedPostgresInstaller) {
+    Write-Host '[PASS] The isolated EDB PostgreSQL 17 instance and Vet med service started.' -ForegroundColor Green
+} else {
+    Write-Host '[PASS] WinGet installed PostgreSQL 17 and the dedicated service started.' -ForegroundColor Green
+}
 
 $superSecretFile = Join-Path $SecretsRoot 'postgres-superuser.secret'
 $runtimeSecretFile = Join-Path $SecretsRoot 'database-runtime.secret'
@@ -294,5 +328,18 @@ if (!$dbReady) {
 Start-ScheduledTask -TaskName $ApiTaskName
 Wait-ForApi
 Write-Host '[PASS] PostgreSQL and API both recovered after service restart.' -ForegroundColor Green
+if ($UseIsolatedPostgresInstaller) {
+    $imageServiceAfter = Get-Service -Name $ImagePostgresServiceName -ErrorAction Stop
+    $imageServiceDetailsAfter = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ImagePostgresServiceName'" -ErrorAction Stop
+    if (
+        $imageServiceAfter.Status -ne 'Stopped' -or
+        $imageServiceDetailsAfter.StartMode -ne 'Disabled' -or
+        [string]$imageServiceDetailsAfter.PathName -cne [string]$imageServiceDetails.PathName -or
+        !(Test-Path -LiteralPath $ImagePostgresRoot -PathType Container)
+    ) {
+        throw 'The original runner PostgreSQL 17 image service or installation changed during the isolated Vet med test.'
+    }
+    Write-Host '[PASS] Original image PostgreSQL 17 service, path and files remained untouched.' -ForegroundColor Green
+}
 Write-Host '[PASS] Clean Windows first-run installed PostgreSQL 17, configured the API, migrated the database, enforced DB roles, configured TLS, and passed readiness.' -ForegroundColor Green
 Write-Host '[LIMIT] This runner validates a clean provision and service restart, not a full Windows OS reboot or a physical multi-PC clinic LAN.' -ForegroundColor Yellow

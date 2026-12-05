@@ -232,7 +232,7 @@ jobs:
 
   windows-installer:
     name: Build Vet med NSIS installer
-    runs-on: windows-2022
+    runs-on: windows-2025
     needs: [frontend-quality, backend-tests, postgres-17-acceptance, postgres-fefo-concurrency, postgres-backup-restore-acceptance, shared-clinic-lan]
     permissions:
       contents: write
@@ -246,9 +246,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - name: Assert isolated Windows 2022 PostgreSQL baseline
+      - name: Assert isolated Windows 2025 PostgreSQL baseline
         shell: pwsh
-        run: ./scripts/assert-clean-windows2022-runner.ps1
+        run: ./scripts/assert-isolated-windows2025-runner.ps1
+
+      - name: Download signed PostgreSQL 17 Windows installer
+        shell: pwsh
+        run: ./scripts/download-postgres17-installer.ps1
 
       - name: Validate PowerShell script syntax
         shell: pwsh
@@ -300,7 +304,7 @@ jobs:
           $bundle = './apps/desktop/src-tauri/target/release/bundle/nsis'
           $installer = Get-ChildItem $bundle -Filter '*_x64-setup.exe' -File | Select-Object -First 1
           if (-not $installer) { throw "NSIS installer not found in $bundle." }
-          ./scripts/test-first-run-windows.ps1 -InstallerPath $installer.FullName
+          ./scripts/test-first-run-windows.ps1 -InstallerPath $installer.FullName -PostgresInstallerPath $env:VETMED_POSTGRES_INSTALLER_PATH
 
       - name: Publish pull request installer as a draft release
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository

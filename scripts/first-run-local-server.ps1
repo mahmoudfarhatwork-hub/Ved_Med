@@ -2,7 +2,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [string]$PackageRoot
+    [string]$PackageRoot,
+    [string]$PostgresInstallRoot = (Join-Path $env:ProgramFiles 'PostgreSQL\17'),
+    [string]$PostgresInstallerPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,8 +23,23 @@ $SecretsRoot = Join-Path $InstallRoot 'secrets'
 $EnvironmentFile = Join-Path $ServerRoot '.env'
 $PostgresServiceName = 'VetMedPostgreSQL17'
 $PostgresPort = 55432
-$PostgresPrefix = Join-Path $env:ProgramFiles 'PostgreSQL\17'
+$PostgresPrefix = [IO.Path]::GetFullPath($PostgresInstallRoot).TrimEnd('\')
+$PostgresDataDirectory = Join-Path $PostgresPrefix 'data'
 $PostgresBin = Join-Path $PostgresPrefix 'bin'
+$DefaultPostgresPrefix = [IO.Path]::GetFullPath((Join-Path $env:ProgramFiles 'PostgreSQL\17')).TrimEnd('\')
+if (![string]::IsNullOrWhiteSpace($PostgresInstallerPath)) {
+    $PostgresInstallerPath = (Resolve-Path -LiteralPath $PostgresInstallerPath -ErrorAction Stop).Path
+    if ($PostgresPrefix -ieq $DefaultPostgresPrefix) {
+        throw 'The isolated installer path must use a separate PostgreSQL installation directory; the image PostgreSQL directory is protected.'
+    }
+    if (Test-Path -LiteralPath $PostgresPrefix) {
+        throw "The isolated PostgreSQL installation directory already exists. Refusing to reuse or overwrite it: $PostgresPrefix"
+    }
+    $installerSignature = Get-AuthenticodeSignature -FilePath $PostgresInstallerPath
+    if ($installerSignature.Status -ne 'Valid') {
+        throw "The PostgreSQL installer signature is not valid: $($installerSignature.Status)"
+    }
+}
 $Psql = Join-Path $PostgresBin 'psql.exe'
 $CreatedAt = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
 
@@ -191,7 +208,12 @@ if (!$service) {
         }
     } finally { $occupied.Dispose() }
 
-    Require-Winget
+    if (Test-Path -LiteralPath $PostgresPrefix) {
+        throw "A PostgreSQL installation directory exists without the Vet med managed service. Refusing to adopt or overwrite it: $PostgresPrefix"
+    }
+    if ([string]::IsNullOrWhiteSpace($PostgresInstallerPath)) {
+        Require-Winget
+    }
     if (!(Test-Path $superSecretFile)) {
         [IO.File]::WriteAllText($superSecretFile, (New-Secret), [Text.Encoding]::ASCII)
         Set-RestrictedAcl -Path $superSecretFile
@@ -218,26 +240,48 @@ if (!$service) {
         'enable_acledit=1',
         "serverport=$PostgresPort",
         "prefix=$PostgresPrefix",
+        "datadir=$PostgresDataDirectory",
         'enable-components=server,commandlinetools',
         'disable-components=pgAdmin,stackbuilder'
     )
     [IO.File]::WriteAllLines($postgresOptionFile, $optionLines, [Text.Encoding]::ASCII)
     Set-RestrictedAcl -Path $postgresOptionFile
     Write-Host '[Vet med] Installing the dedicated PostgreSQL 17 service...' -ForegroundColor Cyan
+    # EDB may write install logs into TEMP. Give this installation its own
+    # protected temporary directory so no image-provided PostgreSQL files or
+    # logs are reused or removed.
+    $postgresInstallerTemp = Join-Path $DataRoot ('postgres-installer-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $postgresInstallerTemp | Out-Null
+    Set-RestrictedAcl -Path $postgresInstallerTemp -Directory
+    $previousTemp = $env:TEMP
+    $previousTmp = $env:TMP
+    $env:TEMP = $postgresInstallerTemp
+    $env:TMP = $postgresInstallerTemp
     try {
-        & winget.exe install --id PostgreSQL.PostgreSQL.17 --exact --source winget --scope machine --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --override ("--optionfile " + $postgresOptionFile)
-        $wingetExitCode = $LASTEXITCODE
-        if ($wingetExitCode -eq -1978335189) {
-            throw 'WinGet reports PostgreSQL 17 is already installed and no update applies, but the Vet med managed service is absent. Vet med will not adopt or overwrite an unknown PostgreSQL cluster; remove the unmanaged PostgreSQL 17 installation and retry.'
-        }
-        if ($wingetExitCode -ne 0) {
-            throw "PostgreSQL 17 could not be installed automatically (winget exit code $wingetExitCode)."
+        if (![string]::IsNullOrWhiteSpace($PostgresInstallerPath)) {
+            Write-Host '[Vet med] Installing the isolated PostgreSQL 17 instance from the verified EDB installer...' -ForegroundColor Cyan
+            & $PostgresInstallerPath --optionfile $postgresOptionFile
+            $installerExitCode = $LASTEXITCODE
+            if ($installerExitCode -ne 0) {
+                throw "PostgreSQL 17 isolated installer failed (exit code $installerExitCode)."
+            }
+        } else {
+            & winget.exe install --id PostgreSQL.PostgreSQL.17 --exact --source winget --scope machine --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --override ("--optionfile " + $postgresOptionFile)
+            $wingetExitCode = $LASTEXITCODE
+            if ($wingetExitCode -eq -1978335189) {
+                throw 'WinGet reports PostgreSQL 17 is already installed and no update applies, but the Vet med managed service is absent. Vet med will not adopt or overwrite an unknown PostgreSQL cluster.'
+            }
+            if ($wingetExitCode -ne 0) {
+                throw "PostgreSQL 17 could not be installed automatically (winget exit code $wingetExitCode)."
+            }
         }
     }
     finally {
         Remove-Item -LiteralPath $postgresOptionFile -Force -ErrorAction SilentlyContinue
-        # EDB's installer log may contain the database superuser password.
-        Remove-Item -LiteralPath (Join-Path $env:TEMP 'install-postgresql.log') -Force -ErrorAction SilentlyContinue
+        if ($null -eq $previousTemp) { Remove-Item Env:TEMP -ErrorAction SilentlyContinue } else { $env:TEMP = $previousTemp }
+        if ($null -eq $previousTmp) { Remove-Item Env:TMP -ErrorAction SilentlyContinue } else { $env:TMP = $previousTmp }
+        # Only remove the unique temporary directory created by this installer.
+        Remove-Item -LiteralPath $postgresInstallerTemp -Recurse -Force -ErrorAction SilentlyContinue
     }
     Refresh-ProcessPath
     $service = Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue

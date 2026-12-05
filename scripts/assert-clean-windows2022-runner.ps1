@@ -1,4 +1,5 @@
-# Read-only preflight for the isolated Windows Server 2022 CI image.
+# LEGACY — read-only preflight for the abandoned Windows Server 2022 CI path.
+# Retained temporarily for traceability; the active workflow uses Windows Server 2025.
 # This script must never uninstall, stop, delete, or reconfigure PostgreSQL.
 [CmdletBinding()]
 param()

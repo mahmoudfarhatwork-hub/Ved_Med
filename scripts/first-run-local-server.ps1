@@ -253,6 +253,9 @@ if (!$service) {
     $postgresInstallerTemp = Join-Path $DataRoot ('postgres-installer-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $postgresInstallerTemp | Out-Null
     Set-RestrictedAcl -Path $postgresInstallerTemp -Directory
+    $postgresDebugTrace = Join-Path $postgresInstallerTemp 'postgresql-installer-debug.log'
+    $installerStdout = Join-Path $postgresInstallerTemp 'installer-stdout.log'
+    $installerStderr = Join-Path $postgresInstallerTemp 'installer-stderr.log'
     $previousTemp = $env:TEMP
     $previousTmp = $env:TMP
     $env:TEMP = $postgresInstallerTemp
@@ -260,13 +263,22 @@ if (!$service) {
     try {
         if (![string]::IsNullOrWhiteSpace($PostgresInstallerPath)) {
             Write-Host '[Vet med] Installing the isolated PostgreSQL 17 instance from the verified EDB installer...' -ForegroundColor Cyan
-            & $PostgresInstallerPath --optionfile $postgresOptionFile
-            $installerExitCode = $LASTEXITCODE
+            # Explicit unattended flags make the intended execution mode clear.
+            # Passwords remain in the ACL-protected option file, never in argv.
+            # EDB's debug trace and redirected streams are retained on failure.
+            $installerArguments = '--mode unattended --unattendedmodeui none --debuglevel 4 --optionfile "' +
+                $postgresOptionFile + '" --debugtrace "' + $postgresDebugTrace + '"'
+            $installerStartedAt = Get-Date
+            $installerProcess = Start-Process -FilePath $PostgresInstallerPath -ArgumentList $installerArguments -WorkingDirectory $postgresInstallerTemp -Wait -PassThru -RedirectStandardOutput $installerStdout -RedirectStandardError $installerStderr
+            $installerExitCode = $installerProcess.ExitCode
+            $installerDuration = (Get-Date) - $installerStartedAt
+            Write-Host "[Vet med] EDB installer process exited with code $installerExitCode after $([int]$installerDuration.TotalSeconds) seconds."
             if ($installerExitCode -ne 0) {
-                throw "PostgreSQL 17 isolated installer failed (exit code $installerExitCode)."
+                throw "PostgreSQL 17 isolated installer failed (exit code $installerExitCode). Diagnostics: $postgresInstallerTemp"
             }
         } else {
-            & winget.exe install --id PostgreSQL.PostgreSQL.17 --exact --source winget --scope machine --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --override ("--optionfile " + $postgresOptionFile)
+            $wingetOverride = '--mode unattended --unattendedmodeui none --optionfile "' + $postgresOptionFile + '"'
+            & winget.exe install --id PostgreSQL.PostgreSQL.17 --exact --source winget --scope machine --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --override $wingetOverride
             $wingetExitCode = $LASTEXITCODE
             if ($wingetExitCode -eq -1978335189) {
                 throw 'WinGet reports PostgreSQL 17 is already installed and no update applies, but the Vet med managed service is absent. Vet med will not adopt or overwrite an unknown PostgreSQL cluster.'
@@ -280,12 +292,48 @@ if (!$service) {
         Remove-Item -LiteralPath $postgresOptionFile -Force -ErrorAction SilentlyContinue
         if ($null -eq $previousTemp) { Remove-Item Env:TEMP -ErrorAction SilentlyContinue } else { $env:TEMP = $previousTemp }
         if ($null -eq $previousTmp) { Remove-Item Env:TMP -ErrorAction SilentlyContinue } else { $env:TMP = $previousTmp }
-        # Only remove the unique temporary directory created by this installer.
-        Remove-Item -LiteralPath $postgresInstallerTemp -Recurse -Force -ErrorAction SilentlyContinue
     }
     Refresh-ProcessPath
-    $service = Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue
-    if (!$service) { throw 'PostgreSQL installer completed but the dedicated Vet med service was not registered.' }
+    # Verify service registration rather than trusting the installer exit code.
+    # Allow Windows service registration to settle after the installer exits.
+    $service = $null
+    for ($attempt = 1; $attempt -le 40; $attempt++) {
+        $service = Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue
+        if ($service) { break }
+        Start-Sleep -Seconds 3
+    }
+    if (!$service) {
+        $relatedServices = @(Get-Service -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -match '(?i)postgresql|vetmedpostgres'
+        })
+        $relatedServiceNames = if ($relatedServices.Count) {
+            ($relatedServices | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ', '
+        } else { '<none>' }
+        $installedPrefixExists = Test-Path -LiteralPath $PostgresPrefix -PathType Container
+        $installedPsqlExists = Test-Path -LiteralPath $Psql -PathType Leaf
+        $debugTraceState = if (Test-Path -LiteralPath $postgresDebugTrace -PathType Leaf) {
+            "present ($((Get-Item -LiteralPath $postgresDebugTrace).Length) bytes)"
+        } else { 'not created' }
+        Write-Host "[Vet med] PostgreSQL installer diagnostics retained at: $postgresInstallerTemp" -ForegroundColor Yellow
+        Write-Host "[Vet med] EDB debug trace: $debugTraceState"
+        Write-Host "[Vet med] Install prefix exists: $installedPrefixExists; psql exists: $installedPsqlExists"
+        Write-Host "[Vet med] Related Windows services: $relatedServiceNames"
+        foreach ($diagnosticPath in @($installerStdout, $installerStderr)) {
+            if (Test-Path -LiteralPath $diagnosticPath -PathType Leaf) {
+                Write-Host "[Vet med] Tail of $([IO.Path]::GetFileName($diagnosticPath)) (sensitive lines suppressed):"
+                Get-Content -LiteralPath $diagnosticPath -Tail 40 | ForEach-Object {
+                    if ($_ -match '(?i)password|secret|credential|token') {
+                        Write-Host '[REDACTED diagnostic line]'
+                    } else {
+                        Write-Host $_
+                    }
+                }
+            }
+        }
+        throw "PostgreSQL installer exited without registering the dedicated Vet med service '$PostgresServiceName'. Diagnostics are retained under the protected folder $postgresInstallerTemp. No existing PostgreSQL service or directory was adopted."
+    }
+    # Retain diagnostic files only when setup fails.
+    Remove-Item -LiteralPath $postgresInstallerTemp -Recurse -Force -ErrorAction SilentlyContinue
 } else {
     if (!(Test-Path $superSecretFile)) {
         throw 'A Vet med PostgreSQL service exists but its protected setup credential is missing. Setup stopped without changing that database.'

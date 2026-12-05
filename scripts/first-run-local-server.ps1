@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$PackageRoot,
-    [string]$PostgresInstallRoot = (Join-Path $env:ProgramFiles 'PostgreSQL\17'),
+    [string]$PostgresInstallRoot = (Join-Path $env:ProgramFiles 'VetMedPostgreSQL17'),
     [string]$PostgresInstallerPath = ''
 )
 
@@ -139,7 +139,8 @@ $requiredSource = @(
     (Join-Path $PackageRoot 'scripts\load-server-env.ps1'),
     (Join-Path $PackageRoot 'scripts\run-api-service.ps1'),
     (Join-Path $PackageRoot 'scripts\restore-backup.ps1'),
-    (Join-Path $PackageRoot 'scripts\set-backup-destination.ps1')
+    (Join-Path $PackageRoot 'scripts\set-backup-destination.ps1'),
+    (Join-Path $PackageRoot 'scripts\assert-postgres17-install-safe.ps1')
 )
 foreach ($path in $requiredSource) {
     if (!(Test-Path -LiteralPath $path)) { throw "The installer is missing a required server component: $path" }
@@ -200,6 +201,14 @@ $appSecretFile = Join-Path $SecretsRoot 'database-app.secret' # Protected migrat
 $runtimeSecretFile = Join-Path $SecretsRoot 'database-runtime.secret'
 $migrationUrlSecretFile = Join-Path $SecretsRoot 'database-migration-url.secret'
 if (!$service) {
+    # The EDB installer may treat a same-major existing installation as an upgrade
+    # and ignore the requested isolated prefix. Refuse before invoking it.
+    $postgresSafetyCheck = Join-Path $PackageRoot 'scripts\assert-postgres17-install-safe.ps1'
+    if (!(Test-Path -LiteralPath $postgresSafetyCheck -PathType Leaf)) {
+        throw 'The PostgreSQL 17 installation safety check is missing from the server package.'
+    }
+    & $postgresSafetyCheck -ManagedServiceName $PostgresServiceName -PostgresInstallRoot $PostgresPrefix
+
     $occupied = New-Object System.Net.Sockets.TcpClient
     try {
         $connect = $occupied.BeginConnect('127.0.0.1', $PostgresPort, $null, $null)

@@ -268,22 +268,27 @@ def test_first_run_script_is_single_complete_powershell_program_with_fernet_key_
 
 
 
-def test_windows2025_acceptance_preserves_image_postgres17_and_installs_to_an_isolated_root():
+def test_windows2022_acceptance_preserves_image_postgres14_and_installs_pg17_isolated():
     repository_root = Path(__file__).resolve().parents[3]
     script = (repository_root / "scripts" / "test-first-run-windows.ps1").read_text(encoding="utf-8")
-    assert "$ImagePostgresServiceName = 'postgresql-x64-17'" in script
+    assert "$ImagePostgresServiceName = 'postgresql-x64-14'" in script
+    assert "PostgreSQL\\14" in script
     assert "$imageService.Status -ne 'Stopped'" in script
     assert "$imageServiceDetails.StartMode -ne 'Disabled'" in script
     assert "VetMedPostgreSQL17-CI" in script
-    assert "Original image PostgreSQL 17 service, path and files remained untouched" in script
+    assert "Original image PostgreSQL 14 service, path and files remained untouched" in script
     assert "winget uninstall" not in script
 
 
-def test_windows_release_uses_windows2025_and_downloads_signed_pg17_without_cleanup():
+def test_windows_release_separates_clean_install_from_existing_postgres17_protection():
     repository_root = Path(__file__).resolve().parents[3]
     workflow = (repository_root / ".github" / "workflows" / "windows-release.yml").read_text(encoding="utf-8")
+    assert "windows-existing-postgres-protection:" in workflow
     assert "runs-on: windows-2025" in workflow
+    assert "test-postgres17-install-protection.ps1" in workflow
     assert "windows-installer:" in workflow
+    assert "runs-on: windows-2022" in workflow
+    assert "assert-isolated-windows2022-runner.ps1" in workflow
     assert "assert-isolated-windows2025-runner.ps1" in workflow
     assert "download-postgres17-installer.ps1" in workflow
     assert "-PostgresInstallerPath $env:VETMED_POSTGRES_INSTALLER_PATH" in workflow
@@ -304,6 +309,43 @@ def test_windows2025_baseline_guard_is_read_only_and_requires_image_postgres17_d
     assert "Remove-Item" not in script
 
 
+def test_postgres17_install_safety_guard_is_bundled_and_blocks_existing_unmanaged_instances():
+    repository_root = Path(__file__).resolve().parents[3]
+    helper = (repository_root / "scripts" / "assert-postgres17-install-safe.ps1").read_text(encoding="utf-8")
+    first_run = _first_run_script()
+    bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
+    test = (repository_root / "scripts" / "test-postgres17-install-protection.ps1").read_text(encoding="utf-8")
+    assert "'assert-postgres17-install-safe.ps1'" in bundle
+    assert "'assert-postgres17-install-safe.ps1'" in first_run
+    assert "& $postgresSafetyCheck -ManagedServiceName $PostgresServiceName -PostgresInstallRoot $PostgresPrefix" in first_run
+    assert "Win32_Service" in helper
+    assert "HKLM:\\SOFTWARE\\PostgreSQL\\Installations" in helper
+    assert "HKLM:\\SOFTWARE\\WOW6432Node\\PostgreSQL\\Installations" in helper
+    assert "PostgreSQL\\17" in helper
+    assert "unmanaged PostgreSQL 17 installation" in helper
+    assert "installer because it may interpret this as an upgrade" in helper
+    assert "postgresql-x64-17" in test
+    assert "Get-RegistrySnapshot" in test
+    assert "winget" not in helper.lower()
+    assert "Stop-Service" not in helper
+    assert "Remove-Item" not in helper
+
+
+def test_windows2022_baseline_guard_is_read_only_and_preserves_image_postgres14():
+    repository_root = Path(__file__).resolve().parents[3]
+    script = (repository_root / "scripts" / "assert-isolated-windows2022-runner.ps1").read_text(encoding="utf-8")
+    assert "Windows Server 2022" in script
+    assert "postgresql-x64-14" in script
+    assert "PostgreSQL\\14" in script
+    assert "PostgreSQL\\17" in script
+    assert "StartMode -ne 'Disabled'" in script
+    assert "Status -ne 'Stopped'" in script
+    assert "assert-postgres17-install-safe.ps1" in script
+    assert "winget uninstall" not in script
+    assert "Stop-Service" not in script
+    assert "Remove-Item" not in script
+
+
 def test_pg17_downloader_uses_winget_download_and_authenticode_validation_only():
     repository_root = Path(__file__).resolve().parents[3]
     script = (repository_root / "scripts" / "download-postgres17-installer.ps1").read_text(encoding="utf-8")
@@ -316,12 +358,14 @@ def test_pg17_downloader_uses_winget_download_and_authenticode_validation_only()
     assert "winget.exe uninstall" not in script
 
 
-def test_first_run_supports_isolated_pg17_installer_without_changing_default_provisioning():
+def test_first_run_uses_a_dedicated_postgres17_install_root_and_refuses_unmanaged_pg17_upgrade():
     script = _first_run_script()
-    assert "PostgresInstallRoot = (Join-Path $env:ProgramFiles 'PostgreSQL\\17')" in script
+    assert "PostgresInstallRoot = (Join-Path $env:ProgramFiles 'VetMedPostgreSQL17')" in script
     assert "PostgresInstallerPath = ''" in script
     assert "datadir=$PostgresDataDirectory" in script
     assert "Start-Process -FilePath $PostgresInstallerPath" in script
     assert "if ([string]::IsNullOrWhiteSpace($PostgresInstallerPath))" in script
     assert "winget.exe install --id PostgreSQL.PostgreSQL.17" in script
+    assert "assert-postgres17-install-safe.ps1" in script
+    assert "$postgresSafetyCheck -ManagedServiceName $PostgresServiceName -PostgresInstallRoot $PostgresPrefix" in script
     assert "PostgreSQL\\17" in script

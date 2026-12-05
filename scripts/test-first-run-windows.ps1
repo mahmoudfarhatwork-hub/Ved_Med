@@ -20,8 +20,8 @@ $SetupScript = Join-Path $PackageRoot 'scripts\first-run-local-server.ps1'
 $ProgramDataRoot = Join-Path $env:ProgramData 'VetMed'
 $SecretsRoot = Join-Path $ProgramDataRoot 'secrets'
 $UseIsolatedPostgresInstaller = ![string]::IsNullOrWhiteSpace($PostgresInstallerPath)
-$ImagePostgresServiceName = 'postgresql-x64-17'
-$ImagePostgresRoot = Join-Path $env:ProgramFiles 'PostgreSQL\17'
+$ImagePostgresServiceName = 'postgresql-x64-14'
+$ImagePostgresRoot = Join-Path $env:ProgramFiles 'PostgreSQL\14'
 $PostgresInstallRoot = if ($UseIsolatedPostgresInstaller) {
     Join-Path $env:ProgramFiles 'VetMedPostgreSQL17-CI'
 } else {
@@ -78,7 +78,7 @@ function Wait-ForApi {
     throw "Local API readiness failed after $TimeoutSeconds seconds: $lastError"
 }
 
-# The image PostgreSQL 17 instance is preserved. The Vet med test gets a
+# The image PostgreSQL 14 instance is preserved. The Vet med test gets a
 # separate installation root, database directory and Windows service.
 if ($UseIsolatedPostgresInstaller) {
     $imageService = Get-Service -Name $ImagePostgresServiceName -ErrorAction Stop
@@ -86,7 +86,7 @@ if ($UseIsolatedPostgresInstaller) {
     if ($imageService.Status -ne 'Stopped' -or $imageServiceDetails.StartMode -ne 'Disabled') {
         throw 'The image PostgreSQL 17 service must remain stopped and disabled. Refusing to change or reuse it.'
     }
-    $expectedImagePath = Join-Path $env:ProgramFiles 'PostgreSQL\17\bin\pg_ctl.exe'
+    $expectedImagePath = Join-Path $env:ProgramFiles 'PostgreSQL\14\bin\pg_ctl.exe'
     if ([string]$imageServiceDetails.PathName -notmatch [regex]::Escape($expectedImagePath)) {
         throw "The image PostgreSQL 17 service points to an unexpected path: $($imageServiceDetails.PathName)"
     }
@@ -369,7 +369,7 @@ if ($UseIsolatedPostgresInstaller) {
     ) {
         throw 'The original runner PostgreSQL 17 image service or installation changed during the isolated Vet med test.'
     }
-    Write-Host '[PASS] Original image PostgreSQL 17 service, path and files remained untouched.' -ForegroundColor Green
+    Write-Host '[PASS] Original image PostgreSQL 14 service, path and files remained untouched.' -ForegroundColor Green
 }
 Write-Host '[PASS] Clean Windows first-run installed PostgreSQL 17, configured the API, migrated the database, enforced DB roles, configured TLS, and passed readiness.' -ForegroundColor Green
 Write-Host '[LIMIT] This runner validates a clean provision and service restart, not a full Windows OS reboot or a physical multi-PC clinic LAN.' -ForegroundColor Yellow

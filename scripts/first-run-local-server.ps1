@@ -209,6 +209,31 @@ if (!$service) {
     }
     & $postgresSafetyCheck -ManagedServiceName $PostgresServiceName -PostgresInstallRoot $PostgresPrefix
 
+    $postgresInstallerTemp = Join-Path $DataRoot ('postgres-installer-' + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Force -Path $postgresInstallerTemp
+    Set-RestrictedAcl -Path $postgresInstallerTemp -Directory
+    if ([string]::IsNullOrWhiteSpace($PostgresInstallerPath)) {
+        $postgresDownloader = Join-Path $ScriptsRoot 'download-postgres17-installer.ps1'
+        if (!(Test-Path -LiteralPath $postgresDownloader -PathType Leaf)) {
+            throw 'The official PostgreSQL 17 downloader is missing from the installed Vet med server package.'
+        }
+        Write-Host '[Vet med] Downloading the verified PostgreSQL 17 runtime from EDB...' -ForegroundColor Cyan
+        $downloadResult = @(& $postgresDownloader -DownloadDirectory $postgresInstallerTemp)
+        if ($downloadResult.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$downloadResult[0])) {
+            throw 'The PostgreSQL 17 downloader did not return exactly one verified installer path.'
+        }
+        $PostgresInstallerPath = [string]$downloadResult[0]
+    }
+    $PostgresInstallerPath = (Resolve-Path -LiteralPath $PostgresInstallerPath -ErrorAction Stop).Path
+    $installerSignature = Get-AuthenticodeSignature -FilePath $PostgresInstallerPath
+    if ($installerSignature.Status -ne 'Valid') {
+        throw "The PostgreSQL installer signature is not valid: $($installerSignature.Status)"
+    }
+    if (!$installerSignature.SignerCertificate -or $installerSignature.SignerCertificate.Subject -notmatch '(?i)CN=EnterpriseDB Corporation') {
+        $signerSubject = if ($installerSignature.SignerCertificate) { $installerSignature.SignerCertificate.Subject } else { '<missing signer certificate>' }
+        throw "The PostgreSQL installer is not signed by the expected EnterpriseDB Corporation publisher: $signerSubject"
+    }
+
     $occupied = New-Object System.Net.Sockets.TcpClient
     try {
         $connect = $occupied.BeginConnect('127.0.0.1', $PostgresPort, $null, $null)
@@ -219,9 +244,6 @@ if (!$service) {
 
     if (Test-Path -LiteralPath $PostgresPrefix) {
         throw "A PostgreSQL installation directory exists without the Vet med managed service. Refusing to adopt or overwrite it: $PostgresPrefix"
-    }
-    if ([string]::IsNullOrWhiteSpace($PostgresInstallerPath)) {
-        Require-Winget
     }
     if (!(Test-Path $superSecretFile)) {
         [IO.File]::WriteAllText($superSecretFile, (New-Secret), [Text.Encoding]::ASCII)
@@ -259,9 +281,6 @@ if (!$service) {
     # EDB may write install logs into TEMP. Give this installation its own
     # protected temporary directory so no image-provided PostgreSQL files or
     # logs are reused or removed.
-    $postgresInstallerTemp = Join-Path $DataRoot ('postgres-installer-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Force -Path $postgresInstallerTemp | Out-Null
-    Set-RestrictedAcl -Path $postgresInstallerTemp -Directory
     $postgresDebugTrace = Join-Path $postgresInstallerTemp 'postgresql-installer-debug.log'
     $installerStdout = Join-Path $postgresInstallerTemp 'installer-stdout.log'
     $installerStderr = Join-Path $postgresInstallerTemp 'installer-stderr.log'
@@ -270,31 +289,19 @@ if (!$service) {
     $env:TEMP = $postgresInstallerTemp
     $env:TMP = $postgresInstallerTemp
     try {
-        if (![string]::IsNullOrWhiteSpace($PostgresInstallerPath)) {
-            Write-Host '[Vet med] Installing the isolated PostgreSQL 17 instance from the verified EDB installer...' -ForegroundColor Cyan
-            # Explicit unattended flags make the intended execution mode clear.
-            # Passwords remain in the ACL-protected option file, never in argv.
-            # EDB's debug trace and redirected streams are retained on failure.
-            $installerArguments = '--mode unattended --unattendedmodeui none --debuglevel 4 --optionfile "' +
-                $postgresOptionFile + '" --debugtrace "' + $postgresDebugTrace + '"'
-            $installerStartedAt = Get-Date
-            $installerProcess = Start-Process -FilePath $PostgresInstallerPath -ArgumentList $installerArguments -WorkingDirectory $postgresInstallerTemp -Wait -PassThru -RedirectStandardOutput $installerStdout -RedirectStandardError $installerStderr
-            $installerExitCode = $installerProcess.ExitCode
-            $installerDuration = (Get-Date) - $installerStartedAt
-            Write-Host "[Vet med] EDB installer process exited with code $installerExitCode after $([int]$installerDuration.TotalSeconds) seconds."
-            if ($installerExitCode -ne 0) {
-                throw "PostgreSQL 17 isolated installer failed (exit code $installerExitCode). Diagnostics: $postgresInstallerTemp"
-            }
-        } else {
-            $wingetOverride = '--mode unattended --unattendedmodeui none --optionfile "' + $postgresOptionFile + '"'
-            & winget.exe install --id PostgreSQL.PostgreSQL.17 --exact --source winget --scope machine --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --override $wingetOverride
-            $wingetExitCode = $LASTEXITCODE
-            if ($wingetExitCode -eq -1978335189) {
-                throw 'WinGet reports PostgreSQL 17 is already installed and no update applies, but the Vet med managed service is absent. Vet med will not adopt or overwrite an unknown PostgreSQL cluster.'
-            }
-            if ($wingetExitCode -ne 0) {
-                throw "PostgreSQL 17 could not be installed automatically (winget exit code $wingetExitCode)."
-            }
+        Write-Host '[Vet med] Installing the isolated PostgreSQL 17 instance from the checksum- and signature-verified EDB installer...' -ForegroundColor Cyan
+        # Explicit unattended flags make the intended execution mode clear.
+        # Passwords remain in the ACL-protected option file, never in argv.
+        # EDB's debug trace and redirected streams are retained on failure.
+        $installerArguments = '--mode unattended --unattendedmodeui none --debuglevel 4 --optionfile "' +
+            $postgresOptionFile + '" --debugtrace "' + $postgresDebugTrace + '"'
+        $installerStartedAt = Get-Date
+        $installerProcess = Start-Process -FilePath $PostgresInstallerPath -ArgumentList $installerArguments -WorkingDirectory $postgresInstallerTemp -Wait -PassThru -RedirectStandardOutput $installerStdout -RedirectStandardError $installerStderr
+        $installerExitCode = $installerProcess.ExitCode
+        $installerDuration = (Get-Date) - $installerStartedAt
+        Write-Host "[Vet med] EDB installer process exited with code $installerExitCode after $([int]$installerDuration.TotalSeconds) seconds."
+        if ($installerExitCode -ne 0) {
+            throw "PostgreSQL 17 isolated installer failed (exit code $installerExitCode). Diagnostics: $postgresInstallerTemp"
         }
     }
     finally {

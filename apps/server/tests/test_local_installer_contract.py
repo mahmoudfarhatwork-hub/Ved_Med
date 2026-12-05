@@ -15,7 +15,18 @@ def test_postgres_installer_credentials_are_written_to_a_protected_option_file()
     assert "Set-RestrictedAcl -Path $postgresOptionFile" in script
     assert "superpassword=$pgSuperPassword" in script
     assert "servicepassword=$pgServicePassword" in script
-    assert '--override ("--optionfile " + $postgresOptionFile)' in script
+    assert '$wingetOverride = \'--mode unattended --unattendedmodeui none --optionfile "\' + $postgresOptionFile + '\'"' in script
+    assert '--override $wingetOverride' in script
+    assert '--superpassword $pgSuperPassword' not in script
+    assert '--servicepassword $pgServicePassword' not in script
+    assert '$installerArguments = \'--mode unattended --unattendedmodeui none --debuglevel 4 --optionfile "\' +' in script
+    assert 'Start-Process -FilePath $PostgresInstallerPath' in script
+    assert 'RedirectStandardOutput $installerStdout' in script
+    assert 'RedirectStandardError $installerStderr' in script
+    assert '--debugtrace "' in script
+    assert '$installerProcess.ExitCode' in script
+    assert 'Diagnostics are retained under the protected folder' in script
+    assert 'for ($attempt = 1; $attempt -le 40; $attempt++)' in script
     assert "--superpassword $pgSuperPassword" not in script
     assert "--servicepassword $pgServicePassword" not in script
     assert "Remove-Item -LiteralPath $postgresOptionFile" in script
@@ -310,7 +321,7 @@ def test_first_run_supports_isolated_pg17_installer_without_changing_default_pro
     assert "PostgresInstallRoot = (Join-Path $env:ProgramFiles 'PostgreSQL\\17')" in script
     assert "PostgresInstallerPath = ''" in script
     assert "datadir=$PostgresDataDirectory" in script
-    assert "& $PostgresInstallerPath --optionfile $postgresOptionFile" in script
+    assert "Start-Process -FilePath $PostgresInstallerPath" in script
     assert "if ([string]::IsNullOrWhiteSpace($PostgresInstallerPath))" in script
     assert "winget.exe install --id PostgreSQL.PostgreSQL.17" in script
     assert "PostgreSQL\\17" in script

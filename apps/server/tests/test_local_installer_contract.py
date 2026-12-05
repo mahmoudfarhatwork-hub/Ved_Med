@@ -291,6 +291,7 @@ def test_windows_release_separates_clean_install_from_existing_postgres17_protec
     assert "assert-isolated-windows2022-runner.ps1" in workflow
     assert "assert-isolated-windows2025-runner.ps1" in workflow
     assert "download-postgres17-installer.ps1" in workflow
+    assert "run: ./scripts/download-postgres17-installer.ps1 -SetGitHubEnvironment" in workflow
     assert "-PostgresInstallerPath $env:VETMED_POSTGRES_INSTALLER_PATH" in workflow
     assert "prepare-clean-windows-runner.ps1" not in workflow
     assert "assert-clean-windows2022-runner.ps1" not in workflow
@@ -316,7 +317,9 @@ def test_postgres17_install_safety_guard_is_bundled_and_blocks_existing_unmanage
     bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
     test = (repository_root / "scripts" / "test-postgres17-install-protection.ps1").read_text(encoding="utf-8")
     assert "'assert-postgres17-install-safe.ps1'" in bundle
+    assert "'download-postgres17-installer.ps1'" in bundle
     assert "scripts\\assert-postgres17-install-safe.ps1" in first_run
+    assert "download-postgres17-installer.ps1" in first_run
     assert "& $postgresSafetyCheck -ManagedServiceName $PostgresServiceName -PostgresInstallRoot $PostgresPrefix" in first_run
     assert "Win32_Service" in helper
     assert "HKLM:\\SOFTWARE\\PostgreSQL\\Installations" in helper
@@ -341,6 +344,7 @@ def test_windows2022_baseline_guard_is_read_only_and_preserves_image_postgres14(
     assert "StartMode -ne 'Disabled'" in script
     assert "Status -ne 'Stopped'" in script
     assert "assert-postgres17-install-safe.ps1" in script
+    assert "winget" not in script.lower()
     assert "winget uninstall" not in script
     assert "Stop-Service" not in script
     assert "Remove-Item" not in script
@@ -369,6 +373,7 @@ def test_first_run_uses_a_dedicated_postgres17_install_root_and_refuses_unmanage
     assert "Start-Process -FilePath $PostgresInstallerPath" in script
     assert "if ([string]::IsNullOrWhiteSpace($PostgresInstallerPath))" in script
     assert "download-postgres17-installer.ps1" in script
+    assert "CN=EnterpriseDB Corporation" in script
     assert "winget.exe install --id PostgreSQL.PostgreSQL.17" not in script
     assert "assert-postgres17-install-safe.ps1" in script
     assert "$postgresSafetyCheck -ManagedServiceName $PostgresServiceName -PostgresInstallRoot $PostgresPrefix" in script

@@ -232,7 +232,7 @@ jobs:
 
   windows-installer:
     name: Build Vet med NSIS installer
-    runs-on: windows-latest
+    runs-on: windows-2022
     needs: [frontend-quality, backend-tests, postgres-17-acceptance, postgres-fefo-concurrency, postgres-backup-restore-acceptance, shared-clinic-lan]
     permissions:
       contents: write
@@ -246,6 +246,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+      - name: Assert isolated Windows 2022 PostgreSQL baseline
+        shell: pwsh
+        run: ./scripts/assert-clean-windows2022-runner.ps1
+
       - name: Validate PowerShell script syntax
         shell: pwsh
         run: |
@@ -288,10 +292,6 @@ jobs:
           $uiTest = './tests/windows-ui/bin/Release/net10.0-windows/FlaUI.Smoke.dll'
           if (-not (Test-Path $uiTest -PathType Leaf)) { throw "FlaUI test assembly not found: $uiTest" }
           ./scripts/test-installer-smoke.ps1 -InstallerPath $installer.FullName -UiSmokeTestDll $uiTest
-
-      - name: Remove image-provided PostgreSQL 17 from the ephemeral runner
-        shell: pwsh
-        run: ./scripts/prepare-clean-windows-runner.ps1
 
       - name: Exercise first-run local server setup on a real Windows VM
         shell: pwsh

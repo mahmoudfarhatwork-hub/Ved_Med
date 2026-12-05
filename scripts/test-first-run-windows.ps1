@@ -64,12 +64,23 @@ function Wait-ForApi {
 
 # Fail rather than silently reuse a pre-existing PostgreSQL service, database,
 # app install, or clinic ProgramData. This makes this a real first-run test.
+# Windows Server 2022 hosted images include one disabled PostgreSQL 14
+# service. It is an image prerequisite, not a Vet med database, and must remain
+# untouched. All other PostgreSQL services (especially PostgreSQL 17) are rejected.
 $existingPostgresServices = @(Get-Service -ErrorAction SilentlyContinue | Where-Object {
-    $_.Name -match '(?i)postgresql|vetmedpostgres'
+    $_.Name -match '(?i)postgresql|vetmedpostgres' -and
+    $_.Name -ine 'postgresql-x64-14'
 })
 if ($existingPostgresServices.Count -gt 0) {
     $serviceNames = ($existingPostgresServices | ForEach-Object { $_.Name }) -join ', '
-    throw "The Windows runner is not clean: PostgreSQL services already exist ($serviceNames)."
+    throw "The Windows runner is not clean: unexpected PostgreSQL services already exist ($serviceNames)."
+}
+$imagePostgres14 = Get-Service -Name 'postgresql-x64-14' -ErrorAction SilentlyContinue
+if ($imagePostgres14) {
+    $imagePostgres14Details = Get-CimInstance -ClassName Win32_Service -Filter "Name='postgresql-x64-14'" -ErrorAction Stop
+    if ($imagePostgres14.Status -ne 'Stopped' -or $imagePostgres14Details.StartMode -ne 'Disabled') {
+        throw 'The image PostgreSQL 14 service must remain stopped and disabled; refusing to alter it.'
+    }
 }
 $existingPostgresProcesses = @(Get-Process -Name postgres,pg_ctl -ErrorAction SilentlyContinue)
 if ($existingPostgresProcesses.Count -gt 0) {

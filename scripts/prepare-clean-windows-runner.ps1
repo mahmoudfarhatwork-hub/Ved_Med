@@ -1,4 +1,6 @@
-# This helper is called only by the Windows CI workflow on a disposable GitHub-hosted runner.
+# LEGACY — intentionally not called by the current Windows workflow.
+# Retained temporarily for traceability. Do not run: the current workflow uses
+# a Windows Server 2022 image and a read-only PostgreSQL baseline assertion.
 [CmdletBinding()]
 param()
 

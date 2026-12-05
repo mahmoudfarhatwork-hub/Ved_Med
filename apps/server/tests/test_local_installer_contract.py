@@ -254,3 +254,35 @@ def test_first_run_script_is_single_complete_powershell_program_with_fernet_key_
     assert "$decodedSyncCredentialKey.Length -ne 32" in script
     assert not any(line.strip() == ") {" for line in script.splitlines())
 
+
+
+
+def test_windows_2022_acceptance_allows_only_the_disabled_image_postgres14_service():
+    repository_root = Path(__file__).resolve().parents[3]
+    script = (repository_root / "scripts" / "test-first-run-windows.ps1").read_text(encoding="utf-8")
+    assert "$_.Name -ine 'postgresql-x64-14'" in script
+    assert "$imagePostgres14.Status -ne 'Stopped'" in script
+    assert "$imagePostgres14Details.StartMode -ne 'Disabled'" in script
+    assert "$existingPostgresProcesses = @(Get-Process -Name postgres,pg_ctl" in script
+    assert "PostgreSQL\\17" in script
+
+
+def test_windows_release_uses_isolated_2022_runner_without_uninstalling_postgres17():
+    repository_root = Path(__file__).resolve().parents[3]
+    workflow = (repository_root / ".github" / "workflows" / "windows-release.yml").read_text(encoding="utf-8")
+    assert "windows-installer:\n    name: Build Vet med NSIS installer\n    runs-on: windows-2022" in workflow
+    assert "assert-clean-windows2022-runner.ps1" in workflow
+    assert "prepare-clean-windows-runner.ps1" not in workflow
+    assert "winget uninstall" not in workflow
+
+
+def test_windows2022_postgres_baseline_guard_is_read_only_and_rejects_pg17():
+    repository_root = Path(__file__).resolve().parents[3]
+    script = (repository_root / "scripts" / "assert-clean-windows2022-runner.ps1").read_text(encoding="utf-8")
+    assert "Windows Server 2022" in script
+    assert "postgresql-x64-14" in script
+    assert "postgresql-x64-17" in script
+    assert "StartMode -ne 'Disabled'" in script
+    assert "PostgreSQL\\17" in script
+    assert "winget uninstall" not in script
+    assert "Remove-Item" not in script

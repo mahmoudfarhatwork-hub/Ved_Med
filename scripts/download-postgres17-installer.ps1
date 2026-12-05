@@ -1,65 +1,96 @@
-# Download the official PostgreSQL 17 EDB installer through the WinGet source.
-# This script downloads only; it does not install, stop, or remove any database.
+# Download and verify the official PostgreSQL 17 EDB Windows x64 installer.
+# This script is shared by CI and the customer's first-run provisioning flow.
+# It downloads only; it never installs, stops, upgrades, or removes a database.
 [CmdletBinding()]
 param(
-    [string]$DownloadDirectory = ''
+    [string]$DownloadDirectory = '',
+    [switch]$SetGitHubEnvironment
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$ProgressPreference = 'SilentlyContinue'
 
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-    throw 'The PostgreSQL installer download step is restricted to GitHub-hosted CI runners.'
-}
+$installerVersion = '17.12-3'
+$installerName = "postgresql-$installerVersion-windows-x64.exe"
+$installerUrl = "https://get.enterprisedb.com/postgresql/$installerName"
+$checksumUrl = "$installerUrl.sha256"
+$expectedSha256 = 'e738477a0391b4c1c65a15ab1fc192b500262dd12a8e8dbeb49676c5ff73544e'
 
-$winget = Get-Command winget.exe -ErrorAction Stop
 if ([string]::IsNullOrWhiteSpace($DownloadDirectory)) {
-    $DownloadDirectory = Join-Path $env:RUNNER_TEMP 'vetmed-postgresql17-installer'
+    if (![string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+        $DownloadDirectory = Join-Path $env:RUNNER_TEMP 'vetmed-postgresql17-installer'
+    } else {
+        $DownloadDirectory = Join-Path $env:ProgramData 'VetMed\downloads'
+    }
 }
 
 $DownloadDirectory = [IO.Path]::GetFullPath($DownloadDirectory)
-New-Item -ItemType Directory -Force -Path $DownloadDirectory | Out-Null
+$null = New-Item -ItemType Directory -Force -Path $DownloadDirectory
+$installerPath = Join-Path $DownloadDirectory $installerName
+$checksumPath = Join-Path $DownloadDirectory "$installerName.sha256"
 
-$downloadOutput = @(
-    & $winget.Source download --id PostgreSQL.PostgreSQL.17 --exact --source winget --download-directory $DownloadDirectory --accept-source-agreements --accept-package-agreements 2>&1
-)
-$downloadExit = $LASTEXITCODE
-Write-Host ($downloadOutput -join [Environment]::NewLine)
-if ($downloadExit -ne 0) {
-    throw "WinGet could not download the PostgreSQL 17 installer (exit code $downloadExit)."
+Write-Host "[Vet med] Downloading the official PostgreSQL $installerVersion installer from EDB."
+try {
+    Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumPath -UseBasicParsing
+} catch {
+    throw "Could not download the official EDB SHA-256 manifest from $checksumUrl. $($_.Exception.Message)"
 }
 
-$installers = @(
-    Get-ChildItem -LiteralPath $DownloadDirectory -Recurse -File -Filter '*.exe' |
-        Where-Object {
-            $_.Name -match '(?i)^postgresql[ _-]*17.*\.exe$' -and
-            $_.Name -match '(?i)(x64|amd64)'
-        }
-)
-if ($installers.Count -ne 1) {
-    $found = ($installers | ForEach-Object { $_.FullName }) -join '; '
-    throw "Expected exactly one PostgreSQL 17 x64 Windows installer; found $($installers.Count): $found"
+$checksumText = Get-Content -LiteralPath $checksumPath -Raw
+$checksumMatch = [regex]::Match($checksumText, '(?im)^\s*([a-f0-9]{64})\s+[* ]?.*$')
+if (!$checksumMatch.Success) {
+    throw 'The EDB SHA-256 manifest has an unexpected format.'
+}
+$publishedSha256 = $checksumMatch.Groups[1].Value.ToLowerInvariant()
+if ($publishedSha256 -cne $expectedSha256) {
+    throw "The EDB published checksum changed for $installerName. Expected $expectedSha256 but received $publishedSha256. Update the pinned release deliberately before continuing."
 }
 
-$installer = $installers[0]
-$signature = Get-AuthenticodeSignature -FilePath $installer.FullName
+if (!(Test-Path -LiteralPath $installerPath -PathType Leaf)) {
+    try {
+        Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing
+    } catch {
+        Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+        throw "Could not download the official EDB installer from $installerUrl. $($_.Exception.Message)"
+    }
+}
+
+$installer = Get-Item -LiteralPath $installerPath
+if ($installer.Length -lt 100MB -or $installer.Length -gt 600MB) {
+    throw "The downloaded PostgreSQL installer has an unexpected size ($($installer.Length) bytes)."
+}
+
+$hash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($hash -cne $expectedSha256 -or $hash -cne $publishedSha256) {
+    throw "The downloaded PostgreSQL installer SHA-256 does not match EDB's published checksum. Expected $expectedSha256; actual $hash."
+}
+
+$signature = Get-AuthenticodeSignature -FilePath $installerPath
 if ($signature.Status -ne 'Valid') {
     throw "The downloaded PostgreSQL installer signature is not valid: $($signature.Status)"
 }
-if (!$signature.SignerCertificate -or $signature.SignerCertificate.Subject -notmatch '(?i)EnterpriseDB') {
+if (
+    !$signature.SignerCertificate -or
+    $signature.SignerCertificate.Subject -notmatch '(?i)CN=EnterpriseDB Corporation'
+) {
     $subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '<missing signer certificate>' }
-    throw "The downloaded PostgreSQL installer is not signed by the expected EnterpriseDB publisher: $subject"
+    throw "The downloaded PostgreSQL installer is not signed by the expected EnterpriseDB Corporation publisher: $subject"
 }
 
-$hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
-Write-Host "[PASS] PostgreSQL 17 installer downloaded and signature verified: $($installer.FullName)" -ForegroundColor Green
+Write-Host "[PASS] EDB PostgreSQL $installerVersion installer checksum and Authenticode signature verified." -ForegroundColor Green
 Write-Host "[INFO] SHA-256: $hash"
 
-if ([string]::IsNullOrWhiteSpace($env:GITHUB_ENV)) {
-    throw 'GITHUB_ENV is not available; cannot pass the verified installer path to the first-run test.'
+if ($SetGitHubEnvironment) {
+    if ([string]::IsNullOrWhiteSpace($env:GITHUB_ENV)) {
+        throw 'GITHUB_ENV is not available; cannot pass the verified installer path to the first-run test.'
+    }
+    [IO.File]::AppendAllText(
+        $env:GITHUB_ENV,
+        "VETMED_POSTGRES_INSTALLER_PATH=$installerPath$([Environment]::NewLine)",
+        [Text.Encoding]::UTF8
+    )
 }
-[IO.File]::AppendAllText(
-    $env:GITHUB_ENV,
-    "VETMED_POSTGRES_INSTALLER_PATH=$($installer.FullName)$([Environment]::NewLine)",
-    [Text.Encoding]::UTF8
-)
+
+# Return exactly one pipeline value so first-run provisioning can capture it.
+Write-Output $installerPath

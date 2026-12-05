@@ -322,6 +322,7 @@ def test_postgres17_install_safety_guard_is_bundled_and_blocks_existing_unmanage
     assert "'download-postgres17-installer.ps1'" in bundle
     assert "scripts\\assert-postgres17-install-safe.ps1" in first_run
     assert "download-postgres17-installer.ps1" in first_run
+    assert "download-postgres17-installer.ps1" in bundle
     assert "download-postgres17-installer.ps1" in first_run
     assert "& $postgresSafetyCheck -ManagedServiceName $PostgresServiceName -PostgresInstallRoot $PostgresPrefix" in first_run
     assert "Win32_Service" in helper
@@ -366,6 +367,7 @@ def test_pg17_downloader_uses_official_edb_checksum_and_authenticode_without_win
     assert "SetGitHubEnvironment" in script
     assert "VETMED_POSTGRES_INSTALLER_PATH=" in script
     assert "winget" not in script.lower()
+    assert "$DownloadDirectory = Join-Path $env:ProgramData 'VetMed\\downloads'" in script
 
 
 def test_first_run_uses_a_dedicated_postgres17_install_root_and_refuses_unmanaged_pg17_upgrade():

@@ -71,4 +71,4 @@ if (!(Test-Path -LiteralPath $safetyCheck -PathType Leaf)) {
 
 Write-Host '[PASS] Windows Server 2022 image baseline verified.' -ForegroundColor Green
 Write-Host '[PASS] Original PostgreSQL 14 service is stopped and disabled; it will remain untouched.' -ForegroundColor Green
-Write-Host '[PASS] No WinGet dependency: the packaged EDB downloader verifies the official SHA-256 and Authenticode publisher.' -ForegroundColor Green
+Write-Host '[PASS] The packaged EDB downloader verifies the official SHA-256 and Authenticode publisher.' -ForegroundColor Green

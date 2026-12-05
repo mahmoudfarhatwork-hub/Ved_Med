@@ -346,16 +346,19 @@ def test_windows2022_baseline_guard_is_read_only_and_preserves_image_postgres14(
     assert "Remove-Item" not in script
 
 
-def test_pg17_downloader_uses_winget_download_and_authenticode_validation_only():
+def test_pg17_downloader_uses_official_edb_checksum_and_authenticode_without_winget():
     repository_root = Path(__file__).resolve().parents[3]
     script = (repository_root / "scripts" / "download-postgres17-installer.ps1").read_text(encoding="utf-8")
-    assert "$winget.Source download" in script
-    assert "PostgreSQL.PostgreSQL.17" in script
+    assert "https://get.enterprisedb.com/postgresql/postgresql-17.12-3-windows-x64.exe" in script
+    assert "postgresql-17.12-3-windows-x64.exe.sha256" in script
+    assert "e738477a0391b4c1c65a15ab1fc192b500262dd12a8e8dbeb49676c5ff73544e" in script
+    assert "Get-FileHash" in script
     assert "Get-AuthenticodeSignature" in script
     assert "$signature.Status -ne 'Valid'" in script
+    assert "CN=EnterpriseDB Corporation" in script
+    assert "SetGitHubEnvironment" in script
     assert "VETMED_POSTGRES_INSTALLER_PATH=" in script
-    assert "winget.exe install" not in script
-    assert "winget.exe uninstall" not in script
+    assert "winget" not in script.lower()
 
 
 def test_first_run_uses_a_dedicated_postgres17_install_root_and_refuses_unmanaged_pg17_upgrade():
@@ -365,7 +368,8 @@ def test_first_run_uses_a_dedicated_postgres17_install_root_and_refuses_unmanage
     assert "datadir=$PostgresDataDirectory" in script
     assert "Start-Process -FilePath $PostgresInstallerPath" in script
     assert "if ([string]::IsNullOrWhiteSpace($PostgresInstallerPath))" in script
-    assert "winget.exe install --id PostgreSQL.PostgreSQL.17" in script
+    assert "download-postgres17-installer.ps1" in script
+    assert "winget.exe install --id PostgreSQL.PostgreSQL.17" not in script
     assert "assert-postgres17-install-safe.ps1" in script
     assert "$postgresSafetyCheck -ManagedServiceName $PostgresServiceName -PostgresInstallRoot $PostgresPrefix" in script
     assert "PostgreSQL\\17" in script

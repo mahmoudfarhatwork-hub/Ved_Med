@@ -15,11 +15,11 @@ def test_postgres_installer_credentials_are_written_to_a_protected_option_file()
     assert "Set-RestrictedAcl -Path $postgresOptionFile" in script
     assert "superpassword=$pgSuperPassword" in script
     assert "servicepassword=$pgServicePassword" in script
-    assert '$wingetOverride = \'--mode unattended --unattendedmodeui none --optionfile "\' + $postgresOptionFile + '\'"' in script
+    assert r"""$wingetOverride = '--mode unattended --unattendedmodeui none --optionfile "' + $postgresOptionFile + '"'""" in script
     assert '--override $wingetOverride' in script
     assert '--superpassword $pgSuperPassword' not in script
     assert '--servicepassword $pgServicePassword' not in script
-    assert '$installerArguments = \'--mode unattended --unattendedmodeui none --debuglevel 4 --optionfile "\' +' in script
+    assert r"""$installerArguments = '--mode unattended --unattendedmodeui none --debuglevel 4 --optionfile "' +""" in script
     assert 'Start-Process -FilePath $PostgresInstallerPath' in script
     assert 'RedirectStandardOutput $installerStdout' in script
     assert 'RedirectStandardError $installerStderr' in script

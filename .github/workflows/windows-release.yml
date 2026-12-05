@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: vetmed-windows-${{ github.ref }}
+  group: vetmed-windows-v2-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

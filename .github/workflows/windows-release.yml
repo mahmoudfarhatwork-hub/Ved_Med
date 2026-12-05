@@ -264,7 +264,7 @@ jobs:
 
       - name: Download signed PostgreSQL 17 Windows installer
         shell: pwsh
-        run: ./scripts/download-postgres17-installer.ps1
+        run: ./scripts/download-postgres17-installer.ps1 -SetGitHubEnvironment
 
       - name: Validate PowerShell script syntax
         shell: pwsh

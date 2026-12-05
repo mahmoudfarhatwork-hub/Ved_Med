@@ -367,7 +367,7 @@ if ($UseIsolatedPostgresInstaller) {
         [string]$imageServiceDetailsAfter.PathName -cne [string]$imageServiceDetails.PathName -or
         !(Test-Path -LiteralPath $ImagePostgresRoot -PathType Container)
     ) {
-        throw 'The original runner PostgreSQL 17 image service or installation changed during the isolated Vet med test.'
+        throw 'The original runner PostgreSQL 14 image service or installation changed during the isolated Vet med test.'
     }
     Write-Host '[PASS] Original image PostgreSQL 14 service, path and files remained untouched.' -ForegroundColor Green
 }

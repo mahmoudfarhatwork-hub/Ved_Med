@@ -140,7 +140,8 @@ $requiredSource = @(
     (Join-Path $PackageRoot 'scripts\run-api-service.ps1'),
     (Join-Path $PackageRoot 'scripts\restore-backup.ps1'),
     (Join-Path $PackageRoot 'scripts\set-backup-destination.ps1'),
-    (Join-Path $PackageRoot 'scripts\assert-postgres17-install-safe.ps1')
+    (Join-Path $PackageRoot 'scripts\assert-postgres17-install-safe.ps1'),
+    (Join-Path $PackageRoot 'scripts\download-postgres17-installer.ps1')
 )
 foreach ($path in $requiredSource) {
     if (!(Test-Path -LiteralPath $path)) { throw "The installer is missing a required server component: $path" }

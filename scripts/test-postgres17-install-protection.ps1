@@ -23,22 +23,28 @@ if (!(Test-Path -LiteralPath $originalRoot -PathType Container)) {
     throw "The original PostgreSQL 17 directory is missing: $originalRoot"
 }
 
-$registryBefore = @()
-$registryRoot = 'HKLM:\SOFTWARE\PostgreSQL\Installations'
-if (Test-Path -LiteralPath $registryRoot) {
-    foreach ($key in @(Get-ChildItem -LiteralPath $registryRoot)) {
-        $props = Get-ItemProperty -LiteralPath $key.PSPath
-        $registryBefore += [pscustomobject]@{
-            Name = $key.PSChildName
-            Version = [string]$props.Version
-            VersionMajor = [string]$props.VersionMajor
-            BaseDirectory = [string]$props.'Base Directory'
-            ServiceId = [string]$props.'Service ID'
+function Get-RegistrySnapshot {
+    $snapshot = @()
+    $roots = @(
+        'HKLM:\SOFTWARE\PostgreSQL\Installations',
+        'HKLM:\SOFTWARE\WOW6432Node\PostgreSQL\Installations'
+    )
+    foreach ($registryRoot in $roots) {
+        if (!(Test-Path -LiteralPath $registryRoot)) { continue }
+        foreach ($key in @(Get-ChildItem -LiteralPath $registryRoot -ErrorAction Stop)) {
+            $props = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction Stop
+            $values = [ordered]@{ Name = $key.PSChildName }
+            foreach ($name in @('Version','VersionMajor','Base Directory','Service ID')) {
+                $property = $props.PSObject.Properties[$name]
+                $values[$name] = if ($null -eq $property) { '' } else { [string]$property.Value }
+            }
+            $snapshot += [pscustomobject]$values
         }
     }
+    return ConvertTo-Json -InputObject @($snapshot | Sort-Object Name) -Depth 4 -Compress
 }
-$registrySnapshot = ConvertTo-Json -InputObject @($registryBefore) -Depth 4 -Compress
 
+$registrySnapshot = Get-RegistrySnapshot
 $blocked = $false
 try {
     & $checkScript -ManagedServiceName 'VetMedPostgreSQL17' -PostgresInstallRoot $targetRoot
@@ -64,22 +70,7 @@ if (
 if (!(Test-Path -LiteralPath $originalRoot -PathType Container)) {
     throw 'The original PostgreSQL 17 installation directory disappeared during the protection test.'
 }
-
-$registryAfter = @()
-if (Test-Path -LiteralPath $registryRoot) {
-    foreach ($key in @(Get-ChildItem -LiteralPath $registryRoot)) {
-        $props = Get-ItemProperty -LiteralPath $key.PSPath
-        $registryAfter += [pscustomobject]@{
-            Name = $key.PSChildName
-            Version = [string]$props.Version
-            VersionMajor = [string]$props.VersionMajor
-            BaseDirectory = [string]$props.'Base Directory'
-            ServiceId = [string]$props.'Service ID'
-        }
-    }
-}
-$registryAfterSnapshot = ConvertTo-Json -InputObject @($registryAfter) -Depth 4 -Compress
-if ($registryAfterSnapshot -cne $registrySnapshot) {
+if ((Get-RegistrySnapshot) -cne $registrySnapshot) {
     throw 'The PostgreSQL installation registry entries changed during the read-only protection test.'
 }
 if (Test-Path -LiteralPath $targetRoot) {

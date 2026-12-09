@@ -10,15 +10,14 @@ from io import BytesIO
 import re
 import uuid
 from contextlib import asynccontextmanager
+from functools import wraps
 from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
-from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, Response, StreamingResponse
-from starlette.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import and_, case, func, inspect, or_, select, text as sql_text
 from sqlalchemy.exc import IntegrityError
@@ -26,9 +25,16 @@ from sqlalchemy.orm import Session, joinedload
 from .database import SessionLocal
 
 from .audit import append_audit, verify_audit_chain
-from .backup_tool import create_backup as create_encrypted_backup, decrypt_backup, sha256 as backup_sha256
+from .backup_tool import (
+    acquire_sqlite_write_lock,
+    release_sqlite_write_lock,
+    coordinated_file_mutation_lock,
+    create_backup as create_encrypted_backup,
+    decrypt_backup,
+    sha256 as backup_sha256,
+)
 from .config import (
-    APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
+    APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
 )
 from .database import Base, engine, get_db
@@ -46,15 +52,12 @@ from .schemas import (
     PetOut, PermissionIn, PrescriptionIn, ProcedureIn, RefundIn, UserCreate, UserOut,
     VaccinationIn, VisitCreate, VisitOut, VitalIn,
 )
+from .schema_guard import assert_database_schema_current
 from .security import (
     get_current_user, hash_password, issue_session, login_throttled,
-    record_login_attempt, require_permission, token_digest, verify_password,
+    record_login_attempt, require_permission, token_digest, verify_password, _utc_datetime,
 )
 from .models import utcnow
-from .storage import (
-    ATTACHMENTS_BUCKET, PROFILE_PHOTOS_BUCKET, USER_PROFILE_PHOTOS_BUCKET,
-    StorageError, StorageObjectNotFound, get_storage_backend,
-)
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
@@ -141,7 +144,7 @@ async def lifespan(application: FastAPI):
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS stock_movements_no_delete BEFORE DELETE ON stock_movements BEGIN SELECT RAISE(ABORT, 'stock_movements are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_update BEFORE UPDATE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_delete BEFORE DELETE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
-    if not BOOTSTRAP_TOKEN and not BOOTSTRAP_TOKEN_FILE.exists():
+    if not BOOTSTRAP_TOKEN_FILE.exists():
         token = secrets.token_urlsafe(36)
         BOOTSTRAP_TOKEN_FILE.write_text(token, encoding="utf-8")
         try:
@@ -330,43 +333,27 @@ def health():
 
 @app.get("/health/ready")
 def readiness():
-    """Readiness probe: verify the configured database and selected file store."""
+    """Readiness probe: verify the configured database and local file store."""
     session_factory = getattr(app.state, "test_session_factory", SessionLocal)
     try:
         with session_factory() as db:
             db.execute(sql_text("SELECT 1"))
-        storage = get_storage_backend()
-        storage.check_health()
+            if APP_ENV == "production":
+                server_root = Path(__file__).resolve().parents[1]
+                assert_database_schema_current(db.connection(), server_root)
+        uploads = DATA_DIR / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        if not uploads.is_dir() or not os.access(uploads, os.W_OK):
+            raise OSError("Local upload store is not writable")
     except Exception:
-        raise HTTPException(503, "Vet med is not ready: database or file storage unavailable")
-    storage_status = "writable" if storage.is_local else "connected"
-    return {
-        "status": "ready", "service": "vetmed-api", "version": app.version,
-        "database": "reachable", "storage": storage_status,
-        "storage_backend": storage.backend_name,
-    }
+        raise HTTPException(503, "Vet med is not ready: database, schema or file storage unavailable")
+    return {"status": "ready", "service": "vetmed-api", "version": app.version, "database": "reachable", "storage": "writable"}
 
 
 _BACKUP_FILENAME_PATTERN = re.compile(r"VetMed_[0-9]{8}_[0-9]{6}_[0-9]{6}\.vmbak\Z")
 
 
-def _cloud_backup_is_supported() -> bool:
-    """Current encrypted backup format includes the local files directory only."""
-    try:
-        return get_storage_backend().is_local
-    except StorageError:
-        return False
-
-
 def _require_backup_storage(*, require_write: bool = True) -> None:
-    # The current VMBK backup format packages DATA_DIR files alongside the DB.
-    # It does not export Supabase Storage objects, so Cloud backup must fail closed
-    # until the cloud backup/restore bundle is implemented and independently verified.
-    if not _cloud_backup_is_supported():
-        raise HTTPException(
-            503,
-            "Cloud backups are temporarily disabled until database and private Storage objects are backed up together",
-        )
     # Never fall back to the application data disk when an external target is
     # missing. A disconnected USB target must fail closed rather than silently
     # creating a second copy on the same system disk.
@@ -389,8 +376,7 @@ def _require_backup_storage(*, require_write: bool = True) -> None:
 
 @app.get("/api/backups")
 def list_backups(user: User = Depends(require_permission("backups.view"))):
-    backup_supported = _cloud_backup_is_supported()
-    configured = BACKUP_DIR_CONFIGURED and backup_supported
+    configured = BACKUP_DIR_CONFIGURED
     available = configured and BACKUP_DIR.is_dir() and os.access(BACKUP_DIR, os.R_OK)
     writable = available and os.access(BACKUP_DIR, os.W_OK)
     if available and APP_ENV == "production":
@@ -414,12 +400,27 @@ def list_backups(user: User = Depends(require_permission("backups.view"))):
         items.sort(key=lambda item: item["modified_at"], reverse=True)
     return {
         "configured": configured,
-        "backup_supported": backup_supported,
         "destination": str(BACKUP_DIR) if configured else None,
         "directory_available": available,
         "directory_writable": writable,
         "items": items,
     }
+
+
+def _commit_backup_audit(db: Session, request: Request, user: User, action: str,
+                        entity_id: str | None = None, new_value=None) -> None:
+    # Backup creation itself holds the shared SQLite lock while it snapshots the
+    # database and uploads. Reacquire it for the audit transaction after that
+    # snapshot lock is released, so the chain append is serialized with all API writes.
+    sqlite_locked = DATABASE_URL.startswith("sqlite")
+    if sqlite_locked:
+        acquire_sqlite_write_lock()
+    try:
+        log_event(db, request, user, action, "backup", entity_id, new_value=new_value)
+        db.commit()
+    finally:
+        if sqlite_locked:
+            release_sqlite_write_lock()
 
 
 @app.post("/api/backups")
@@ -433,12 +434,10 @@ def create_backup_route(
     try:
         output = create_encrypted_backup(BACKUP_DIR, DATABASE_URL, DATA_DIR, payload.passphrase)
     except Exception as exc:
-        log_event(db, request, user, "BACKUP_CREATE_FAILED", "backup", new_value={"error_type": type(exc).__name__})
-        db.commit()
+        _commit_backup_audit(db, request, user, "BACKUP_CREATE_FAILED", new_value={"error_type": type(exc).__name__})
         raise HTTPException(503, "Backup creation failed. Check the server configuration and keep the clinic database unchanged") from exc
     details = {"size_bytes": output.stat().st_size, "sha256": backup_sha256(output)}
-    log_event(db, request, user, "BACKUP_CREATE", "backup", output.name, new_value=details)
-    db.commit()
+    _commit_backup_audit(db, request, user, "BACKUP_CREATE", output.name, details)
     return {"filename": output.name, **details, "modified_at": datetime.fromtimestamp(output.stat().st_mtime, timezone.utc)}
 
 
@@ -457,7 +456,8 @@ def verify_backup_route(
     if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
         raise HTTPException(404, "Backup file not found")
     try:
-        with tempfile.TemporaryDirectory(prefix="vetmed-verify-") as temp:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="vetmed-verify-", dir=DATA_DIR) as temp:
             manifest = decrypt_backup(path, payload.passphrase, Path(temp))
             info_path = Path(temp) / "payload" / "backup-info.json"
             info = json.loads(info_path.read_text(encoding="utf-8"))
@@ -470,11 +470,9 @@ def verify_backup_route(
             "sha256": backup_sha256(path),
         }
     except Exception as exc:
-        log_event(db, request, user, "BACKUP_VERIFY_FAILED", "backup", filename, new_value={"error_type": type(exc).__name__})
-        db.commit()
+        _commit_backup_audit(db, request, user, "BACKUP_VERIFY_FAILED", filename, {"error_type": type(exc).__name__})
         raise HTTPException(422, "Backup verification failed. Check the passphrase and file integrity") from exc
-    log_event(db, request, user, "BACKUP_VERIFY", "backup", filename, new_value={"sha256": result["sha256"], "file_count": result["file_count"]})
-    db.commit()
+    _commit_backup_audit(db, request, user, "BACKUP_VERIFY", filename, {"sha256": result["sha256"], "file_count": result["file_count"]})
     return result
 
 
@@ -564,66 +562,30 @@ def update_clinic_info(
     return _clinic_profile_payload(db)
 
 
-@app.get("/api/bootstrap/status")
-def bootstrap_status(request: Request, db: Session = Depends(get_db)):
-    """Expose first-run state without exposing the bootstrap secret."""
-    host = request.client.host if request.client else ""
-    is_loopback = host in {"127.0.0.1", "::1", "testclient"}
-    origin = request.headers.get("origin", "")
-    trusted_local_origin = origin in {
-        "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
-    }
-    user_exists = bool(db.scalar(select(func.count()).select_from(User)))
-    local_setup_allowed = is_loopback and trusted_local_origin
-    remote_setup_allowed = APP_ENV == "production" and bool(BOOTSTRAP_TOKEN)
-    return {
-        "setup_required": not user_exists,
-        "local_setup_allowed": local_setup_allowed,
-        "remote_setup_allowed": remote_setup_allowed,
-        "token_required": not local_setup_allowed,
-    }
-
-
 @app.post("/api/bootstrap", response_model=UserOut)
 def bootstrap(payload: BootstrapIn, request: Request, db: Session = Depends(get_db)):
     host = request.client.host if request.client else ""
-    is_loopback = host in {"127.0.0.1", "::1", "testclient"}
-    origin = request.headers.get("origin", "")
-    trusted_local_origin = origin in {
-        "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
-    }
-    local_tokenless_setup = is_loopback and trusted_local_origin and not payload.token.strip()
-    remote_bootstrap_enabled = APP_ENV == "production" and bool(BOOTSTRAP_TOKEN)
-    if not is_loopback and not remote_bootstrap_enabled:
-        raise HTTPException(403, "Bootstrap is restricted to the local application unless a production bootstrap secret is configured")
-    if is_loopback and not local_tokenless_setup and not payload.token.strip():
-        raise HTTPException(403, "A bootstrap token is required for this setup request")
-    # Serialize the one-time bootstrap check on PostgreSQL so two setup attempts
-    # cannot race and create two initial administrators, including in cloud mode.
+    if host not in {"127.0.0.1", "::1", "testclient"}:
+        raise HTTPException(403, "Bootstrap is restricted to loopback")
+    # Serialize the one-time bootstrap check on PostgreSQL so two local setup
+    # attempts cannot race and create two initial administrators.
     if db.get_bind().dialect.name == "postgresql":
         db.execute(sql_text("SELECT pg_advisory_xact_lock(812734892)"))
     if db.scalar(select(func.count()).select_from(User)):
         raise HTTPException(409, "Initial administrator already exists")
-    if not local_tokenless_setup:
-        if BOOTSTRAP_TOKEN:
-            expected = BOOTSTRAP_TOKEN
-        else:
-            try:
-                expected = BOOTSTRAP_TOKEN_FILE.read_text(encoding="utf-8").strip()
-            except OSError:
-                raise HTTPException(503, "Bootstrap token unavailable")
-        if not secrets.compare_digest(payload.token, expected):
-            raise HTTPException(403, "Invalid bootstrap token")
+    try:
+        expected = BOOTSTRAP_TOKEN_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        raise HTTPException(503, "Bootstrap token unavailable")
+    if not secrets.compare_digest(payload.token, expected):
+        raise HTTPException(403, "Invalid bootstrap token")
     user = User(username=payload.username.strip(), full_name=payload.full_name.strip(), password_hash=hash_password(payload.password), is_admin=True, is_primary_admin=True, must_change_password=False)
     db.add(user)
     db.flush()
     log_event(db, request, user, "BOOTSTRAP_ADMIN", "user", user.id, new_value={"username": user.username})
     db.commit()
-    # File-backed local tokens are removed only after the administrator transaction
-    # commits. A cloud environment token cannot be erased from process env, but the
-    # database's one-time-user guard makes every later bootstrap attempt fail.
-    if not BOOTSTRAP_TOKEN:
-        BOOTSTRAP_TOKEN_FILE.unlink(missing_ok=True)
+    # Delete the token only after the administrator transaction has committed.
+    BOOTSTRAP_TOKEN_FILE.unlink(missing_ok=True)
     return user
 
 
@@ -635,7 +597,7 @@ def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
         record_login_attempt(db, username, ip, False)
         db.commit()
         raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
-    user = db.scalar(select(User).where(func.lower(User.username) == username.lower()))
+    user = db.scalar(select(User).where(func.lower(User.username) == username.lower()).with_for_update().execution_options(populate_existing=True))
     ok = bool(user and user.is_active and verify_password(user.password_hash, payload.password))
     record_login_attempt(db, username, ip, ok)
     if not ok:
@@ -656,13 +618,31 @@ def change_password(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    # Serialize password rotation against new logins. On PostgreSQL the row lock
+    # prevents a login that verified the old hash from committing a fresh session
+    # after this transaction revokes every previous session.
+    user = db.scalar(
+        select(User).where(User.id == user.id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not user or not user.is_active:
+        raise HTTPException(401, "Account is no longer active")
     if not verify_password(user.password_hash, payload.current_password):
         raise HTTPException(400, "Current password is incorrect")
     if payload.current_password == payload.new_password:
         raise HTTPException(422, "New password must be different from the current password")
 
     was_required = user.must_change_password
-    current_session = request.state.session
+    request_session = request.state.session
+    current_session = db.scalar(
+        select(AuthSession).where(
+            AuthSession.id == request_session.id,
+            AuthSession.user_id == user.id,
+            AuthSession.revoked_at.is_(None),
+        ).with_for_update().execution_options(populate_existing=True)
+    )
+    if current_session is None:
+        raise HTTPException(401, "Session expired or revoked")
     user.password_hash = hash_password(payload.new_password)
     user.must_change_password = False
     db.query(AuthSession).filter(
@@ -799,7 +779,10 @@ def reset_user_password(user_id: int, payload: dict, request: Request, user: Use
     password = payload.get("new_password") if isinstance(payload, dict) else None
     if not isinstance(password, str) or len(password) < 12 or len(password) > 256:
         raise HTTPException(422, "New password must contain 12 to 256 characters")
-    target = db.get(User, user_id)
+    target = db.scalar(
+        select(User).where(User.id == user_id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if not target:
         raise HTTPException(404, "User not found")
     if target.is_primary_admin:
@@ -1540,7 +1523,7 @@ def invoice_detail(invoice_id: int, request: Request, user: User = Depends(requi
         raise HTTPException(409, "Invoice parent records are unavailable")
     paid, total = _invoice_balances(db, invoice)
     invoice_item_ids = [row.id for row in invoice.items]
-    invoice_stock_movements = {}
+    invoice_stock_movements: dict[int, list[tuple[StockMovement, InventoryBatch]]] = {}
     if invoice_item_ids:
         movement_rows = db.execute(
             select(StockMovement, InventoryBatch)
@@ -1566,25 +1549,24 @@ def invoice_detail(invoice_id: int, request: Request, user: User = Depends(requi
         "clinic_license_number": invoice.clinic_license_number,
         "subtotal": str(invoice.subtotal), "discount": str(invoice.discount), "total": str(total), "paid": str(paid),
         "outstanding": str(total - paid), "status": invoice.status,
-        "items": [
-            {
-                "id": row.id, "description": row.description, "quantity": str(row.quantity),
-                "unit_price": str(row.unit_price), "line_total": str(row.line_total),
-                "inventory_item_id": row.inventory_item_id,
-                "inventory_sku": row.inventory_sku_snapshot,
-                "inventory_name": row.inventory_name_snapshot,
-                "inventory_unit_label": row.inventory_unit_label,
-                "base_units_per_sale_unit": str(row.base_units_per_sale_unit) if row.base_units_per_sale_unit is not None else None,
-                "stock_allocations": [
-                    {
-                        "batch_id": movement.batch_id, "batch_number": batch.batch_number,
-                        "quantity": str(movement.quantity), "movement_code": movement.movement_code,
-                    }
-                    for movement, batch in invoice_stock_movements.get(row.id, [])
-                ],
-            }
-            for row in invoice.items
-        ],
+        "items": [{
+            "id": row.id, "description": row.description, "quantity": str(row.quantity),
+            "unit_price": str(row.unit_price), "line_total": str(row.line_total),
+            "inventory_item_id": row.inventory_item_id,
+            "inventory_sku": row.inventory_sku_snapshot,
+            "inventory_name": row.inventory_name_snapshot,
+            "inventory_unit_label": row.inventory_unit_label,
+            "base_units_per_sale_unit": str(row.base_units_per_sale_unit) if row.base_units_per_sale_unit is not None else None,
+            "stock_allocations": [{
+                "movement_id": movement.id,
+                "batch_id": movement.batch_id,
+                "batch_number": batch.batch_number,
+                "quantity": str(movement.quantity),
+                "returned_quantity": str(stock_quantity(Decimal("0"))),
+                "returnable_quantity": str(stock_quantity(Decimal(movement.quantity))),
+                "movement_code": movement.movement_code,
+            } for movement, batch in invoice_stock_movements.get(row.id, [])],
+        } for row in invoice.items],
         "payments": [{"id": row.id, "amount": str(row.amount), "method": row.method,
                       "reference": row.reference, "kind": row.kind, "paid_at": row.paid_at,
                       "created_by": row.created_by} for row in sorted(invoice.payments, key=lambda item: item.paid_at)],
@@ -3332,60 +3314,34 @@ def discharge_pet(hospitalization_id: int, payload: DischargeIn, request: Reques
     return {"ok": True, "status": row.status, "discharged_at": row.discharged_at}
 
 
-def _store_file_object(bucket: str, stored_name: str, content: bytes, content_type: str) -> None:
-    try:
-        get_storage_backend().put(bucket, stored_name, content, content_type)
-    except StorageError as exc:
-        raise HTTPException(503, "File storage is unavailable; the record was not saved") from exc
-
-
-def _read_file_object(bucket: str, stored_name: str, missing_detail: str) -> bytes:
-    try:
-        return get_storage_backend().get(bucket, stored_name)
-    except StorageObjectNotFound as exc:
-        raise HTTPException(404, missing_detail) from exc
-    except StorageError as exc:
-        raise HTTPException(503, "File storage is temporarily unavailable") from exc
-
-
-def _delete_file_object(bucket: str, stored_name: str) -> None:
-    try:
-        get_storage_backend().delete(bucket, stored_name)
-    except StorageObjectNotFound:
-        return
-    except StorageError as exc:
-        raise HTTPException(503, "File storage cleanup failed") from exc
-
-
-def _best_effort_delete_file_object(bucket: str, stored_name: str) -> None:
-    try:
-        _delete_file_object(bucket, stored_name)
-    except (HTTPException, StorageError):
-        # A failed cleanup leaves an unreferenced object, never a broken DB row.
-        # A later storage reconciliation job can remove such orphaned objects.
-        pass
-
-
-def _stored_file_response(
-    *, bucket: str, stored_name: str, content_type: str, filename: str,
-    expected_sha256: str,
-) -> Response:
-    content = _read_file_object(bucket, stored_name, "Stored file is missing")
-    actual_sha256 = hashlib.sha256(content).hexdigest()
-    if not secrets.compare_digest(actual_sha256, expected_sha256):
-        raise HTTPException(503, "Stored file integrity verification failed")
-    disposition_name = quote(filename, safe="")
-    return Response(
-        content=content,
-        media_type=content_type,
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{disposition_name}"},
-    )
-
-
 def _lock_file_storage_for_backup(db: Session) -> None:
-    """Coordinate local-file changes with the exclusive PostgreSQL backup lock."""
+    """Coordinate DB row changes with the exclusive PostgreSQL backup lock."""
     if db.get_bind().dialect.name == "postgresql":
         db.execute(sql_text("SELECT pg_advisory_xact_lock_shared(812734893)"))
+
+
+def _coordinate_file_mutation(function):
+    """Keep a session-level shared advisory lock for the entire file lifecycle."""
+    if asyncio.iscoroutinefunction(function):
+        @wraps(function)
+        async def async_wrapper(*args, **kwargs):
+            if DATABASE_URL.startswith("sqlite"):
+                # Acquire the process-wide lock off the event loop, then hold it
+                # across awaits so concurrent uploads cannot race a SQLite backup.
+                await asyncio.to_thread(acquire_sqlite_write_lock)
+                try:
+                    return await function(*args, **kwargs)
+                finally:
+                    release_sqlite_write_lock()
+            with coordinated_file_mutation_lock(DATABASE_URL):
+                return await function(*args, **kwargs)
+        return async_wrapper
+
+    @wraps(function)
+    def sync_wrapper(*args, **kwargs):
+        with coordinated_file_mutation_lock(DATABASE_URL):
+            return function(*args, **kwargs)
+    return sync_wrapper
 
 
 PROFILE_IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
@@ -3434,6 +3390,7 @@ def _validate_profile_image(file: UploadFile, content: bytes) -> tuple[str, str,
         raise HTTPException(413, "Processed image exceeds 5 MB")
     return suffix, expected_type, clean
 
+@_coordinate_file_mutation
 async def _store_profile_photo(
     *, file: UploadFile, owner_id: int | None, pet_id: int | None,
     request: Request, user: User, db: Session,
@@ -3441,8 +3398,11 @@ async def _store_profile_photo(
     content = await file.read(MAX_PROFILE_IMAGE_SIZE + 1)
     suffix, content_type, content = _validate_profile_image(file, content)
     _lock_file_storage_for_backup(db)
+    upload_dir = DATA_DIR / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
     stored = f"profile-{uuid.uuid4().hex}{suffix}"
-    await run_in_threadpool(_store_file_object, PROFILE_PHOTOS_BUCKET, stored, content, content_type)
+    destination = upload_dir / stored
+    destination.write_bytes(content)
     digest = hashlib.sha256(content).hexdigest()
     query = select(ProfilePhoto).where(ProfilePhoto.owner_id == owner_id) if owner_id is not None else select(ProfilePhoto).where(ProfilePhoto.pet_id == pet_id)
     existing = db.scalar(query.with_for_update())
@@ -3468,13 +3428,16 @@ async def _store_profile_photo(
         db.commit()
     except Exception:
         db.rollback()
-        _best_effort_delete_file_object(PROFILE_PHOTOS_BUCKET, stored)
+        destination.unlink(missing_ok=True)
         raise
     if old_stored and old_stored != stored:
-        _best_effort_delete_file_object(PROFILE_PHOTOS_BUCKET, old_stored)
+        old_path = upload_dir / old_stored
+        if old_path.parent.resolve() == upload_dir.resolve():
+            old_path.unlink(missing_ok=True)
     return {"id": photo.id, "sha256": digest, "size_bytes": len(content), "content_type": content_type}
 
 
+@_coordinate_file_mutation
 async def _store_user_profile_photo(*, user_id: int, file: UploadFile, request: Request, actor: User, db: Session) -> dict:
     target = db.get(User, user_id)
     if not target:
@@ -3485,8 +3448,11 @@ async def _store_user_profile_photo(*, user_id: int, file: UploadFile, request: 
     content = await file.read(MAX_PROFILE_IMAGE_SIZE + 1)
     suffix, content_type, clean = _validate_profile_image(file, content)
     _lock_file_storage_for_backup(db)
+    upload_dir = DATA_DIR / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
     stored = f"user-profile-{uuid.uuid4().hex}{suffix}"
-    await run_in_threadpool(_store_file_object, USER_PROFILE_PHOTOS_BUCKET, stored, clean, content_type)
+    destination = upload_dir / stored
+    destination.write_bytes(clean)
     digest = hashlib.sha256(clean).hexdigest()
     existing = db.scalar(select(UserProfilePhoto).where(UserProfilePhoto.user_id == target.id).with_for_update())
     old_stored = existing.stored_name if existing else None
@@ -3513,10 +3479,12 @@ async def _store_user_profile_photo(*, user_id: int, file: UploadFile, request: 
         db.commit()
     except Exception:
         db.rollback()
-        _best_effort_delete_file_object(USER_PROFILE_PHOTOS_BUCKET, stored)
+        destination.unlink(missing_ok=True)
         raise
     if old_stored and old_stored != stored:
-        _best_effort_delete_file_object(USER_PROFILE_PHOTOS_BUCKET, old_stored)
+        old_path = upload_dir / old_stored
+        if old_path.parent.resolve() == upload_dir.resolve():
+            old_path.unlink(missing_ok=True)
     return {"id": photo.id, "user_id": target.id, "sha256": digest, "size_bytes": len(clean), "content_type": content_type}
 
 
@@ -3534,18 +3502,16 @@ def download_user_photo(user_id: int, request: Request, user: User = Depends(req
     photo = db.scalar(select(UserProfilePhoto).where(UserProfilePhoto.user_id == target.id))
     if not photo:
         raise HTTPException(404, "User photo not found")
-    stored = photo.stored_name
-    suffix = Path(stored).suffix
+    path = DATA_DIR / "uploads" / photo.stored_name
+    if not path.is_file() or path.parent.resolve() != (DATA_DIR / "uploads").resolve():
+        raise HTTPException(404, "User profile image file missing")
     log_event(db, request, user, "VIEW_USER_PROFILE_PHOTO", "user", target.id)
     db.commit()
-    return _stored_file_response(
-        bucket=USER_PROFILE_PHOTOS_BUCKET, stored_name=stored,
-        content_type=photo.content_type, filename=f"user-{target.id}-photo{suffix}",
-        expected_sha256=photo.sha256,
-    )
+    return FileResponse(path, media_type=photo.content_type, filename=f"user-{target.id}-photo{path.suffix}")
 
 
 @app.delete("/api/users/{user_id}/photo")
+@_coordinate_file_mutation
 def delete_user_photo(user_id: int, request: Request, user: User = Depends(require_permission("users.manage")), db: Session = Depends(get_db)):
     if not user.is_admin:
         request.state.denied_permission = "users.manage"
@@ -3562,7 +3528,9 @@ def delete_user_photo(user_id: int, request: Request, user: User = Depends(requi
               old_value={"sha256": photo.sha256, "size_bytes": photo.size_bytes})
     db.delete(photo)
     db.commit()
-    _best_effort_delete_file_object(USER_PROFILE_PHOTOS_BUCKET, stored)
+    photo_path = DATA_DIR / "uploads" / stored
+    if photo_path.parent.resolve() == (DATA_DIR / "uploads").resolve():
+        photo_path.unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -3589,15 +3557,12 @@ def download_owner_photo(owner_id: int, request: Request, user: User = Depends(r
     photo = db.scalar(select(ProfilePhoto).where(ProfilePhoto.owner_id == owner.id))
     if not photo:
         raise HTTPException(404, "Owner photo not found")
-    stored = photo.stored_name
-    suffix = Path(stored).suffix
+    path = DATA_DIR / "uploads" / photo.stored_name
+    if not path.is_file() or path.parent.resolve() != (DATA_DIR / "uploads").resolve():
+        raise HTTPException(404, "Profile image file missing")
     log_event(db, request, user, "VIEW_PROFILE_PHOTO", "owner", owner.id)
     db.commit()
-    return _stored_file_response(
-        bucket=PROFILE_PHOTOS_BUCKET, stored_name=stored,
-        content_type=photo.content_type, filename=f"owner-{owner.id}-photo{suffix}",
-        expected_sha256=photo.sha256,
-    )
+    return FileResponse(path, media_type=photo.content_type, filename=f"owner-{owner.id}-photo{path.suffix}")
 
 
 @app.post("/api/pets/{pet_id}/photo")
@@ -3619,15 +3584,12 @@ def download_pet_photo(pet_id: int, request: Request, user: User = Depends(requi
     photo = db.scalar(select(ProfilePhoto).where(ProfilePhoto.pet_id == pet.id))
     if not photo:
         raise HTTPException(404, "Pet photo not found")
-    stored = photo.stored_name
-    suffix = Path(stored).suffix
+    path = DATA_DIR / "uploads" / photo.stored_name
+    if not path.is_file() or path.parent.resolve() != (DATA_DIR / "uploads").resolve():
+        raise HTTPException(404, "Profile image file missing")
     log_event(db, request, user, "VIEW_PROFILE_PHOTO", "pet", pet.id)
     db.commit()
-    return _stored_file_response(
-        bucket=PROFILE_PHOTOS_BUCKET, stored_name=stored,
-        content_type=photo.content_type, filename=f"pet-{pet.id}-photo{suffix}",
-        expected_sha256=photo.sha256,
-    )
+    return FileResponse(path, media_type=photo.content_type, filename=f"pet-{pet.id}-photo{path.suffix}")
 
 
 ALLOWED_ATTACHMENT_TYPES = {
@@ -3637,6 +3599,7 @@ ALLOWED_ATTACHMENT_TYPES = {
 MAX_ATTACHMENT_SIZE = 25 * 1024 * 1024
 
 
+@_coordinate_file_mutation
 def _delete_entity_profile_photo(*, photo: ProfilePhoto, entity_type: str, entity_id: int,
                                   request: Request, user: User, db: Session) -> dict:
     stored = photo.stored_name
@@ -3645,7 +3608,9 @@ def _delete_entity_profile_photo(*, photo: ProfilePhoto, entity_type: str, entit
               old_value={"sha256": photo.sha256, "size_bytes": photo.size_bytes})
     db.delete(photo)
     db.commit()
-    _best_effort_delete_file_object(PROFILE_PHOTOS_BUCKET, stored)
+    path = DATA_DIR / "uploads" / stored
+    if path.parent.resolve() == (DATA_DIR / "uploads").resolve():
+        path.unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -3680,6 +3645,7 @@ def delete_pet_photo(pet_id: int, request: Request,
 
 
 @app.post("/api/pets/{pet_id}/attachments")
+@_coordinate_file_mutation
 async def upload_attachment(
     pet_id: int, request: Request, file: UploadFile = File(...), visit_id: int | None = None,
     user: User = Depends(require_permission("attachments.create")), db: Session = Depends(get_db),
@@ -3703,8 +3669,11 @@ async def upload_attachment(
     signatures = {".pdf": b"%PDF-", ".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
     if suffix in signatures and not content.startswith(signatures[suffix]):
         raise HTTPException(415, "File signature is invalid")
+    upload_dir = DATA_DIR / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
     stored = f"{uuid.uuid4().hex}{suffix}"
-    await run_in_threadpool(_store_file_object, ATTACHMENTS_BUCKET, stored, content, expected_type)
+    destination = upload_dir / stored
+    destination.write_bytes(content)
     try:
         row = Attachment(
             pet_id=pet.id, visit_id=visit_id, original_name=Path(file.filename or "attachment").name[:255],
@@ -3718,12 +3687,13 @@ async def upload_attachment(
         db.commit()
     except Exception:
         db.rollback()
-        _best_effort_delete_file_object(ATTACHMENTS_BUCKET, stored)
+        destination.unlink(missing_ok=True)
         raise
     return {"id": row.id, "original_name": row.original_name, "size_bytes": row.size_bytes, "sha256": row.sha256}
 
 
 @app.delete("/api/attachments/{attachment_id}")
+@_coordinate_file_mutation
 def delete_attachment(attachment_id: int, request: Request, user: User = Depends(require_permission("attachments.delete")), db: Session = Depends(get_db)):
     row = db.get(Attachment, attachment_id)
     if not row:
@@ -3736,7 +3706,9 @@ def delete_attachment(attachment_id: int, request: Request, user: User = Depends
     log_event(db, request, user, "DELETE_ATTACHMENT", "attachment", row.id, old_value=old_value)
     db.delete(row)
     db.commit()
-    _best_effort_delete_file_object(ATTACHMENTS_BUCKET, stored)
+    file_path = DATA_DIR / "uploads" / stored
+    if file_path.parent.resolve() == (DATA_DIR / "uploads").resolve():
+        file_path.unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -3746,13 +3718,12 @@ def download_attachment(attachment_id: int, request: Request, user: User = Depen
     if not row:
         raise HTTPException(404, "Attachment not found")
     pet = ensure_parent_pet_view(db, user, row.pet_id)
+    path = DATA_DIR / "uploads" / row.stored_name
+    if not path.is_file() or path.parent.resolve() != (DATA_DIR / "uploads").resolve():
+        raise HTTPException(404, "Attachment file missing")
     log_event(db, request, user, "DOWNLOAD", "attachment", row.id)
     db.commit()
-    return _stored_file_response(
-        bucket=ATTACHMENTS_BUCKET, stored_name=row.stored_name,
-        content_type=row.content_type, filename=row.original_name,
-        expected_sha256=row.sha256,
-    )
+    return FileResponse(path, media_type=row.content_type, filename=row.original_name)
 
 
 
@@ -3788,12 +3759,24 @@ def delete_visit(visit_id: int, request: Request, user: User = Depends(require_p
         db.scalar(select(func.count()).select_from(Prescription).where(Prescription.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(DiagnosticTest).where(DiagnosticTest.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(ProcedureRecord).where(ProcedureRecord.visit_id == row.id)) or 0,
+        db.scalar(select(func.count()).select_from(Vaccination).where(Vaccination.visit_id == row.id)) or 0,
+        db.scalar(select(func.count()).select_from(FollowUp).where(FollowUp.visit_id == row.id)) or 0,
+        db.scalar(select(func.count()).select_from(Attachment).where(Attachment.visit_id == row.id)) or 0,
     ])
     if linked:
-        raise HTTPException(409, "Delete linked clinical records before deleting this visit. The visit has been preserved.")
+        raise HTTPException(409, "This visit has linked clinical records or attachments. Remove them through their own workflows first; the visit has been preserved.")
+    invoice_count = db.scalar(
+        select(func.count()).select_from(Invoice).where(Invoice.visit_id == row.id)
+    ) or 0
+    if invoice_count:
+        raise HTTPException(409, "This visit has linked financial invoices and cannot be deleted. Archive the patient record instead.")
+    anesthesia_count = db.scalar(
+        select(func.count()).select_from(AnesthesiaRecord).where(AnesthesiaRecord.visit_id == row.id)
+    ) or 0
+    if anesthesia_count:
+        raise HTTPException(409, "This visit has anesthesia records. Delete them only through the anesthesia workflow with its required permission; the visit has been preserved.")
     _delete_record(db, request, user, row, "visit")
     return {"ok": True}
-
 
 @app.put("/api/vitals/{vital_id}")
 def update_vital(vital_id: int, payload: VitalIn, request: Request, user: User = Depends(require_permission("vitals.edit")), db: Session = Depends(get_db)):
@@ -4153,6 +4136,17 @@ def _audit_event_visible_to(row: AuditEvent, permissions: set[str]) -> bool:
     needed = entity_permission.get(row.entity_type)
     if needed is None or needed not in permissions:
         return False
+    # Clinical module permissions never bypass the parent patient-access gate
+    # used by the corresponding APIs (ensure_parent_pet_view/ensure_visit_scope).
+    patient_scoped_entities = {
+        "pet", "visit", "vital_sign", "diagnosis", "prescription", "vaccination",
+        "followup", "diagnostic_test", "procedure", "anesthesia_record",
+        "anesthesia_observation", "hospitalization", "attachment", "pet_medical_record",
+    }
+    if row.entity_type in patient_scoped_entities and "pets.view" not in permissions:
+        return False
+    if row.entity_type == "visit" and row.action == "VIEW_ANESTHESIA" and "anesthesia.view" not in permissions:
+        return False
     if row.entity_type == "pet" and (row.field_name == "medical_history" or row.action == "VIEW_HISTORY"):
         return "medical_history.view" in permissions
     if row.entity_type in {"pet", "owner"} and row.action in {
@@ -4217,8 +4211,8 @@ def audit_events(
             "entity_id": row.entity_id, "field_name": field_name,
             "old_value": old_value, "new_value": new_value,
             "device_id": row.device_id, "ip_address": row.ip_address,
-            "occurred_at": row.occurred_at, "previous_hash": row.previous_hash,
-            "event_hash": row.event_hash,
+            "occurred_at": row.occurred_at, "previous_hash": row.previous_hash if user.is_admin else None,
+            "event_hash": row.event_hash if user.is_admin else None,
         })
     return result
 
@@ -4234,17 +4228,33 @@ async def audit_event_stream(
         raise HTTPException(status_code=403, detail="Administrator access required")
 
     session_factory = getattr(request.app.state, "test_session_factory", SessionLocal)
+    stream_session_id = getattr(getattr(request.state, "session", None), "id", None)
+    stream_user_id = user.id
+    if stream_session_id is None:
+        raise HTTPException(status_code=401, detail="Authenticated session is unavailable")
 
     async def generate_events():
         cursor = max(after_id, 0)
         while not await request.is_disconnected():
             with session_factory() as stream_db:
+                stream_session = stream_db.get(AuthSession, stream_session_id)
+                stream_user = stream_db.get(User, stream_user_id)
+                now = utcnow()
+                if (
+                    stream_session is None
+                    or stream_session.revoked_at is not None
+                    or _utc_datetime(stream_session.expires_at) <= _utc_datetime(now)
+                    or stream_user is None
+                    or not stream_user.is_active
+                    or not stream_user.is_admin
+                ):
+                    return
                 entries = stream_db.execute(
                     select(AuditEvent, User.username, User.full_name)
                     .outerjoin(User, AuditEvent.actor_user_id == User.id)
                     .where(AuditEvent.id > cursor)
                     .order_by(AuditEvent.id.asc())
-                    .limit(100)
+                    .limit(1)
                 ).all()
 
             if entries:

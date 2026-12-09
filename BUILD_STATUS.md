@@ -1,84 +1,57 @@
 # Vet med — Build & Acceptance Status
 
-**آخر تحديث:** 1 ديسمبر 2026  
-**المستودع المعتمد للعمل:** `mahmoudfarhatwork-hub/Ved_Med` — الحساب الاحتياطي  
-**فرع العمل:** `work/cloud-readiness-2026-11-30`  
-**النسخة المرشحة:** `0.4.21`  
-**الحالة:** Auto-setup implementation is in review/CI; not yet production-certified.
+**Snapshot:** 9 December 2026  
+**Source version:** `0.4.21` candidate  
+**Latest published Windows installer:** `v0.4.20`  
+**Production decision:** NOT APPROVED — controlled dummy-data testing only.
 
-## الحالة التنفيذية
+## Repository and CI policy
 
-- PR #2 مفتوح كـ Draft ولم يُدمج. لا تغييرات على `main`.
-- آخر تقييم آلي: CI run [46535041358](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46535041358) على commit `3cfaa5a0212bdabd1018cf7423d98e88561b718e`.
-- Backend tests، Desktop frontend build، PostgreSQL 17 migrations/append-only، concurrency، encrypted backup/restore، وفحص PowerShell syntax ظهرت جميعها **success** في ذلك التشغيل.
-- Windows NSIS build في التشغيل نفسه لم يظهر له نجاح نهائي وقت آخر تحديث؛ لذلك لا نعتمد المثبّت أو checksum حتى يصدر حكم CI النهائي.
-- تم الاحتفاظ بمثبت `0.4.21` السابق كـDraft قديم فقط؛ لا يضم إعداد الخادم التلقائي الجديد.
-- التعديلات الجديدة تضيف حزمة Server ومigrations داخل موارد المثبت، إعداد Local first-run على جهاز العيادة الرئيسي، وbootstrap للمدير من التطبيق دون نسخ رمز محلي.
-- لم يتم دمج PR #2، ولم يتم تعديل `main`، ولم يتم نشر Render أو Cloud API.
-- لم يتم دمج PR #2، ولم يتم تعديل `main`، ولم يتم نشر Render.
+- Primary source of truth: `veterinarydev-png/Ved_Med`, branch `main`.
+- Baseline inspected for this maintenance update: `afbf236bb85ee643b9fd0d6d914b994f1a997ea7`.
+- GitLab is no longer part of the project CI plan; the obsolete `.gitlab-ci.yml` file is removed.
+- The primary repository intentionally contains no GitHub Actions workflows. Do not trigger Actions here.
+- The designated test copy is `mahmoudfarhatwork-hub/Ved_Med`. GitHub Actions should run there against an exact copied source SHA. Only commits with reviewed, passing evidence should be transferred back to the primary repository.
+- Until the secondary workflow is configured and its run is inspected, there is no passing CI result for the current source head. Local code inspection is not a substitute for a test run.
 
-## ما اكتمل أو اجتاز الاختبار
+## Current source/release state
 
-- الهوية والصلاحيات: حساب المدير الرئيسي، تقييد صلاحيات الموظفين، وتغيير كلمة المرور المؤقتة عند أول دخول ضمن الفرع.
-- نشاط الموظفين: سجل تدقيق وسلسلة تحقق، وتغذية نشاط لحظية للمدير عبر SSE مع إعادة الاتصال.
-- المخزون: الوحدات الأساسية وتحويلات العبوات، الدفعات والصلاحية، FEFO، التسويات والمرتجعات.
-- ربط الفاتورة بالمخزون: حفظ صنف المخزون ووحدة البيع، خصم ذري ضمن معاملة الفاتورة، FEFO، منع المخزون غير الكافي، مفتاح Idempotency لمنع تكرار الخصم، حفظ تفاصيل الدفعات، وسجل التدقيق.
-- اختبار التحويل: بيع عبوتين بمعامل 5 يخصم 10 وحدات أساسية ويحتفظ بتفاصيل العبوة والدفعة.
-- المالية: فواتير ومدفوعات واستردادات ومصروفات ودفتر نقدية وتسويات موردين.
-- النسخ المحلي: PostgreSQL + المرفقات في حزمة مشفرة، واختبارات إنشاء/تحقق/استعادة.
-- Windows Desktop: بناء NSIS واختبار التثبيت والتشغيل والإزالة بنجاح.
-- Local first-run: المثبت يضم server payload، ويجهز PostgreSQL 17 وPython 3.12، role/database وsecrets، TLS، firewall محدودًا إلى Private/LocalSubnet، وScheduled Task للـAPI؛ ثم يفتح شاشة المدير الأول مباشرة.
-- إعداد أجهزة الموظفين: جهاز الاستضافة ينشئ ZIP عامًّا يحتوي CA certificate وIP/hostname فقط. يختاره العميل أثناء التثبيت، ويقارن 16 خانة من SHA-256 قبل تثبيت CA وإضافة DNS محليًا. لا يحتوي ZIP أي مفاتيح خاصة.
-- الإعداد المحلي لا يحتاج نسخ bootstrap token؛ الخادم يسمح به فقط من loopback وTauri Origin موثوق، ويمنعه نهائيًا بعد إنشاء أول مستخدم.
-- مجلدات التطبيق والبيانات والمفاتيح في ProgramData مقيدة إلى SYSTEM وAdministrators بصلاحيات recursive، ويُكتب سجل إعداد محمي في C:\ProgramData\VetMed\setup.log؛ إزالة Desktop يجب ألا تحذف بيانات العيادة.
-- اختبار NSIS يضيف تحققًا من وجود ملفات server payload ووجود marker في ProgramData بعد إزالة التطبيق.
+- PR #23 (primary administrator and first-login password policy) is merged.
+- PR #26 (Local V1 Windows setup, client join, local PostgreSQL 17 provisioning and invoice-to-inventory posting) was merged into `main` on 9 December 2026. Its merge does not itself prove clean-machine installation or commercial readiness.
+- PR #29 (Local + Cloud + Hybrid integration) remains an open Draft and is not merged. Its description explicitly states that inbound Hybrid events are staged rather than applied, conflict handling and attachment synchronization are incomplete, and automatic Local↔Cloud failover is not implemented.
+- `0.4.21` is a source candidate only. Do not publish it as a production release. The last published Windows installer remains `v0.4.20`.
 
-## Local — المتبقي
+## Security regression coverage
 
-- اختبار التثبيت التلقائي end-to-end على جهاز Windows 10/11 نظيف مع PostgreSQL installer الفعلي، ثم التحقق من Windows Service وAPI بعد reboot.
-- اختبار أن مدير العيادة يستطيع إنشاء الحساب الأول من شاشة التطبيق وأن bootstrap يُرفض للمرة الثانية.
-- نقل ملف الانضمام العام عبر USB موثوق إلى كل عميل، ثم اختبار HTTPS فعليًا بعد مطابقة البصمة؛ لم يُنفذ اختبار أجهزة LAN حقيقي بعد.
-- اختبار جهازين أو ثلاثة على LAN، الكتابة المتزامنة، إعادة الاتصال بعد انقطاع، وتحقق صلاحيات الملفات/مجلدات البيانات.
-- اختيار قرص منفصل للنسخ، وإجراء restore drill في بيئة معزولة.
-- اختبار إلغاء تثبيت Desktop مع التأكد من بقاء PostgreSQL وProgramData والنسخ والمرفقات.
+The source contains fixes and regression coverage for the previously reported findings, including audit permission filtering/redaction, session revalidation during audit streaming, protected visit deletion, SQLite write/audit serialization, bounded backup manifests, backup/file mutation coordination, and verified TLS for remote PostgreSQL backup/restore.
 
-نجاح Windows CI لا يساوي قبول شبكة عيادة فعلية. لا تستخدم بيانات مرضى أو بيانات مالية حقيقية قبل إغلاق هذه الخطوات.
+The maintenance update adds explicit tests for:
+- Case-insensitive login throttling across username casing variants.
+- Password rotation preserving the current session while revoking other sessions.
+- Concurrent old-password login versus password rotation: an old-password session must never remain valid after rotation completes.
 
-## Supabase / Cloud
+These tests are source changes only until a test runner executes them. Do not report them as passing before CI evidence exists.
 
-المشروع `Ved_Med` نشط على PostgreSQL 17.12 في `eu-central-1`.
+## Required validation sequence
 
-- 37 جدولًا في public وRLS مفعّل على 37/37.
-- 37 سياسة حماية موجودة.
-- ثلاث migrations مسجلة في Supabase.
-- ثلاث Storage buckets خاصة: `medical-attachments` (25 MiB)، `profile-photos` (5 MiB)، `user-profile-photos` (5 MiB).
-- Security Advisor لم يعرض مخالفات أمنية عند آخر فحص.
-- لا توجد سجلات عيادة أو مستخدمون؛ لم يتم إنشاء المدير الأول.
-- Performance Advisor يعرض 88 ملاحظة INFO عن فهارس غير مستخدمة؛ لا تُحذف قبل ظهور workload فعلي وقياسه.
+1. Run backend pytest with deprecation warnings treated as errors, Python compile checks and release-version consistency checks.
+2. Run frontend npm clean install, TypeScript check and production build.
+3. Run PostgreSQL 17 migrations, append-only database guards and finance/inventory concurrency acceptance.
+4. Run encrypted PostgreSQL database + attachment backup/restore acceptance, including wrong-passphrase, integrity and rollback cases.
+5. Build the Windows NSIS installer on a clean Windows Server 2022 runner.
+6. Run install/launch/uninstall and FlaUI smoke tests, then first-run provisioning and employee-PC join on disposable Windows VMs.
+7. Independently test Windows 10/11 installation and a real two-client LAN, then test printer/PDF, permissions, backup restore and financial/stock reconciliation.
 
-**المتبقي:** نشر/تشغيل FastAPI متصل بـSupabase، اختبار Bootstrap/Login والصلاحيات ورفع/تنزيل/حذف الملفات من Desktop، ثم Cloud backup/restore مشفر لقاعدة البيانات وكل ملفات Storage في حزمة واحدة. لا توجد خدمة Render حاليًا؛ لا تنشأ موارد قد ترتب تكلفة قبل موافقة صريحة على الخطة والتكلفة.
+## Known production blockers
 
-Cloud backup/restore ما زال مغلقًا عمدًا في API حتى يدعم قاعدة البيانات والتخزين معًا.
+- No complete green CI run has been verified for the current `main` source SHA.
+- Clean Windows first-run provisioning, LocalMachine CA trust, client joining and install/upgrade still need exact-head acceptance.
+- Real LAN operation with at least two independent clinic PCs remains to be demonstrated.
+- A separate-destination restore drill must prove database relations, attachments, audit chain, stock and financial balances.
+- Authenticode signing, SmartScreen publisher validation, privacy/retention review and clinic-owner acceptance remain release gates.
+- Cloud backup/sync and Local↔Cloud failover are not accepted as production-ready. PR #29 is not merged and its Hybrid limitations remain.
+- The Android remote manager is planned for V2, not part of this V1 acceptance.
 
-## Hybrid / Sync / Failover
+## Release rule
 
-غير منفذة بعد:
-- Outbox للأحداث وSync cursors وretry/backoff وidempotent replay.
-- معرفات ثابتة ومصدر/إصدار السجل وtombstones.
-- مزامنة ملفات مع checksums واستكمال النقل عند الانقطاع.
-- شاشة تعارضات ومراجعة المدير، خاصة للماليات والمخزون والملفات الطبية.
-- Cutover مضبوط بين Local وCloud، ومنع split-brain، وrollback وautomatic failover.
-
-لا تبدأ هذه المرحلة قبل اكتمال Local وCloud backup/restore.
-
-## الأعمال التالية حسب ترتيب الأولوية
-
-1. إغلاق تجربة Local على Windows/LAN بعد إنهاء الكود الجاهز.
-2. إكمال تشغيل Cloud من طرف إلى طرف والنسخ/الاستعادة السحابية.
-3. بناء Hybrid والمزامنة وحل التعارضات والتحويل الآمن.
-4. استكمال إجراءات إلغاء/استرداد الفاتورة المرتبطة بالمخزون بحركات عكسية معتمدة، ودمج المالك/الحيوان، والموافقات والطوارئ، والتقارير والطباعة.
-5. قبول عيادة فعلي، ثم إصدار Production بعد مراجعة PR وموافقة الدمج.
-
-## قرار الاستخدام
-
-النسخة الحالية مرشح قوي لتجربة تقنية ببيانات وهمية بعد تجهيز خادم Local. لا تعتبر Cloud أو Hybrid أو Failover جاهزة، ولا تعتبر النسخة Production-certified.
+A source commit is eligible for transfer from the secondary test repository only after its exact SHA has passing automated and Windows acceptance evidence, a review of all changed files, and a security rescan. Production release additionally requires the real-clinic acceptance gates above.

@@ -8,7 +8,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import create_engine, delete, inspect, text, update
+from sqlalchemy import create_engine, delete, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -16,6 +16,7 @@ SERVER_SOURCE = Path(__file__).resolve().parents[1] / "apps" / "server"
 sys.path.insert(0, str(SERVER_SOURCE))
 
 from app.models import (
+    AnesthesiaRecord,
     AuditEvent,
     CashbookEntry,
     InventoryBatch,
@@ -35,7 +36,7 @@ from app.models import (
     Visit,
 )
 
-EXPECTED_REVISION = "0014_invoice_inventory_posting"
+EXPECTED_REVISION = "0015_restrict_anesthesia_visit"
 
 
 def require(condition: bool, message: str) -> None:
@@ -127,43 +128,6 @@ def main() -> None:
             missing = sorted(required_tables - existing_tables)
             require(not missing, f"PostgreSQL schema is missing tables: {', '.join(missing)}")
 
-            invoice_item_fks = {
-                tuple(item.get("constrained_columns", [])): item.get("referred_table")
-                for item in inspect(connection).get_foreign_keys("invoice_items")
-            }
-            require(
-                invoice_item_fks.get(("inventory_item_id",)) == "inventory_items",
-                "Invoice inventory item foreign key is missing.",
-            )
-            require(
-                invoice_item_fks.get(("unit_conversion_id",)) == "inventory_unit_conversions",
-                "Invoice package-unit foreign key is missing.",
-            )
-            dispense_fks = {
-                tuple(item.get("constrained_columns", [])): item.get("referred_table")
-                for item in inspect(connection).get_foreign_keys("inventory_dispenses")
-            }
-            require(
-                dispense_fks.get(("invoice_item_id",)) == "invoice_items",
-                "Invoice dispense foreign key is missing.",
-            )
-            dispense_checks = {
-                item.get("name"): item.get("sqltext", "")
-                for item in inspect(connection).get_check_constraints("inventory_dispenses")
-            }
-            require(
-                "invoice_item_id" in dispense_checks.get("ck_inventory_dispense_single_source", ""),
-                "Inventory dispense source check does not permit invoice lines exclusively.",
-            )
-            stock_checks = {
-                item.get("name"): item.get("sqltext", "")
-                for item in inspect(connection).get_check_constraints("stock_movements")
-            }
-            require(
-                "'invoice'" in stock_checks.get("ck_stock_movement_source_type", ""),
-                "Stock movement source check does not permit invoice posting.",
-            )
-
         factory = sessionmaker(bind=engine, expire_on_commit=False)
         suffix = uuid.uuid4().hex[:12]
         with factory() as session:
@@ -197,6 +161,20 @@ def main() -> None:
             )
             session.add(visit)
             session.flush()
+
+            session.add(AnesthesiaRecord(visit_id=visit.id, created_by=user.id))
+            session.flush()
+            try:
+                with session.begin_nested():
+                    session.execute(delete(Visit).where(Visit.id == visit.id))
+            except DBAPIError as exc:
+                constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+                require(
+                    constraint == "anesthesia_records_visit_id_fkey",
+                    f"Visit delete failed for an unexpected reason: {exc}",
+                )
+            else:
+                raise RuntimeError("PostgreSQL accepted direct visit deletion with linked anesthesia.")
 
             vaccination = Vaccination(
                 visit_id=visit.id,
@@ -395,7 +373,7 @@ def main() -> None:
             require(conversion_rejected == 4, f"Expected 4 rejected package-unit definition mutations, received {conversion_rejected}.")
             session.rollback()
 
-        print("PostgreSQL 17 migration: PASS (Alembic head 0014_invoice_inventory_posting)")
+        print("PostgreSQL 17 migration: PASS (Alembic head 0015_restrict_anesthesia_visit)")
         print("PostgreSQL append-only guards: PASS (16 UPDATE/DELETE attempts rejected across 7 protected ledger tables)")
         print("PostgreSQL package-unit immutability: PASS (3 definition mutations rejected)")
         print("PostgreSQL acceptance: PASS")

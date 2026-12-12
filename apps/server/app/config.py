@@ -2,36 +2,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = Path(os.getenv("VETMED_DATA_DIR", BASE_DIR / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-def normalize_database_url(value: str) -> str:
-    """Select psycopg 3 and require TLS for Supabase PostgreSQL endpoints."""
-    if value.startswith("postgres://"):
-        value = "postgresql+psycopg://" + value[len("postgres://"):]
-    elif value.startswith("postgresql://"):
-        value = "postgresql+psycopg://" + value[len("postgresql://"):]
-
-    parsed = urlsplit(value)
-    host = (parsed.hostname or "").lower()
-    is_supabase = host.endswith(".supabase.co") or host.endswith(".pooler.supabase.com")
-    if not is_supabase:
-        return value
-
-    query = parse_qsl(parsed.query, keep_blank_values=True)
-    ssl_modes = [item.lower() for key, item in query if key.lower() == "sslmode"]
-    if not ssl_modes or ssl_modes[-1] not in {"require", "verify-ca", "verify-full"}:
-        query = [(key, item) for key, item in query if key.lower() != "sslmode"]
-        query.append(("sslmode", "require"))
-    return urlunsplit(parsed._replace(query=urlencode(query)))
-
-
-DATABASE_URL = normalize_database_url(
-    os.getenv("VETMED_DATABASE_URL", f"sqlite:///{DATA_DIR / 'vetmed_dev.db'}")
-)
+DATABASE_URL = os.getenv("VETMED_DATABASE_URL", f"sqlite:///{DATA_DIR / 'vetmed_dev.db'}")
 _backup_dir_value = os.getenv("VETMED_BACKUP_DIR", "").strip()
 BACKUP_DIR_CONFIGURED = bool(_backup_dir_value)
 if _backup_dir_value:
@@ -44,11 +20,6 @@ else:
 SESSION_TTL_HOURS = int(os.getenv("VETMED_SESSION_TTL_HOURS", "12"))
 BOOTSTRAP_TOKEN_FILE = Path(os.getenv("VETMED_BOOTSTRAP_TOKEN_FILE", DATA_DIR / "bootstrap.token"))
 BOOTSTRAP_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-# Optional one-time bootstrap secret for remote cloud deployments. Keep it in the
-# hosting provider's secret store; never commit it to the repository.
-BOOTSTRAP_TOKEN = os.getenv("VETMED_BOOTSTRAP_TOKEN", "")
-if BOOTSTRAP_TOKEN and len(BOOTSTRAP_TOKEN) < 32:
-    raise RuntimeError("VETMED_BOOTSTRAP_TOKEN must be at least 32 characters")
 APP_ENV = os.getenv("VETMED_ENV", "development")
 CLINIC_NAME = os.getenv("VETMED_CLINIC_NAME", "Vet med Veterinary Clinic")
 # Financial records are fixed to Egyptian Pound in this edition.

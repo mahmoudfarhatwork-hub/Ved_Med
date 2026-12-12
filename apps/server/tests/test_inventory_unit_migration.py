@@ -77,11 +77,11 @@ def test_0012_migration_backfills_legacy_batches_and_restores_ledger_guards(tmp_
                     "item_id": item.id,
                     "receipt_id": receipt.id,
                     "batch_number": "LEGACY-BOX",
-                    "expiry_date": date(2027, 12, 31),
+                    "expiry_date": date(2027, 12, 31).isoformat(),
                     "received_quantity": "10.000",
                     "remaining_quantity": "7.000",
                     "unit_cost": "2.75",
-                    "received_at": datetime.now(timezone.utc),
+                    "received_at": datetime.now(timezone.utc).isoformat(),
                     "created_by": user.id,
                 },
             )
@@ -105,11 +105,11 @@ def test_0012_migration_backfills_legacy_batches_and_restores_ledger_guards(tmp_
             db.commit()
             item_id = item.id
 
-        command.upgrade(alembic_cfg, "head")
+        command.upgrade(alembic_cfg, "0012_inventory_unit_conversions")
 
         with engine.connect() as connection:
             revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert revision == "0014_invoice_inventory_posting"
+            assert revision == "0012_inventory_unit_conversions"
 
             row = connection.execute(
                 text(

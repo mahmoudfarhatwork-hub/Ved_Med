@@ -1,7 +1,7 @@
 # Vet med — Build & Acceptance Status
 
 **آخر تحديث:** 16 ديسمبر 2026  
-**المستودع:** ma​​hmoudfarhatwork-hub/Ved_Med (نسخة ثانوية للاختبار/المزامنة)  
+**المستودع:** mahmoudfarhatwork-hub/Ved_Med (نسخة ثانوية للاختبار/المزامنة)  
 **main:** 8c510d29026649b600f1e8b0235ffc21563dfb6d  
 **Source version:** 0.4.21 candidate  
 **Latest published Windows installer:** 0.4.20 في المستودع الأساسي  

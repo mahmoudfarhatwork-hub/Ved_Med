@@ -1,96 +1,78 @@
-# Vet med — Implementation Roadmap
+# Vet med — Implementation Roadmap (status 16 December 2026)
 
-This roadmap closes remaining gaps in small, independently tested phases. Do not start a dependent phase until its predecessor is merged and its acceptance checks are green.
+This roadmap reflects the current repository and the primary source PR state. The order is dependency-driven. Do not merge an old feature branch wholesale into the current source.
 
-## Phase 0 — Release and identity baseline
+## Track 0 — Establish one source and release candidate
 
-- Version all desktop/API manifests consistently as 0.4.21.
-- Verify administrator-provisioned username/password authentication only; no public registration, phone/email sign-in, OTP or Google OAuth.
-- Add a separate Linux frontend typecheck/build CI gate.
-- Publish production assets only from a matching version tag.
-- Keep owner/clinic phone and email fields as contact information.
+**Status: partially established.**
+- Primary source of truth is veterinarydev-png/Ved_Med:main.
+- Current secondary mirror head reviewed here: 8c510d29026649b600f1e8b0235ffc21563dfb6d.
+- Official Windows release is v0.4.20; 0.4.21 remains source candidate.
+- PR #39 records Local V1 provenance, but the test run was on a different test-mirror SHA. Compare all release-relevant files before claiming exact full-tree equivalence.
+- No new release tag until current exact SHA has complete test evidence and acceptance.
 
-PR #19 completed the source baseline and CI-gate work. PR #23 separately adds primary-admin protection and first-login password enforcement; it remains Draft pending a workflow run that visibly executes and passes all required checks. Keep the 0.4.21 production tag blocked until PR #23 is validated and every release gate passes.
+## Track 1 — Local V1 production acceptance
 
-## Phase 1 — Inventory units and package conversions
+**Code foundation: present. Production acceptance: incomplete.**
 
-**Status: complete — merged in PR #21.**
+1. Freeze one exact source SHA and create a clean Windows 10/11 test environment.
+2. Install NSIS package and execute first-run PostgreSQL 17 + API provisioning.
+3. Create initial manager only in disposable test data; test employee join package and CA trust.
+4. Verify service and API restart after service restart and full Windows OS reboot.
+5. Run server + at least two physical Windows clients on a real Private LAN; test network loss/recovery, IP change and concurrency.
+6. Create encrypted backup to separate media; restore to isolated Staging and validate DB, attachments, audit chain, inventory and finance balances.
+7. Complete role/permission review, upgrade/uninstall retention, Authenticode signing, printer/PDF review and clinic-owner acceptance.
 
-The merged implementation provides versioned conversion definitions, server-side receipt conversion, immutable batch snapshots, 8-decimal base-unit cost precision, cumulative supplier-return rounding and an Arabic manager UI. Migration 0012 preserves legacy batch meaning and costs.
+## Track 2 — Cloud foundation and live acceptance
 
-Design and implement:
-- A canonical base stock unit for every inventory item.
-- Explicit sale/purchase units and conversion factors (for example, one box = N tablets).
-- Validation against zero/negative factors, incompatible dimensions and fractional quantities that the item cannot physically represent.
-- Historical receipt, batch and stock-movement quantities remain interpretable after later catalogue edits.
-- Arabic UI for choosing units and viewing the base-unit equivalent.
+**Code foundation: partial on old branches and Primary PR #29. Live service: not accepted.**
 
-Required tests: conversion math, rounding/precision, invalid units, historical records, expiry/FEFO across converted quantities, and migration/rollback.
+1. Review/move only needed Cloud code onto the latest primary source; do not use old MTF PR #3/#4 as direct merge branches.
+2. Provision approved hosting and Supabase project with server-side secrets only.
+3. Deploy Cloud API over HTTPS; run migrations and validate login, bootstrap, permissions and core CRUD from Desktop.
+4. Exercise private attachment upload/download/delete and encrypted database + Storage archive/restore end-to-end.
+5. Provision R2 only after owner approval; migrate archives, download them again, compare SHA-256, and perform a real restore drill.
+6. Document cost, retention, RPO/RTO, monitoring, backup lifecycle and failback.
 
-## Phase 2 — Invoice-to-inventory posting
+## Track 3 — Complete Hybrid synchronization
 
-After Phase 1:
-- Persist the selected inventory item ID on each invoice line; do not infer the item later from description text.
-- Define the stock-posting event with the clinic (invoice finalization vs. another explicit posting action). Draft previews must never change stock.
-- Post invoice and stock movements atomically with row locking and idempotency.
-- Reject insufficient stock; prevent duplicate posts under retries/concurrent requests.
-- Handle voids/refunds through audited compensating movements, never by editing old movements.
-- Enforce finance and inventory permissions independently.
+**Current state: foundation/transport staging only; not production-ready.**
 
-Required tests: single/multi-line invoices, mixed manual/catalogue lines, concurrent oversell, retries, rollback on failure, void/refund reconciliation, and PostgreSQL 17 acceptance.
+1. Design immutable event envelopes, stable UUID mapping and parent/child dependency ordering.
+2. Implement transactional Inbox apply with idempotency, validation and safe retries.
+3. Implement tombstones/deletions and replay handling without ledger corruption.
+4. Add attachment transfer, checksums, interrupted-transfer resume and retry/backoff.
+5. Build manager conflict review/resolution with auditable choices and human approval.
+6. Test two-way Local↔Cloud sync on disposable datasets under disconnect/restart/concurrent edits.
+7. Implement snapshot, reconciliation, single-writer cutover, rollback and split-brain prevention.
 
-## Phase 3 — Cloud backup and cloud continuity design
+Do not enable Hybrid transport for real clinic records before every item is accepted.
 
-Supabase and Cloudflare R2 are not currently implemented as a completed integration. Design separately:
-- Encrypted off-site backup/restore first, including key ownership, retention, integrity manifests and deletion policy.
-- Then, only if required, record-level synchronization with conflict/version handling and audit preservation.
-- Define what “switch to cloud” means operationally. A storage bucket alone is not a live failover database.
-- Never expose the encryption passphrase or private keys to the desktop client or repository.
-- Test offline operation, interrupted transfers, duplicate uploads, recovery-point and recovery-time objectives, and full restore to an isolated environment.
+## Track 4 — Vet_Med V2: Android remote manager
 
-No claim of live failover until a tested replicated database/API deployment and cutover procedure exist.
+**Status: planned, not implemented as an Android application.**
 
-## Phase 4 — Duplicate owner/pet reconciliation
+The current README defines V2 as an Android remote-management app / manager dashboard over Cloud. There is no delivered Android app or established V2 acceptance package in the inspected source tree.
 
-- Safe duplicate detection and review; never merge automatically based on name alone.
-- Preview every record and attachment reassignment before commit.
-- Preserve original identifiers in an immutable merge/audit event.
-- Add reversible operational recovery where feasible.
+Required planning before implementation:
+- Define target users, manager tasks, read-only vs write capabilities and permissions.
+- Define Android screens, navigation, RTL/Arabic, authentication, session revocation and device trust.
+- Define Cloud API contract and access audit; never put Supabase service-role or storage secrets in the app.
+- Decide push notifications, offline/cache behavior, device loss and remote session revocation.
+- Define release channels, signing, privacy policy and acceptance tests.
+- Build the Android client only after Cloud API security and data access are accepted.
 
-Required tests: conflicting owners, duplicate microchips, linked visits/invoices/attachments, permissions and audit-chain verification.
+No meaningful overall V2 percentage is assigned until this scope is approved; the Android app itself is currently unimplemented.
 
-## Phase 5 — Consent and emergency workflows
+## Track 5 — Remaining clinical/product completeness
 
-- Clinic-approved consent templates and captured authorization metadata.
-- Emergency contact and escalation workflow.
-- Timestamp, responsible staff member, document version and audit history.
-- No automatic clinical consent assumption.
+- Duplicate owner/pet detection and supervised merge preserving history.
+- Clinic-approved consent and emergency workflows.
+- Species-specific clinical decision support with references reviewed by a veterinarian.
+- Branded Arabic A4 reports, invoices/receipts and printer acceptance.
+- Complete English/LTR localization after stable translation keys.
+- Document operational retention, recovery, privacy and support procedures.
 
-Required tests: access boundaries, missing/withdrawn consent, amendment history and print/export.
+## Production acceptance is separate from feature completion
 
-## Phase 6 — Species-specific clinical support
-
-- Collect requirements from the clinic's veterinarians before implementation.
-- Keep clinical reference content sourced, versioned and reviewed by a qualified clinician.
-- Show warnings and reference ranges as decision support, not autonomous diagnosis or treatment.
-- Test species/age/unit boundaries and missing-data behavior.
-
-## Phase 7 — Clinic documents and localization
-
-- Branded A4 medical report, invoice, receipt and export templates.
-- Print preview, page breaks, RTL/Arabic glyphs and totals.
-- English/LTR only after all core workflows have stable translation keys.
-
-Required tests: rendering snapshots, long names, multi-page records, Arabic fonts, totals and printer acceptance.
-
-## Production acceptance — separate from feature completion
-
-A release is not production-certified until the clinic records successful tests for:
-- Real LAN with at least two client PCs and server restart/network recovery.
-- Windows service account, HTTPS trust, firewall and filesystem ACLs.
-- Staff role matrix using real roles but dummy patient/financial data.
-- Physical backup-media restore on isolated staging.
-- Printer/PDF review and clinic-owner approval.
-- Retention/privacy review, code signing and SmartScreen handling.
-
-Use dummy data until all production gates are signed off.
+Production remains blocked until exact-head CI, Windows first-run/reboot, physical LAN, backup restore, security, role testing and written clinic-owner acceptance all pass. Cloud/Hybrid/V2 have separate live-service acceptance gates.

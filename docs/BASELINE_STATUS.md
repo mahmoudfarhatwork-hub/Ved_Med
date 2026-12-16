@@ -1,37 +1,30 @@
-# Baseline status — 0.4.11
+# Baseline status — 0.4.21 candidate
 
-Date: 2026-11-22
+**Last reviewed:** 16 December 2026  
+**Repository:** mahmoudfarhatwork-hub/Ved_Med  
+**Current main SHA:** 8c510d29026649b600f1e8b0235ffc21563dfb6d
 
-## Verified on the working source tree
+This file supersedes the original 0.4.11 source-import baseline (22 November 2026). The old migration 0006_invoice_clinic_snapshot, archive SHA, and initial source-import workflow are historical and do not describe the current repository.
 
-- Backend test suite: 53 passed.
-- Python compile check: passed.
-- Project release-version consistency check: passed; all declared versions are 0.4.11.
-- Fresh SQLite Alembic migration smoke test: passed; current head is `0006_invoice_clinic_snapshot`.
-- Clean source snapshot generated and reviewed for runtime/secret exclusions.
+## Current verified facts
 
-## Not verified yet
+- main contains the Local V1 desktop/server source snapshot and the Windows setup/client-join scripts.
+- The current main SHA has no recorded Actions run in this repository; the main branch also has no .github/workflows directory.
+- Official published Windows installer remains v0.4.20 in the primary repository. 0.4.21 is an unreleased source candidate.
+- No PR is open in this secondary repository. See GITHUB_PR_AUDIT_AR.md.
+- PR #4 branch contains cloud/sync work not present in current main, but it is closed, unmerged, and 215 commits ahead / 3 behind main. Do not merge it wholesale.
+- The primary repository PR #29 remains open Draft for Cloud/Hybrid integration; it is not merge-ready.
 
-- Frontend npm dependency installation and TypeScript check.
-- Tauri desktop production build.
-- Windows 10/11 installer build and clean-machine install.
-- PostgreSQL multi-client LAN tests.
-- Full backup/restore acceptance test on a second machine.
-- End-to-end role/permission matrix.
-- Production security review under the actual clinic deployment configuration.
+## Not yet accepted
 
-## GitHub import state
+- Full clean Windows first-run and OS reboot recovery on the exact release candidate.
+- Physical multi-PC LAN acceptance.
+- Independent encrypted backup restore drill to staging/media.
+- Live Cloud API + Supabase Database + Private Storage end-to-end.
+- R2 provisioning/migration/restore where required.
+- Hybrid inbox apply, conflict resolution, attachment synchronization, safe cutover/rollback.
+- Clinic owner acceptance and commercial code signing.
 
-The GitHub repository contains the initial README and source-import workflow. The complete source tree is **not yet imported**. The next import artifact must be placed at repository root as:
+## Provenance rule
 
-`Vet_med_0.4.11_baseline.tar.xz`
-
-Expected SHA-256:
-
-`2643b737683b4c98ecc4b7e42c91cc1670fac64109285be327dec00581beb35c`
-
-The workflow `.github/workflows/expand-source-snapshot.yml` verifies this hash, safely extracts the source snapshot, and commits the application tree. Do not consider source import complete until the resulting `chore: import Vet med 0.4.11 source baseline` commit exists and its files can be fetched from GitHub.
-
-## Snapshot hygiene
-
-The prepared archive excludes local SQLite databases, bootstrap tokens, upload fixtures, private keys/certificates, environment files, backups, dependency caches, and generated build outputs.
+Record source SHA, test-mirror SHA, workflow URL, artifact SHA-256, and the file-comparison scope separately. A successful run on a test-mirror commit is not automatically proof that a later Primary main commit or a secondary repository snapshot is identical.

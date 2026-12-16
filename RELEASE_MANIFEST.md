@@ -1,10 +1,15 @@
 # Vet med — Release manifest status
 
-- Latest published Windows version: `0.4.20`
-- Current source candidate: `0.4.21`
-- Latest published release: https://github.com/veterinarydev-png/Ved_Med/releases/tag/v0.4.20
-- Current installer filename when 0.4.21 is released: `Vet.med_0.4.21_x64-setup.exe`
+**Reviewed:** 16 December 2026
 
-A production release is created only from a matching Git tag (for example `v0.4.21`). A push to `main` runs validation/build jobs but must not overwrite release assets. The Windows workflow verifies package/Tauri/Rust/FastAPI version consistency, builds the NSIS installer, and uploads the installer with its SHA-256 manifest only on a version-tag run.
+- Latest published Windows installer confirmed in the project documentation: v0.4.20.
+- Source candidate: 0.4.21; it is not a published production release.
+- Official release location: [veterinarydev-png/Ved_Med v0.4.20](https://github.com/veterinarydev-png/Ved_Med/releases/tag/v0.4.20).
+- The current secondary repository mahmoudfarhatwork-hub/Ved_Med has historical Draft PR test assets only. No installer asset was found matching current main SHA 8c510d29026649b600f1e8b0235ffc21563dfb6d or current PR #4 head 1a4b9e579bfc01752b875e5c786be2ceb61a9f5b.
+- Do not label an old Draft asset as the current release candidate.
 
-SHA-256 verifies that a downloaded file matches the published manifest; it does not establish publisher identity. The current pipeline does not code-sign the installer.
+A production release must be created only from a matching version tag after exact-head validation. The final installer, SHA-256 manifest, test report and source SHA must refer to the same release candidate. SHA-256 checks file integrity, not publisher identity.
+
+**Signing:** the reviewed pipeline documentation states that Authenticode code signing is not currently enabled. Commercial release requires a trusted publisher signature and SmartScreen validation.
+
+See BUILD_STATUS.md, MASTER_REQUIREMENTS_AR.md and docs/GITHUB_PR_AUDIT_AR.md for the current acceptance decision.

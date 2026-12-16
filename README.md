@@ -6,9 +6,9 @@
 
 Vet med is built around a longitudinal medical record for every animal, linked to its owner. Client PCs connect to the API; only the server connects to PostgreSQL. Do not share a live SQLite file across PCs.
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist.
+See docs/ARCHITECTURE.md for system and workflow diagrams, docs/UI_INTERACTION_AUDIT.md for visible actions and permission gates, and docs/CLINIC_TRIAL_AR.md for the Arabic deployment and clinic acceptance checklist. The current acceptance decision is in MASTER_REQUIREMENTS_AR.md, the branch/PR inventory is in docs/GITHUB_PR_AUDIT_AR.md, and the live status is in BUILD_STATUS.md.
 
-> **Release status (9 December 2026):** `v0.4.20` remains the latest published Windows installer. Source version `0.4.21` is in `main` as an unreleased candidate. PR #26 (Local V1: Windows first-run server provisioning, client joining, and atomic invoice-to-inventory posting) was merged on 9 December, but this newer source head has not yet passed a complete exact-commit acceptance run. The primary repository intentionally has no GitHub Actions workflows; the agreed CI test target is the secondary repository `mahmoudfarhatwork-hub/Ved_Med`, with passing evidence required before moving a tested commit back to this primary repository. Production acceptance remains pending; use dummy data only until every release gate passes.
+> **Release status (16 December 2026):** v0.4.20 remains the latest published Windows installer; 0.4.21 is an unreleased source candidate. This repository is a secondary mirror/test workspace; the primary source of truth is veterinarydev-png/Ved_Med. The Local V1 code foundation is present, but this exact main SHA has no attached CI run in this repository and the clinic acceptance gates remain open. Cloud/Hybrid work is partial on the primary Draft PR #29; Android remote-manager V2 is planned but not implemented. Use dummy data only.
 
 ## What is implemented
 
@@ -44,17 +44,14 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 
 ## Not finished / not accepted for production
 
-- Latest published Windows installer: `v0.4.20`.
-- PR #12 supplier-credit settlement is merged and included in the published `v0.4.20` release.
-- The project is not production-certified. Windows CI is not a clinic-PC acceptance test.
-- Still required before real clinic data: PostgreSQL staging migration and physical-media restore drill; multi-PC LAN and concurrent-write/restart recovery tests; Windows service account, TLS, firewall and filesystem ACL validation; role-isolation checks with real staff accounts; printer/PDF acceptance; backup retention/off-site copy and clinic-owner approval; code signing and privacy/retention review.
-- PR #21 package-unit conversions are merged into source candidate `0.4.21`, but are not included in the published `v0.4.20` installer.
-- PR #26 Local V1 is merged into `main`, but invoice-to-inventory posting and first-run/client-join deployment remain release-candidate paths until backend, PostgreSQL concurrency, migration and clean Windows end-to-end tests pass on the exact current SHA.
-- Cloud sync and local-to-cloud failover are not implemented. No completed Supabase or Cloudflare R2 integration is present. Encrypted local backup/restore exists; cloud backup, sync, recovery and failover require their own design and acceptance.
-- The Android remote-management application (manager dashboard over the cloud) is a planned Vet_Med V2 feature; it is not implemented in the current desktop release.
-- Google sign-in and phone OTP are intentionally excluded; account access remains username/password provisioned by the clinic administrator. Owner/clinic phone and email fields remain contact information only.
-- Destructive restore remains an offline maintenance operation; in-app backup listing, creation and integrity verification are implemented.
-- PR #23 (primary administrator and first-login password policy) was merged into `main` on 5 December 2026. Its earlier run #179 is historical and must not be used as the current release status.
+- **Production status:** NOT APPROVED. The current source candidate is not a clinic-certified commercial release.
+- **Local V1:** desktop/server, PostgreSQL 17 provisioning, client-join scripts and encrypted local backups are present in the source. Clean Windows first-run, full OS reboot recovery, two physical clinic PCs on a real LAN, external-media restore drill, signed installer and clinic-owner sign-off remain acceptance gates.
+- **Cloud:** no deployed Cloud API has passed live end-to-end validation with Supabase Database and Private Storage. The primary repository's PR #29 contains partial Cloud/R2 foundations but remains Draft and has failing Windows workflows and a failed Sonar quality gate.
+- **Hybrid:** peer/outbox/inbox foundations exist on a separate feature line, but inbound events remain staged rather than applied. Conflict resolution, attachment sync, completed bidirectional operation, safe cutover/rollback and split-brain prevention are not accepted.
+- **V2:** the planned Android remote-management app is not implemented in the current source tree. Do not report a V2 completion percentage without an approved feature scope and acceptance plan.
+- **Release:** v0.4.20 is the latest published installer; 0.4.21 is source-only. Historical Draft EXEs do not prove the current source SHA.
+- Username/password accounts are provisioned by the clinic administrator. Public registration, phone OTP and Google sign-in are intentionally excluded; owner/clinic phone and email fields remain contact information.
+- Destructive restore remains an offline maintenance operation. In-app backup creation, listing and integrity verification do not replace a separate restore drill.
 - Duplicate owner/pet merge, consent/emergency workflows, species-specific clinical decision support, branded PDF/receipt templates and English/LTR localization remain incomplete.
 
 

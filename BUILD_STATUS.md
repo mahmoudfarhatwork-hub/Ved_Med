@@ -1,58 +1,71 @@
 # Vet med — Build & Acceptance Status
 
-**Snapshot:** 9 December 2026  
-**Source version:** `0.4.21` candidate  
-**Latest published Windows installer:** `v0.4.20`  
-**Production decision:** NOT APPROVED — controlled dummy-data testing only.
+**آخر تحديث:** 16 ديسمبر 2026  
+**المستودع:** ma​​hmoudfarhatwork-hub/Ved_Med (نسخة ثانوية للاختبار/المزامنة)  
+**main:** 8c510d29026649b600f1e8b0235ffc21563dfb6d  
+**Source version:** 0.4.21 candidate  
+**Latest published Windows installer:** 0.4.20 في المستودع الأساسي  
+**Production decision:** NOT APPROVED — dummy-data testing only.
 
-## Repository and CI policy
+## 1. Git state
 
-- Primary source of truth: `veterinarydev-png/Ved_Med`, branch `main`.
-- Baseline inspected for this maintenance update: `afbf236bb85ee643b9fd0d6d914b994f1a997ea7`.
-- GitLab is no longer part of the project CI plan; the obsolete `.gitlab-ci.yml` file is removed.
-- The primary repository intentionally contains no GitHub Actions workflows. Do not trigger Actions here.
-- The designated Actions test mirror is `inkstick339-spec/Test2_ved_med`. The complete source snapshot is copied there on branch `ci/test-run-2026-12-09`; the Windows release workflow is retained only in that test repository. The primary repository itself must remain free of GitHub Actions workflows.
-- The previous test mirror `mahmoudfarhatwork-hub/Ved_Med` is retired for CI after repeated hosted-runner allocation failures (`runner_id = 0`, no job steps or logs). Those attempts were infrastructure blockers, not source test results.
-- Automated validation of this exact source snapshot is pending until the new test mirror's Actions run completes. Do not report the new tests or installer build as passing before checking the run's final conclusion and installer artifact.
+- لا توجد PRs مفتوحة في هذا المستودع؛ PRs #1–#8 كلها مغلقة.
+- PR #2 مدمج في main. PR #5 مدمج داخل فرع PR #4 فقط. بقية PRs المغلقة غير مدمجة.
+- فرع PR #4 work/sync-control-ui-2026-12-01 ما زال موجودًا، لكنه ليس PR نشطًا.
+- ملف تفاصيل الفروع والـPRs وقرار الدمج: [docs/GITHUB_PR_AUDIT_AR.md](docs/GITHUB_PR_AUDIT_AR.md).
 
-## Current source/release state
+## 2. Exact-head CI evidence
 
-- PR #23 (primary administrator and first-login password policy) is merged.
-- PR #26 (Local V1 Windows setup, client join, local PostgreSQL 17 provisioning and invoice-to-inventory posting) was merged into `main` on 9 December 2026. Its merge does not itself prove clean-machine installation or commercial readiness.
-- PR #29 (Local + Cloud + Hybrid integration) remains an open Draft and is not merged. Its description explicitly states that inbound Hybrid events are staged rather than applied, conflict handling and attachment synchronization are incomplete, and automatic Local↔Cloud failover is not implemented.
-- `0.4.21` is a source candidate only. Do not publish it as a production release. The last published Windows installer remains `v0.4.20`.
+### Current main SHA
 
-## Security regression coverage
+لم تظهر تشغيلات Actions مرتبطة برأس 8c510d2... عند البحث عن حدث Pull Request، ولا يوجد مجلد .github/workflows في main. لذلك لا توجد نتيجة CI حالية تثبت هذا الرأس مباشرة. عبارة “7/7 validated” في رسالة commit لا تكفي وحدها كدليل.
 
-The source contains fixes and regression coverage for the previously reported findings, including audit permission filtering/redaction, session revalidation during audit streaming, protected visit deletion, SQLite write/audit serialization, bounded backup manifests, backup/file mutation coordination, and verified TLS for remote PostgreSQL backup/restore.
+### Closed PR #4 SHA
 
-The maintenance update adds explicit tests for:
-- Case-insensitive login throttling across username casing variants.
-- Password rotation preserving the current session while revoking other sessions.
-- Concurrent old-password login versus password rotation: an old-password session must never remain valid after rotation completes.
+الرأس 1a4b9e579bfc01752b875e5c786be2ceb61a9f5b له ثلاثة تشغيلات موثقة:
+- #47429360590 Windows PR: failed إجمالًا؛ معظم Linux/PostgreSQL checks نجحت، كما نجحت NSIS build وFlaUI build وinstaller install/launch/uninstall. لكن cleanup لـPostgreSQL فشل، فfirst-run ورفع artifact تم تخطيهما.
+- #47429350999 Windows push: failed؛ installer smoke failed.
+- #47429360692 LAN sandbox: success في محاكاة Docker فقط.
 
-These tests are source changes only until a test runner executes them. Do not report them as passing before CI evidence exists.
+لا يوجد Installer asset مطابق لهذا الرأس، ولا يجوز ربط أصول Draft من commits أقدم به.
 
-## Required validation sequence
+## 3. Release state
 
-1. Run backend pytest with deprecation warnings treated as errors, Python compile checks and release-version consistency checks.
-2. Run frontend npm clean install, TypeScript check and production build.
-3. Run PostgreSQL 17 migrations, append-only database guards and finance/inventory concurrency acceptance.
-4. Run encrypted PostgreSQL database + attachment backup/restore acceptance, including wrong-passphrase, integrity and rollback cases.
-5. Build the Windows NSIS installer on a clean Windows Server 2022 runner.
-6. Run install/launch/uninstall and FlaUI smoke tests, then first-run provisioning and employee-PC join on disposable Windows VMs.
-7. Independently test Windows 10/11 installation and a real two-client LAN, then test printer/PDF, permissions, backup restore and financial/stock reconciliation.
+- 0.4.20 هو آخر Windows installer منشور موثق في المستودع الأساسي.
+- 0.4.21 مرشح مصدر وليس إصدارًا منشورًا.
+- ملفات Draft Releases في هذا المستودع تجريبية وتخص رؤوسًا سابقة؛ لا يوجد أصل إصدار مطابق لرأس main الحالي.
+- خط الأنابيب الحالي لا يثبت توقيع Authenticode أو Publisher identity.
 
-## Known production blockers
+## 4. Local V1 readiness
 
-- No complete green CI run has been verified for the current `main` source SHA.
-- Clean Windows first-run provisioning, LocalMachine CA trust, client joining and install/upgrade still need exact-head acceptance.
-- Real LAN operation with at least two independent clinic PCs remains to be demonstrated.
-- A separate-destination restore drill must prove database relations, attachments, audit chain, stock and financial balances.
-- Authenticode signing, SmartScreen publisher validation, privacy/retention review and clinic-owner acceptance remain release gates.
-- Cloud backup/sync and Local↔Cloud failover are not accepted as production-ready. PR #29 is not merged and its Hybrid limitations remain.
-- The Android remote manager is planned for V2, not part of this V1 acceptance.
+الكود الأساسي لـLocal V1 موجود، لكن القبول النهائي لم يكتمل. لا يوجد دليل قبول موثق على رأس main الحالي لكل مما يلي:
+- clean Windows first-run server provisioning.
+- reboot كامل لنظام Windows ثم تعافي الخدمة والـAPI.
+- Server + جهازا Windows فعليان على LAN حقيقية.
+- restore drill من وسيط منفصل إلى Staging ومقارنة كل العلاقات والمرفقات والـAudit والأرصدة.
+- قبول مالك العيادة وتوقيع الطبيب/الاستقبال/المدير.
 
-## Release rule
+اختبارات PostgreSQL وBackup/Restore التي نجحت في CI هي اختبارات آلية على رؤوس محددة، وليست بديلًا عن الاختبار الفعلي للعيادة.
 
-A source commit is eligible for transfer from the secondary test repository only after its exact SHA has passing automated and Windows acceptance evidence, a review of all changed files, and a security rescan. Production release additionally requires the real-clinic acceptance gates above.
+## 5. Cloud / Hybrid / V2
+
+- Cloud/Supabase/R2: كود تأسيسي جزئي على فروع PR قديمة وPrimary PR #29؛ لا توجد خدمة API منشورة ومقبولة E2E على Supabase/R2.
+- Hybrid: حالة Inbox الموثقة staged_not_applied؛ لا يوجد apply engine أو conflict resolution أو attachment sync أو cutover/rollback بلا split-brain معتمد.
+- V2: Android remote-manager مخطط، لكنه غير منفذ كتطبيق في شجرة المصدر الحالية. لا تُعلن نسبة إجمالية دون نطاق ومتطلبات قبول ثابتة.
+
+## 6. Cross-repository context
+
+في المستودع الأساسي veterinarydev-png/Ved_Med:
+- PR #29 مفتوح Draft، ونتائج Windows على رأسه فشلت (#47611730052 و#47611727006)، بينما LAN simulation #47611730079 نجح. Sonar Quality Gate فشل (Reliability C, Security E).
+- PR #39 مفتوح لتوثيق مصدر ونتائج Local V1؛ لا يغلق بوابات reboot/LAN/restore/clinic acceptance.
+- Run #49002792852 بنتيجة 7/7 و223 Backend tests في Test2 mirror هو دليل لمرآة وSHA محددين، وليس قبولًا آليًا لكل source commit لاحق أو لاختبار العيادة الميداني.
+
+## 7. Next actions (without production mutation)
+
+1. ثبّت مصدرًا أساسيًا واحدًا ونسخة candidate SHA محددة.
+2. عالج فشل Windows/Sonar على PR #29 أو أعد تقسيم Cloud وHybrid إلى PRs أصغر.
+3. انقل من PR #4 الوظائف غير الموجودة فقط بعد مقارنة الملفات والـmigrations مع Primary main؛ لا تدمج الفرع كاملًا.
+4. نفّذ first-run/reboot/client join على Windows نظيف، ثم قبول LAN حقيقي وrestore خارجي.
+5. لا تصدر Tag/Installer تجاريًا قبل توقيع القبول والموافقة.
+
+**قاعدة:** لا تستخدم real patient data، ولا تعتبر Docker simulation أو وجود الكود أو Draft EXE قبول إنتاج.

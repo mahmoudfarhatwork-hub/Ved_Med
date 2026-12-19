@@ -16,7 +16,6 @@ SERVER_SOURCE = Path(__file__).resolve().parents[1] / "apps" / "server"
 sys.path.insert(0, str(SERVER_SOURCE))
 
 from app.models import (
-    AnesthesiaRecord,
     AuditEvent,
     CashbookEntry,
     InventoryBatch,
@@ -36,7 +35,7 @@ from app.models import (
     Visit,
 )
 
-EXPECTED_REVISION = "0015_restrict_anesthesia_visit"
+EXPECTED_REVISION = "0012_inventory_unit_conversions"
 
 
 def require(condition: bool, message: str) -> None:
@@ -161,20 +160,6 @@ def main() -> None:
             )
             session.add(visit)
             session.flush()
-
-            session.add(AnesthesiaRecord(visit_id=visit.id, created_by=user.id))
-            session.flush()
-            try:
-                with session.begin_nested():
-                    session.execute(delete(Visit).where(Visit.id == visit.id))
-            except DBAPIError as exc:
-                constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
-                require(
-                    constraint == "anesthesia_records_visit_id_fkey",
-                    f"Visit delete failed for an unexpected reason: {exc}",
-                )
-            else:
-                raise RuntimeError("PostgreSQL accepted direct visit deletion with linked anesthesia.")
 
             vaccination = Vaccination(
                 visit_id=visit.id,
@@ -373,7 +358,7 @@ def main() -> None:
             require(conversion_rejected == 4, f"Expected 4 rejected package-unit definition mutations, received {conversion_rejected}.")
             session.rollback()
 
-        print("PostgreSQL 17 migration: PASS (Alembic head 0015_restrict_anesthesia_visit)")
+        print("PostgreSQL 17 migration: PASS (Alembic head 0012_inventory_unit_conversions)")
         print("PostgreSQL append-only guards: PASS (16 UPDATE/DELETE attempts rejected across 7 protected ledger tables)")
         print("PostgreSQL package-unit immutability: PASS (3 definition mutations rejected)")
         print("PostgreSQL acceptance: PASS")

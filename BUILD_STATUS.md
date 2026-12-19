@@ -1,58 +1,67 @@
 # Vet med — Build & Acceptance Status
 
-**Snapshot:** 9 December 2026  
-**Source version:** `0.4.21` candidate  
+**Source candidate:** `0.4.21`  
 **Latest published Windows installer:** `v0.4.20`  
-**Production decision:** NOT APPROVED — controlled dummy-data testing only.
+**Snapshot:** 27 November 2026  
+**Repository:** `veterinarydev-png/Ved_Med`
 
-## Repository and CI policy
+## Current Git state
 
-- Primary source of truth: `veterinarydev-png/Ved_Med`, branch `main`.
-- Baseline inspected for this maintenance update: `afbf236bb85ee643b9fd0d6d914b994f1a997ea7`.
-- GitLab is no longer part of the project CI plan; the obsolete `.gitlab-ci.yml` file is removed.
-- The primary repository intentionally contains no GitHub Actions workflows. Do not trigger Actions here.
-- The designated Actions test mirror is `inkstick339-spec/Test2_ved_med`. The complete source snapshot is copied there on branch `ci/test-run-2026-12-09`; the Windows release workflow is retained only in that test repository. The primary repository itself must remain free of GitHub Actions workflows.
-- The previous test mirror `mahmoudfarhatwork-hub/Ved_Med` is retired for CI after repeated hosted-runner allocation failures (`runner_id = 0`, no job steps or logs). Those attempts were infrastructure blockers, not source test results.
-- Automated validation of this exact source snapshot is pending until the new test mirror's Actions run completes. Do not report the new tests or installer build as passing before checking the run's final conclusion and installer artifact.
+- PR #12 — supplier-credit partial/full settlement, immutable settlement ledger and PostgreSQL concurrency/restore coverage: merged into `main`; included in published `v0.4.20`.
+- PR #14 — invoice draft catalogue selection: merged into `main`.
+- PR #15 — in-app medical attachment preview (JPEG, PNG, WebP, GIF and PDF): merged into `main`.
+- Both PR #14 and PR #15 passed all five CI jobs on their final PR heads. Each run reported 86 backend tests passed, PostgreSQL 17 migration/append-only, FEFO/supplier/invoice concurrency, encrypted backup/restore, and Windows NSIS build/install/launch/uninstall.
+- The PR #15 head included the PR #14 invoice composer changes; the final merge contains both features once.
+- The main-branch merge push starts a fresh full validation run. A PR green run is not a substitute for verifying the merge-commit run.
 
-## Current source/release state
+## Implemented product scope
 
-- PR #23 (primary administrator and first-login password policy) is merged.
-- PR #26 (Local V1 Windows setup, client join, local PostgreSQL 17 provisioning and invoice-to-inventory posting) was merged into `main` on 9 December 2026. Its merge does not itself prove clean-machine installation or commercial readiness.
-- PR #29 (Local + Cloud + Hybrid integration) remains an open Draft and is not merged. Its description explicitly states that inbound Hybrid events are staged rather than applied, conflict handling and attachment synchronization are incomplete, and automatic Local↔Cloud failover is not implemented.
-- `0.4.21` is a source candidate only. Do not publish it as a production release. The last published Windows installer remains `v0.4.20`.
+- Clinical records: owners, pets, visits, history, vitals, diagnoses, prescriptions, vaccinations, diagnostics, procedures, anesthesia/monitoring, hospitalization, follow-ups and attachments.
+- Identity/security: administrator-provisioned users, username/password authentication, Argon2id password hashing, expiring/revocable sessions, login throttling and granular API-enforced permissions.
+- Audit: hash-chained events and database protection against ordinary UPDATE/DELETE attempts on protected ledgers.
+- Finance: EGP invoices, discounts, partial payments, refunds, expenses, opening balance and append-only cashbook; supplier credit notes with partial/full settlement.
+- Inventory: SKU catalogue, supplier receipts, batches/lots/expiry, FEFO dispensing, adjustments, physical stocktake and supplier returns.
+- Desktop: Arabic-first RTL Windows client; invoice draft catalogue picker; in-app preview for supported medical images and PDFs.
+- Backup: encrypted database + attachment backup, in-app list/create/verify; destructive restore remains an offline maintenance operation.
 
-## Security regression coverage
+## Release pipeline
 
-The source contains fixes and regression coverage for the previously reported findings, including audit permission filtering/redaction, session revalidation during audit streaming, protected visit deletion, SQLite write/audit serialization, bounded backup manifests, backup/file mutation coordination, and verified TLS for remote PostgreSQL backup/restore.
+- CI gates: frontend typecheck/build, backend tests + SQLite migration smoke test, PostgreSQL 17 migration/append-only validation, PostgreSQL concurrency acceptance, encrypted PostgreSQL backup/restore, and Windows NSIS build/install/launch/uninstall smoke test.
+- Production Release assets must be published only by pushing a version tag matching all package metadata (for example `v0.4.21`). A normal push to `main` must never overwrite an existing release.
+- The desktop installer is the Windows client only. It does not install PostgreSQL or deploy the FastAPI server.
 
-The maintenance update adds explicit tests for:
-- Case-insensitive login throttling across username casing variants.
-- Password rotation preserving the current session while revoking other sessions.
-- Concurrent old-password login versus password rotation: an old-password session must never remain valid after rotation completes.
+## Phase 1 — package-unit conversion in active development
 
-These tests are source changes only until a test runner executes them. Do not report them as passing before CI evidence exists.
+Branch: `feat/inventory-package-units-0.4.21` (unreleased; do not tag or distribute yet).
 
-## Required validation sequence
+- Versioned package-to-base-unit conversions per inventory item.
+- Stock, FEFO, dispensing, returns, adjustments and stocktakes remain in the base stock unit.
+- Receipts calculate base quantity and unit cost on the server; incompatible precision is rejected rather than silently rounded.
+- Every batch stores its original package label, quantity, factor and package cost, while per-base-unit cost uses 8 decimal places.
+- Old conversion definitions cannot be edited/reactivated/deleted; deactivation plus a new version preserves history.
+- Supplier-return credits use cumulative batch-level rounding to reconcile repeated partial returns to the original package price.
+- Arabic manager UI supports defining/deactivating package units and choosing them on receipt.
 
-1. Run backend pytest with deprecation warnings treated as errors, Python compile checks and release-version consistency checks.
-2. Run frontend npm clean install, TypeScript check and production build.
-3. Run PostgreSQL 17 migrations, append-only database guards and finance/inventory concurrency acceptance.
-4. Run encrypted PostgreSQL database + attachment backup/restore acceptance, including wrong-passphrase, integrity and rollback cases.
-5. Build the Windows NSIS installer on a clean Windows Server 2022 runner.
-6. Run install/launch/uninstall and FlaUI smoke tests, then first-run provisioning and employee-PC join on disposable Windows VMs.
-7. Independently test Windows 10/11 installation and a real two-client LAN, then test printer/PDF, permissions, backup restore and financial/stock reconciliation.
+Acceptance pending on the exact final branch head: API/SQLite immutability tests, legacy 0011-to-0012 data migration test, PostgreSQL 17 migration/guards, encrypted backup/restore snapshot test, FEFO and return reconciliation, Linux frontend quality, Windows NSIS install/launch/uninstall.
 
-## Known production blockers
+## Remaining product work — tracked in implementation order
 
-- No complete green CI run has been verified for the current `main` source SHA.
-- Clean Windows first-run provisioning, LocalMachine CA trust, client joining and install/upgrade still need exact-head acceptance.
-- Real LAN operation with at least two independent clinic PCs remains to be demonstrated.
-- A separate-destination restore drill must prove database relations, attachments, audit chain, stock and financial balances.
-- Authenticode signing, SmartScreen publisher validation, privacy/retention review and clinic-owner acceptance remain release gates.
-- Cloud backup/sync and Local↔Cloud failover are not accepted as production-ready. PR #29 is not merged and its Hybrid limitations remain.
-- The Android remote manager is planned for V2, not part of this V1 acceptance.
+1. Invoice-to-inventory posting (after package conversions merge): explicit catalogue item linkage, atomic stock movements, concurrent oversell protection, retries/idempotency, and refunds/cancellations as compensating movements.
+2. Cloud backup and synchronization architecture (Supabase/R2 requirements, encryption/key ownership, retention, conflict model and tested recovery/failover; not currently implemented).
+4. Duplicate owner/pet merge with audited reassignment and conflict-safe rules.
+5. Consent and emergency workflows.
+6. Species-specific clinical decision-support requirements and clinician-reviewed guardrails.
+7. Clinic-branded A4 PDF/receipt templates and English/LTR localization.
 
-## Release rule
+## Production acceptance — not yet certified
 
-A source commit is eligible for transfer from the secondary test repository only after its exact SHA has passing automated and Windows acceptance evidence, a review of all changed files, and a security rescan. Production release additionally requires the real-clinic acceptance gates above.
+Before real patient or financial data is entered, the clinic must complete and record:
+- PostgreSQL staging migration and restore on separate physical backup media.
+- Two or more real clinic PCs over the actual LAN, including concurrent transactions and server/network restart recovery.
+- Windows service account, Task Scheduler, TLS trust, firewall scope and filesystem ACL checks on clinic hardware.
+- Role isolation using real staff accounts.
+- Printer/PDF acceptance and clinic-owner approval.
+- Backup retention/rotation, off-site copy and recovery-point objectives.
+- Code signing/SmartScreen and privacy/retention review.
+
+**Decision:** source is a strong feature-complete candidate for controlled dummy-data clinic trials, but is not production-certified. Do not use real clinic data until the manual acceptance gates above pass.

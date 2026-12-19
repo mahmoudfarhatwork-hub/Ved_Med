@@ -7,8 +7,6 @@ export type User = {
   username: string;
   full_name: string;
   is_admin: boolean;
-  is_primary_admin: boolean;
-  must_change_password: boolean;
   is_active: boolean;
   photo_available?: boolean;
 };
@@ -139,7 +137,7 @@ export type SupplierCreditSettlement = {
 
 export type StockMovement = {
   id:number; movement_code:string; item_id:number; item_name:string; sku:string;
-  batch_id:number; batch_number:string; source_type:'receipt'|'prescription'|'vaccination'|'adjustment'|'invoice';
+  batch_id:number; batch_number:string; source_type:'receipt'|'prescription'|'vaccination'|'adjustment';
   source_id:number; direction:'in'|'out'; quantity:string; unit_cost?:string;
   reason:string; occurred_at:string; created_by_name:string;
 };
@@ -214,7 +212,7 @@ export type InvoiceDetail = Invoice & {
   clinic_name: string; clinic_phone: string; clinic_email?: string | null;
   clinic_address?: string | null; clinic_license_number?: string | null;
   owner_phone: string; pet_id: number; pet_species: string; visit_id: number;
-  items: Array<{id:number;description:string;quantity:string;unit_price:string;line_total:string;inventory_item_id?:number|null;inventory_sku?:string|null;inventory_name?:string|null;inventory_unit_label?:string|null;base_units_per_sale_unit?:string|null}>;
+  items: Array<{id:number;description:string;quantity:string;unit_price:string;line_total:string}>;
   payments: Array<{id:number;amount:string;method:string;reference?:string|null;kind:'payment'|'refund';paid_at:string;created_by:number}>;
 };
 

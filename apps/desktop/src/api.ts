@@ -1,11 +1,76 @@
 import type { ClinicProfile, Invoice, InvoiceDetail, Owner, Pet, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryUnitConversion, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement } from './types';
 
 const TOKEN_KEY = 'vetmed.access_token';
+const API_BASE_KEY = 'vetmed.api_base_url';
 const DEVICE_KEY = 'vetmed.device_id';
+const DEFAULT_API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765';
 
-export function getToken() { return sessionStorage.getItem(TOKEN_KEY); }
-export function setToken(token: string) { sessionStorage.setItem(TOKEN_KEY, token); }
-export function clearToken() { sessionStorage.removeItem(TOKEN_KEY); }
+export function normalizeApiBase(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error('عنوان الخادم غير صالح. أدخل عنوانًا كاملًا يبدأ بـ https://.');
+  }
+
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw new Error('عنوان الخادم يجب أن يستخدم HTTP أو HTTPS فقط.');
+  }
+  if (url.username || url.password || url.search || url.hash || url.pathname !== '/') {
+    throw new Error('أدخل عنوان الخادم فقط دون مسار أو بيانات دخول أو معاملات إضافية.');
+  }
+
+  const host = url.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  if (url.protocol !== 'https:' && !isLoopback) {
+    throw new Error('الاتصال غير المشفر مسموح على هذا الجهاز فقط. استخدم HTTPS لخادم الشبكة أو السحابة.');
+  }
+
+  return url.origin;
+}
+
+export function getApiBase(): string {
+  const stored = localStorage.getItem(API_BASE_KEY);
+  try {
+    return normalizeApiBase(stored || DEFAULT_API_BASE);
+  } catch {
+    localStorage.removeItem(API_BASE_KEY);
+    return normalizeApiBase(DEFAULT_API_BASE);
+  }
+}
+
+export function setApiBase(value: string): string {
+  const normalized = normalizeApiBase(value);
+  localStorage.setItem(API_BASE_KEY, normalized);
+  return normalized;
+}
+
+function tokenStorageKey(): string {
+  return `${TOKEN_KEY}:${getApiBase()}`;
+}
+
+export function getToken() {
+  const scopedKey = tokenStorageKey();
+  const scopedToken = sessionStorage.getItem(scopedKey);
+  if (scopedToken) return scopedToken;
+
+  // Preserve a session created by older desktop builds, but only for the
+  // original default server. Never move that token to a custom endpoint.
+  if (getApiBase() === normalizeApiBase(DEFAULT_API_BASE)) {
+    const legacyToken = sessionStorage.getItem(TOKEN_KEY);
+    if (legacyToken) {
+      sessionStorage.setItem(scopedKey, legacyToken);
+      sessionStorage.removeItem(TOKEN_KEY);
+      return legacyToken;
+    }
+  }
+  return null;
+}
+export function setToken(token: string) { sessionStorage.setItem(tokenStorageKey(), token); }
+export function clearToken() {
+  sessionStorage.removeItem(tokenStorageKey());
+  sessionStorage.removeItem(TOKEN_KEY);
+}
 
 function deviceId() {
   let id = localStorage.getItem(DEVICE_KEY);
@@ -16,35 +81,7 @@ function deviceId() {
   return id;
 }
 
-function resolveApiBase(value: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error('Vet med API base URL must be an absolute URL.');
-  }
-  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname.toLowerCase());
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
-    throw new Error('Vet med requires HTTPS for remote clinic servers; HTTP is permitted only on loopback.');
-  }
-  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
-    throw new Error('Vet med API base URL must contain only the scheme, host and optional port.');
-  }
-  return parsed.origin;
-}
-
-export const apiBase = resolveApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
-
-function apiUrl(path: string): string {
-  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\\\')) {
-    throw new Error('Invalid Vet med API path.');
-  }
-  const target = new URL(path, apiBase);
-  if (target.origin !== apiBase) {
-    throw new Error('Vet med API requests must remain on the configured clinic server.');
-  }
-  return target.toString();
-}
+export const apiBase = getApiBase();
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers || {});
@@ -54,8 +91,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!(init.body instanceof FormData) && init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetch(apiUrl(path), { ...init, headers });
-  if (response.status === 401 && path !== '/api/auth/login' && getToken() === token) clearToken();
+  const response = await fetch(`${getApiBase()}${path}`, { ...init, headers });
+  if (response.status === 401 && path !== '/api/auth/login') clearToken();
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try {
@@ -73,7 +110,7 @@ async function download(path: string): Promise<Blob> {
   headers.set('X-Device-ID', deviceId());
   const token = getToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  const response = await fetch(apiUrl(path), { headers });
+  const response = await fetch(`${getApiBase()}${path}`, { headers });
   if (!response.ok) {
     let message = `Download failed (${response.status})`;
     try { const body = await response.json(); message = body.detail || message; } catch { /* keep status */ }
@@ -83,7 +120,7 @@ async function download(path: string): Promise<Blob> {
 }
 
 export const api = {
-  health: () => request<{status: string; service: string; version: string}>('/health/ready'),
+  health: () => request<{status: string; service: string; version: string; storage_backend: 'local' | 'supabase'}>('/health/ready'),
   login: (username: string, password: string) => request<{access_token: string; user: User}>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password, device_id: deviceId() }) }),
   changePassword: (body:{current_password:string;new_password:string}) => request<User>('/api/auth/change-password',{method:'POST',body:JSON.stringify(body)}),
   bootstrap: (body: {token:string; username:string; full_name:string; password:string}) => request<User>('/api/bootstrap', { method: 'POST', body: JSON.stringify(body) }),
@@ -137,7 +174,7 @@ export const api = {
   setOpeningBalance: (amount:string,direction:'income'|'expense') => request<{entry_id:number;entry_code:string;amount:string;currency:'EGP'}>('/api/finance/cashbook/opening-balance', {method:'POST',body:JSON.stringify({amount,direction})}),
   invoiceDetail: (id:number) => request<InvoiceDetail>(`/api/finance/invoices/${id}`),
   logInvoicePrint: (id:number) => request<{ok:boolean}>(`/api/finance/invoices/${id}/print`, {method:'POST'}),
-  createInvoice: (body: {visit_id:number; items:Array<{description:string;quantity:string;unit_price:string;inventory_item_id?:number;unit_conversion_id?:number}>; discount:string; idempotency_key:string}) => request<{id:number;invoice_code:string;subtotal:string;discount:string;total:string;currency:'EGP';status:string;duplicate_request?:boolean;stock_allocations?:Array<Record<string,unknown>>}>('/api/finance/invoices', { method: 'POST', body: JSON.stringify(body) }),
+  createInvoice: (body: {visit_id:number; items:Array<{description:string;quantity:string;unit_price:string}>; discount:string}) => request<Record<string,string>>('/api/finance/invoices', { method: 'POST', body: JSON.stringify(body) }),
   addRefund: (id:number, amount:string, method:string) => request<{refund_id:number;net_paid:string;outstanding:string;status:string}>(`/api/finance/invoices/${id}/refunds`, { method:'POST', body:JSON.stringify({amount,method}) }),
   addPayment: (id: number, amount: string, method: string) => request<{payment_id: number; paid: string; outstanding: string; status: string}>(`/api/finance/invoices/${id}/payments`, { method: 'POST', body: JSON.stringify({amount, method}) }),
   owners: (q = '') => request<Owner[]>(`/api/owners?q=${encodeURIComponent(q)}`),
@@ -207,10 +244,10 @@ export const api = {
     const token = getToken();
     if (token) headers.set('Authorization', `Bearer ${token}`);
     const response = await fetch(
-      apiUrl(`/api/audit/stream?after_id=${encodeURIComponent(String(afterId))}`),
+      `${getApiBase()}/api/audit/stream?after_id=${encodeURIComponent(String(afterId))}`,
       { headers, signal },
     );
-    if (response.status === 401 && getToken() === token) clearToken();
+    if (response.status === 401) clearToken();
     if (!response.ok) {
       let message = `Activity stream failed (${response.status})`;
       try {

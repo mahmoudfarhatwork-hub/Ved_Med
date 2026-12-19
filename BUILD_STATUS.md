@@ -1,58 +1,66 @@
 # Vet med — Build & Acceptance Status
 
-**Snapshot:** 9 December 2026  
-**Source version:** `0.4.21` candidate  
+**Source candidate:** `0.4.21`  
 **Latest published Windows installer:** `v0.4.20`  
-**Production decision:** NOT APPROVED — controlled dummy-data testing only.
+**Snapshot:** 30 November 2026  
+**Repository:** `veterinarydev-png/Ved_Med`
 
-## Repository and CI policy
+## Current Git state
 
-- Primary source of truth: `veterinarydev-png/Ved_Med`, branch `main`.
-- Baseline inspected for this maintenance update: `afbf236bb85ee643b9fd0d6d914b994f1a997ea7`.
-- GitLab is no longer part of the project CI plan; the obsolete `.gitlab-ci.yml` file is removed.
-- The primary repository intentionally contains no GitHub Actions workflows. Do not trigger Actions here.
-- The designated Actions test mirror is `inkstick339-spec/Test2_ved_med`. The complete source snapshot is copied there on branch `ci/test-run-2026-12-09`; the Windows release workflow is retained only in that test repository. The primary repository itself must remain free of GitHub Actions workflows.
-- The previous test mirror `mahmoudfarhatwork-hub/Ved_Med` is retired for CI after repeated hosted-runner allocation failures (`runner_id = 0`, no job steps or logs). Those attempts were infrastructure blockers, not source test results.
-- Automated validation of this exact source snapshot is pending until the new test mirror's Actions run completes. Do not report the new tests or installer build as passing before checking the run's final conclusion and installer artifact.
+- PR #19 — 0.4.21 source baseline, username/password-only administrator-provisioned authentication policy, dedicated Linux frontend gate and tag-only production publishing: merged.
+- PR #21 — versioned inventory package-unit conversions, immutable receipt/batch snapshots, base-unit cost precision and Arabic manager UI: merged into `main`.
+- PR #22 — administrator-only live staff-activity feed over Server-Sent Events, cursor-based reconnect and audit fallback coverage: merged into `main`. Exact-head workflow run #46113107617 passed all six jobs.
+- PR #23 — primary administrator protection and first-login temporary-password enforcement: open Draft, not merged. Fixed a nullable-user guard and logout state in the desktop password-change screen; hardened migration 0013 for both fresh installs and legacy 0012 databases; added migration regression tests. Latest exact-head run #180 failed before any runner was assigned (`runner_id=0`, no steps); the cause is outside executed workflow steps and remains unconfirmed. Do not merge until all required gates actually execute and pass.
+- Cloud foundation — Supabase project is active with 37/37 public tables protected by RLS and direct-API deny policies, 16 required append-only/immutability trigger events, three private Storage buckets and no clinic records. Base branch `feat/cloud-storage-and-bootstrap` adds the server-side Storage adapter, psycopg 3 URL normalization, guarded first-admin Cloud bootstrap and read-only schema-adoption check. Work branch `work/cloud-readiness-2026-11-30` adds HTTPS-only Supabase Storage URL validation, tests for safe object endpoints, desktop-configurable API origin with endpoint-scoped sessions, accurate Local/Cloud status labels, and Render startup schema adoption followed by pending Alembic upgrades. Initial CI run #181 exposed two concrete defects: a legacy inventory test still expected revision 0012 after upgrading to head, and the 0013 revision identifier exceeded Alembic's 32-character PostgreSQL version column. Both have been corrected on this branch by shortening the revision identifier to `0013_primary_admin_policy`, updating the schema-adoption constant and correcting both migration assertions. The fixes are awaiting a fresh exact-head CI run; this work is not merged or deployed. Cloud backup remains blocked until database and private objects are backed up/restored together; sync and failover remain unimplemented.
+- The latest published Windows installer remains `v0.4.20`; `0.4.21` is a source candidate, not a published release.
 
-## Current source/release state
+## Work branch — Local and Cloud readiness (30 November 2026)
 
-- PR #23 (primary administrator and first-login password policy) is merged.
-- PR #26 (Local V1 Windows setup, client join, local PostgreSQL 17 provisioning and invoice-to-inventory posting) was merged into `main` on 9 December 2026. Its merge does not itself prove clean-machine installation or commercial readiness.
-- PR #29 (Local + Cloud + Hybrid integration) remains an open Draft and is not merged. Its description explicitly states that inbound Hybrid events are staged rather than applied, conflict handling and attachment synchronization are incomplete, and automatic Local↔Cloud failover is not implemented.
-- `0.4.21` is a source candidate only. Do not publish it as a production release. The last published Windows installer remains `v0.4.20`.
+- `scripts/install-local-server.ps1` now provides a single Windows PowerShell entry point for Local server setup: optional Docker Compose PostgreSQL 17 provisioning (default), readiness wait, or an existing PostgreSQL endpoint with `-SkipDockerPostgres`, followed by the existing API Task Scheduler installer.
+- `docs/CLINIC_TRIAL_AR.md` documents the new setup path. The script deliberately does not open LAN firewall access, create the first administrator, or create/deploy cloud services.
+- The desktop login screen can select an API origin. Non-loopback endpoints require HTTPS, and session tokens are scoped to the configured endpoint so changing servers does not send an old token to the new host.
+- Supabase Storage now rejects non-HTTPS origins, URL credentials, paths and query strings before sending the service-role key. Additional mocked endpoint tests were added.
+- Render start command now validates and stamps the existing Supabase schema, then applies pending Alembic migrations before starting Uvicorn.
+- **Verification state:** CI was triggered on PR #24. The first exact-head attempt reported five jobs failed before steps were available; the supplied job output later identified 101 passing backend tests plus one stale migration assertion, and PostgreSQL migration failure caused by the overlong revision ID. Both code defects are fixed in the current branch. A fresh exact-head run must pass all gates before merge. No Render service was deployed and the Supabase database was not modified.
 
-## Security regression coverage
+## Implemented product scope
 
-The source contains fixes and regression coverage for the previously reported findings, including audit permission filtering/redaction, session revalidation during audit streaming, protected visit deletion, SQLite write/audit serialization, bounded backup manifests, backup/file mutation coordination, and verified TLS for remote PostgreSQL backup/restore.
+- Clinical records: owners, pets, visits, history, vitals, diagnoses, prescriptions, vaccinations, diagnostics, procedures, anesthesia/monitoring, hospitalization, follow-ups and attachments.
+- Identity/security: administrator-provisioned users, username/password authentication, Argon2id password hashing, expiring/revocable sessions, login throttling and granular API-enforced permissions.
+- Audit: hash-chained events and database protection against ordinary UPDATE/DELETE attempts on protected ledgers; PR #22 adds a live administrator-only SSE activity feed with reconnect cursor and fallback audit coverage.
+- Finance: EGP invoices, discounts, partial payments, refunds, expenses, opening balance and append-only cashbook; supplier credit notes with partial/full settlement.
+- Inventory: SKU catalogue, supplier receipts, batches/lots/expiry, FEFO dispensing, adjustments, physical stocktake, supplier returns and merged package-to-base-unit conversions with immutable receipt snapshots.
+- Desktop: Arabic-first RTL Windows client; invoice draft catalogue picker; in-app preview for supported medical images and PDFs.
+- Backup: encrypted database + attachment backup, in-app list/create/verify; destructive restore remains an offline maintenance operation.
 
-The maintenance update adds explicit tests for:
-- Case-insensitive login throttling across username casing variants.
-- Password rotation preserving the current session while revoking other sessions.
-- Concurrent old-password login versus password rotation: an old-password session must never remain valid after rotation completes.
+## Release pipeline
 
-These tests are source changes only until a test runner executes them. Do not report them as passing before CI evidence exists.
+- CI gates: frontend typecheck/build, backend tests + SQLite migration smoke test, PostgreSQL 17 migration/append-only validation, PostgreSQL concurrency acceptance, encrypted PostgreSQL backup/restore, and Windows NSIS build/install/launch/uninstall smoke test.
+- Production Release assets must be published only by pushing a version tag matching all package metadata (for example `v0.4.21`). A normal push to `main` must never overwrite an existing release.
+- The desktop installer is the Windows client only. It does not install PostgreSQL or deploy the FastAPI server.
 
-## Required validation sequence
+## Phase 1 — package-unit conversion (complete)
 
-1. Run backend pytest with deprecation warnings treated as errors, Python compile checks and release-version consistency checks.
-2. Run frontend npm clean install, TypeScript check and production build.
-3. Run PostgreSQL 17 migrations, append-only database guards and finance/inventory concurrency acceptance.
-4. Run encrypted PostgreSQL database + attachment backup/restore acceptance, including wrong-passphrase, integrity and rollback cases.
-5. Build the Windows NSIS installer on a clean Windows Server 2022 runner.
-6. Run install/launch/uninstall and FlaUI smoke tests, then first-run provisioning and employee-PC join on disposable Windows VMs.
-7. Independently test Windows 10/11 installation and a real two-client LAN, then test printer/PDF, permissions, backup restore and financial/stock reconciliation.
+PR #21 is merged into `main`. The implementation includes versioned package-to-base-unit conversions, server-side receipt conversion, immutable batch snapshots, 8-decimal base-unit cost precision, cumulative supplier-return rounding and an Arabic manager interface. Existing inventory and historical batch records are preserved by migration 0012.
 
-## Known production blockers
+## Remaining product work — tracked in implementation order
 
-- No complete green CI run has been verified for the current `main` source SHA.
-- Clean Windows first-run provisioning, LocalMachine CA trust, client joining and install/upgrade still need exact-head acceptance.
-- Real LAN operation with at least two independent clinic PCs remains to be demonstrated.
-- A separate-destination restore drill must prove database relations, attachments, audit chain, stock and financial balances.
-- Authenticode signing, SmartScreen publisher validation, privacy/retention review and clinic-owner acceptance remain release gates.
-- Cloud backup/sync and Local↔Cloud failover are not accepted as production-ready. PR #29 is not merged and its Hybrid limitations remain.
-- The Android remote manager is planned for V2, not part of this V1 acceptance.
+1. Invoice-to-inventory posting: persist catalogue item IDs, post stock movements atomically, prevent overselling and duplicate posts, and handle voids/refunds with compensating movements.
+2. Complete the Cloud foundation on `feat/cloud-storage-and-bootstrap`: review and validate the Supabase Storage adapter and schema adoption, connect and test the FastAPI service on Render, then implement encrypted backup/restore of both PostgreSQL data and private Storage objects. Only after recovery is proven should record synchronization, conflict handling and Local↔Cloud failover be designed and tested. No live Cloud API, Cloud backup, sync or failover is currently accepted.
+3. Duplicate owner/pet merge with reviewed reassignment and immutable audit history.
+4. Consent and emergency workflows.
+5. Species-specific clinical decision support with veterinarian-reviewed guardrails.
+6. Clinic-branded A4 PDF/receipt templates and English/LTR localization.
 
-## Release rule
+## Production acceptance — not yet certified
 
-A source commit is eligible for transfer from the secondary test repository only after its exact SHA has passing automated and Windows acceptance evidence, a review of all changed files, and a security rescan. Production release additionally requires the real-clinic acceptance gates above.
+Before real patient or financial data is entered, the clinic must complete and record:
+- PostgreSQL staging migration and restore on separate physical backup media.
+- Two or more real clinic PCs over the actual LAN, including concurrent transactions and server/network restart recovery.
+- Windows service account, Task Scheduler, TLS trust, firewall scope and filesystem ACL checks on clinic hardware.
+- Role isolation using real staff accounts.
+- Printer/PDF acceptance and clinic-owner approval.
+- Backup retention/rotation, off-site copy and recovery-point objectives.
+- Code signing/SmartScreen and privacy/retention review.
+
+**Decision:** source is a strong feature-complete candidate for controlled dummy-data clinic trials, but is not production-certified. Do not use real clinic data until the manual acceptance gates above pass.

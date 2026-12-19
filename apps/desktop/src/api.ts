@@ -16,35 +16,7 @@ function deviceId() {
   return id;
 }
 
-function resolveApiBase(value: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error('Vet med API base URL must be an absolute URL.');
-  }
-  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname.toLowerCase());
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
-    throw new Error('Vet med requires HTTPS for remote clinic servers; HTTP is permitted only on loopback.');
-  }
-  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
-    throw new Error('Vet med API base URL must contain only the scheme, host and optional port.');
-  }
-  return parsed.origin;
-}
-
-export const apiBase = resolveApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
-
-function apiUrl(path: string): string {
-  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\\\')) {
-    throw new Error('Invalid Vet med API path.');
-  }
-  const target = new URL(path, apiBase);
-  if (target.origin !== apiBase) {
-    throw new Error('Vet med API requests must remain on the configured clinic server.');
-  }
-  return target.toString();
-}
+export const apiBase = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765';
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers || {});
@@ -54,7 +26,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!(init.body instanceof FormData) && init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetch(apiUrl(path), { ...init, headers });
+  const response = await fetch(`${apiBase}${path}`, { ...init, headers });
   if (response.status === 401 && path !== '/api/auth/login' && getToken() === token) clearToken();
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
@@ -73,7 +45,7 @@ async function download(path: string): Promise<Blob> {
   headers.set('X-Device-ID', deviceId());
   const token = getToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  const response = await fetch(apiUrl(path), { headers });
+  const response = await fetch(`${apiBase}${path}`, { headers });
   if (!response.ok) {
     let message = `Download failed (${response.status})`;
     try { const body = await response.json(); message = body.detail || message; } catch { /* keep status */ }
@@ -137,7 +109,7 @@ export const api = {
   setOpeningBalance: (amount:string,direction:'income'|'expense') => request<{entry_id:number;entry_code:string;amount:string;currency:'EGP'}>('/api/finance/cashbook/opening-balance', {method:'POST',body:JSON.stringify({amount,direction})}),
   invoiceDetail: (id:number) => request<InvoiceDetail>(`/api/finance/invoices/${id}`),
   logInvoicePrint: (id:number) => request<{ok:boolean}>(`/api/finance/invoices/${id}/print`, {method:'POST'}),
-  createInvoice: (body: {visit_id:number; items:Array<{description:string;quantity:string;unit_price:string;inventory_item_id?:number;unit_conversion_id?:number}>; discount:string; idempotency_key:string}) => request<{id:number;invoice_code:string;subtotal:string;discount:string;total:string;currency:'EGP';status:string;duplicate_request?:boolean;stock_allocations?:Array<Record<string,unknown>>}>('/api/finance/invoices', { method: 'POST', body: JSON.stringify(body) }),
+  createInvoice: (body: {visit_id:number; items:Array<{description:string;quantity:string;unit_price:string}>; discount:string}) => request<Record<string,string>>('/api/finance/invoices', { method: 'POST', body: JSON.stringify(body) }),
   addRefund: (id:number, amount:string, method:string) => request<{refund_id:number;net_paid:string;outstanding:string;status:string}>(`/api/finance/invoices/${id}/refunds`, { method:'POST', body:JSON.stringify({amount,method}) }),
   addPayment: (id: number, amount: string, method: string) => request<{payment_id: number; paid: string; outstanding: string; status: string}>(`/api/finance/invoices/${id}/payments`, { method: 'POST', body: JSON.stringify({amount, method}) }),
   owners: (q = '') => request<Owner[]>(`/api/owners?q=${encodeURIComponent(q)}`),
@@ -207,7 +179,7 @@ export const api = {
     const token = getToken();
     if (token) headers.set('Authorization', `Bearer ${token}`);
     const response = await fetch(
-      apiUrl(`/api/audit/stream?after_id=${encodeURIComponent(String(afterId))}`),
+      `${apiBase}/api/audit/stream?after_id=${encodeURIComponent(String(afterId))}`,
       { headers, signal },
     );
     if (response.status === 401 && getToken() === token) clearToken();

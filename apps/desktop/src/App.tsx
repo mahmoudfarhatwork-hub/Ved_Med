@@ -19,6 +19,7 @@ function ErrorNotice({ children }: {children: ReactNode}) {
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
+  const sessionGeneration = useRef(0);
   const [clinicProfile, setClinicProfile] = useState<ClinicProfile>({name:'Vet med Veterinary Clinic',phone:'',email:null,address:null,license_number:null,currency:'EGP',currency_locked:false,local_first:true});
   const [permissions, setPermissions] = useState<string[]>([]);
   const [section, setSection] = useState<Section>('overview');
@@ -49,12 +50,9 @@ export default function App() {
   const [auditLoaded, setAuditLoaded] = useState(false);
   const [auditLiveConnected, setAuditLiveConnected] = useState(false);
   const auditLastId = useRef(0);
+  const auditRequestId = useRef(0);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditVerification, setAuditVerification] = useState<{valid:boolean;first_invalid_event_id:number|null}|null>(null);
-  const auditRequestId = useRef(0);
-  const accountGeneration = useRef(0);
-  const currentUserId = useRef<number | null>(null);
-  const clinicalRequestId = useRef(0);
   const [showOwnerForm, setShowOwnerForm] = useState(false);
   const [showOwnerEdit, setShowOwnerEdit] = useState(false);
   const [showPetForm, setShowPetForm] = useState(false);
@@ -67,30 +65,6 @@ export default function App() {
   const [ownerPhotoRefresh, setOwnerPhotoRefresh] = useState(0);
   const [petPhotoRefresh, setPetPhotoRefresh] = useState(0);
   const [selectedPetPhotoAvailable, setSelectedPetPhotoAvailable] = useState(false);
-
-  function setActiveUser(nextUser: User | null) {
-    accountGeneration.current += 1;
-    currentUserId.current = nextUser?.id ?? null;
-    auditRequestId.current += 1;
-    clinicalRequestId.current += 1;
-    setUser(nextUser);
-    setPermissions([]);
-    setPermissionsReady(false);
-    setOwners([]);
-    setOwnerPets([]);
-    setVisits([]);
-    setMedicalReport(null);
-    setSelectedOwner(null);
-    setSelectedPet(null);
-    setAuditRows([]);
-    setAuditLoaded(false);
-    setAuditLiveConnected(false);
-    setAuditVerification(null);
-    setAttachmentPreview(null);
-    setAttachmentPreviewLoading(null);
-    auditLastId.current = 0;
-  }
-
   const canViewAudit = !!user && !user.must_change_password && permissionsReady &&
     (user.is_admin || permissions.includes('audit.view'));
 
@@ -137,7 +111,7 @@ export default function App() {
 
   useEffect(() => {
     if (!getToken()) { setLoading(false); return; }
-    api.me().then(setActiveUser).catch(() => { clearToken(); setActiveUser(null); }).finally(() => setLoading(false));
+    api.me().then(setUser).catch(() => { clearToken(); setUser(null); }).finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {
@@ -229,7 +203,7 @@ export default function App() {
           () => { if (isCurrent()) setAuditLiveConnected(true); },
         );
       } catch {
-        if (isCurrent() && !controller.signal.aborted) setAuditLiveConnected(false);
+        if (active && !controller.signal.aborted) setAuditLiveConnected(false);
       }
       if (isCurrent()) {
         retryTimer = window.setTimeout(() => { void connect(); }, 1500);
@@ -254,52 +228,30 @@ export default function App() {
     const token = getToken();
     if (!canViewAudit || !token) return;
     const requestId = ++auditRequestId.current;
-    const generation = accountGeneration.current;
-    const userId = currentUserId.current;
     setAuditLoading(true); setAuditLoaded(false); setError(''); setAuditVerification(null);
     setAuditRows([]);
     try {
       const rows = await api.audit();
-      if (requestId !== auditRequestId.current || getToken() !== token ||
-          generation !== accountGeneration.current || userId !== currentUserId.current) return;
+      if (requestId !== auditRequestId.current || getToken() !== token) return;
       auditLastId.current = Math.max(0, ...rows.map(row => Number(row.id) || 0));
       setAuditRows(rows);
       setAuditLoaded(true);
     }
-    catch (e) {
-      if (requestId === auditRequestId.current && getToken() === token &&
-          generation === accountGeneration.current && userId === currentUserId.current) {
-        setError((e as Error).message);
-      }
-    }
-    finally {
-      if (requestId === auditRequestId.current && generation === accountGeneration.current && userId === currentUserId.current) {
-        setAuditLoading(false);
-      }
-    }
+    catch (e) { if (requestId === auditRequestId.current) setError((e as Error).message); }
+    finally { if (requestId === auditRequestId.current) setAuditLoading(false); }
   }
 
   async function verifyAudit() {
     const token = getToken();
     if (!canViewAudit || !token) return;
     const requestId = ++auditRequestId.current;
-    const generation = accountGeneration.current;
-    const userId = currentUserId.current;
     setAuditLoading(true); setError('');
     try {
       const result = await api.verifyAudit();
-      if (requestId === auditRequestId.current && getToken() === token &&
-          generation === accountGeneration.current && userId === currentUserId.current) {
-        setAuditVerification(result);
-      }
-    } catch (e) {
-      if (requestId === auditRequestId.current && getToken() === token &&
-          generation === accountGeneration.current && userId === currentUserId.current) setError((e as Error).message);
-    } finally {
-      if (requestId === auditRequestId.current && generation === accountGeneration.current && userId === currentUserId.current) {
-        setAuditLoading(false);
-      }
+      if (requestId === auditRequestId.current && getToken() === token) setAuditVerification(result);
     }
+    catch (e) { if (requestId === auditRequestId.current) setError((e as Error).message); }
+    finally { if (requestId === auditRequestId.current) setAuditLoading(false); }
   }
 
   async function submitBootstrap(event: FormEvent<HTMLFormElement>) {
@@ -310,7 +262,7 @@ export default function App() {
     try {
       await api.bootstrap({ token: String(data.get('token')), username, full_name: String(data.get('full_name')), password });
       const result = await api.login(username, password);
-      setToken(result.access_token); setActiveUser(result.user); setShowBootstrap(false);
+      setToken(result.access_token); setUser(result.user); setShowBootstrap(false);
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -320,7 +272,7 @@ export default function App() {
     const data = new FormData(event.currentTarget);
     try {
       const result = await api.login(String(data.get('username')), String(data.get('password')));
-      setToken(result.access_token); setActiveUser(result.user);
+      setToken(result.access_token); setUser(result.user);
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -334,22 +286,18 @@ export default function App() {
       setBusy(false);
       return;
     }
-    const generation = accountGeneration.current;
-    const userId = currentUserId.current;
+    const generation = sessionGeneration.current;
     try {
       const updated = await api.changePassword({
         current_password: String(data.get('current_password')),
         new_password: newPassword,
       });
-      if (generation !== accountGeneration.current || userId !== currentUserId.current) return;
+      if (sessionGeneration.current !== generation) return;
       setUser(updated);
       setShowPasswordChange(false);
       setError('');
-    } catch (e) {
-      if (generation === accountGeneration.current && userId === currentUserId.current) setError((e as Error).message);
-    } finally {
-      if (generation === accountGeneration.current && userId === currentUserId.current) setBusy(false);
-    }
+    } catch (e) { if (sessionGeneration.current === generation) setError((e as Error).message); }
+    finally { if (sessionGeneration.current === generation) setBusy(false); }
   }
 
   async function refreshOwners() {
@@ -360,41 +308,26 @@ export default function App() {
   }
 
   async function openOwner(owner: Owner) {
-    const generation = accountGeneration.current;
-    const userId = currentUserId.current;
-    const requestId = ++clinicalRequestId.current;
-    setError(''); setSelectedOwner(owner); setSelectedPet(null); setVisits([]); setMedicalReport(null); setOwnerPets([]);
+    setError(''); setSelectedOwner(owner); setSelectedPet(null); setVisits([]); setMedicalReport(null);
     try {
       const result = await api.owner(owner.id);
-      if (generation !== accountGeneration.current || userId !== currentUserId.current || requestId !== clinicalRequestId.current) return;
       setOwnerPets(result.pets || []);
       navigate('cases');
-    } catch (e) {
-      if (generation === accountGeneration.current && userId === currentUserId.current && requestId === clinicalRequestId.current) setError((e as Error).message);
-    }
+    } catch (e) { setError((e as Error).message); }
   }
 
   async function openPet(pet: Pet) {
-    const generation = accountGeneration.current;
-    const userId = currentUserId.current;
-    const requestId = ++clinicalRequestId.current;
-    setError(''); setSelectedPet(pet); setMedicalReport(null); setVisits([]); setReportLoading(true);
+    setError(''); setSelectedPet(pet); setMedicalReport(null); setReportLoading(true);
     try {
       if (user?.is_admin || permissions.includes('reports.view')) {
         const report = await api.petMedicalReport(pet.id);
-        if (generation !== accountGeneration.current || userId !== currentUserId.current || requestId !== clinicalRequestId.current) return;
         setMedicalReport(report);
         setVisits(report.visits || []);
       } else {
-        const records = await api.visits(pet.id);
-        if (generation !== accountGeneration.current || userId !== currentUserId.current || requestId !== clinicalRequestId.current) return;
-        setVisits(records);
+        setVisits(await api.visits(pet.id));
       }
-    } catch (e) {
-      if (generation === accountGeneration.current && userId === currentUserId.current && requestId === clinicalRequestId.current) setError((e as Error).message);
-    } finally {
-      if (generation === accountGeneration.current && userId === currentUserId.current && requestId === clinicalRequestId.current) setReportLoading(false);
-    }
+    } catch (e) { setError((e as Error).message); }
+    finally { setReportLoading(false); }
   }
 
   async function uploadOwnerPhoto(file: File) {
@@ -570,46 +503,25 @@ export default function App() {
   }
 
   async function downloadMedicalAttachment(id:number, fileName:string) {
-    const context = attachmentPreviewContext.current;
-    const generation = accountGeneration.current;
-    const isCurrentRequest = () =>
-      generation === accountGeneration.current &&
-      context.petId !== null &&
-      attachmentPreviewContext.current.petId === context.petId &&
-      attachmentPreviewContext.current.userId === context.userId;
-    if (!isCurrentRequest()) return;
     setError('');
     try {
       const blob = await api.downloadAttachment(id);
-      // Do not release a protected patient's file into a different account or case.
-      if (!isCurrentRequest()) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a'); anchor.href = url; anchor.download = fileName;
       document.body.appendChild(anchor); anchor.click(); anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-    } catch (e) { if (isCurrentRequest()) setError((e as Error).message); }
+    } catch (e) { setError((e as Error).message); }
   }
 
   async function deleteMedicalAttachment(id:number) {
     if (!selectedPet || !window.confirm('حذف هذا المرفق من الملف الطبي؟ سيتم تسجيل العملية في سجل التدقيق.')) return;
-    const petId = selectedPet.id;
-    const userId = currentUserId.current;
-    const generation = accountGeneration.current;
-    const isCurrentRequest = () =>
-      generation === accountGeneration.current &&
-      userId !== null &&
-      currentUserId.current === userId &&
-      attachmentPreviewContext.current.petId === petId &&
-      attachmentPreviewContext.current.userId === userId;
     setBusy(true); setError('');
     try {
       await api.deleteAttachment(id);
-      if (!isCurrentRequest()) return;
-      const report = await api.petMedicalReport(petId);
-      if (!isCurrentRequest()) return;
+      const report = await api.petMedicalReport(selectedPet.id);
       setMedicalReport(report); setVisits(report.visits || []);
-    } catch (e) { if (isCurrentRequest()) setError((e as Error).message); }
-    finally { if (isCurrentRequest()) setBusy(false); }
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   }
 
   async function addVisit(event: FormEvent<HTMLFormElement>) {
@@ -630,13 +542,16 @@ export default function App() {
   }
 
   function logout() {
-    // Revoke with the current token, then invalidate the local session immediately.
+    // Start revocation with the current token, then discard the local session immediately.
     if (getToken()) void api.logout().catch(() => undefined);
-    clearToken();
-    setActiveUser(null);
-    setShowPasswordChange(false);
-    setBusy(false);
-    setError('');
+    sessionGeneration.current += 1;
+    auditRequestId.current += 1;
+    auditLastId.current = 0;
+    setAuditRows([]); setAuditLoaded(false); setAuditLiveConnected(false);
+    setAuditLoading(false); setAuditVerification(null);
+    setSection('overview'); setMobileNavOpen(false);
+    setPermissions([]); setPermissionsReady(false); setBusy(false);
+    clearToken(); setUser(null); setShowPasswordChange(false); setError(''); setSelectedOwner(null); setSelectedPet(null);
   }
 
   if (loading) return <div className="loading-screen">جاري تحميل Vet med…</div>;
@@ -649,7 +564,7 @@ export default function App() {
       <label>كلمة المرور الحالية<input name="current_password" type="password" required autoComplete="current-password"/></label>
       <label>كلمة المرور الجديدة<input name="new_password" type="password" required minLength={12} autoComplete="new-password"/></label>
       <label>تأكيد كلمة المرور الجديدة<input name="confirm_password" type="password" required minLength={12} autoComplete="new-password"/></label>
-      <button type="submit" className="primary full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ كلمة المرور والمتابعة'}</button>
+      <button className="primary full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ كلمة المرور والمتابعة'}</button>
     </form>
     <button type="button" className="text-button" onClick={() => void logout()}>تسجيل الخروج</button>
   </section></main>;
@@ -660,16 +575,16 @@ export default function App() {
     {!showBootstrap ? <form onSubmit={submitLogin} className="form-stack">
       <label>اسم المستخدم<input name="username" required autoComplete="username" placeholder="username" /></label>
       <label>كلمة المرور<input name="password" type="password" required autoComplete="current-password" placeholder="••••••••••••" /></label>
-      <button type="submit" className="primary full" disabled={busy}>{busy ? 'جارٍ الدخول…' : 'تسجيل الدخول'}</button>
+      <button className="primary full" disabled={busy}>{busy ? 'جارٍ الدخول…' : 'تسجيل الدخول'}</button>
     </form> : <form onSubmit={submitBootstrap} className="form-stack">
       <label>رمز الإعداد الأولي<input name="token" required autoComplete="off"/></label>
       <label>الاسم الكامل<input name="full_name" required minLength={2}/></label>
       <label>اسم المدير<input name="username" required minLength={3}/></label>
       <label>كلمة مرور قوية<input name="password" type="password" required minLength={12}/></label>
-      <button type="submit" className="primary full" disabled={busy}>{busy ? 'جارٍ الإنشاء…' : 'إنشاء المدير الأول'}</button>
+      <button className="primary full" disabled={busy}>{busy ? 'جارٍ الإنشاء…' : 'إنشاء المدير الأول'}</button>
     </form>}
     <button type="button" className="text-button bootstrap-toggle" onClick={() => {setShowBootstrap(v=>!v);setError('');}}>{showBootstrap ? 'العودة لتسجيل الدخول' : 'إعداد المدير لأول مرة'}</button>
-    <small className="muted">الإعداد الأولي يتم من جهاز الخادم الرئيسي باستخدام الرمز الذي ظهر في نافذة PowerShell. لاستعراضه مرة أخرى، افتح PowerShell كمسؤول وشغّل: <code dir="ltr">C:\ProgramData\VetMed\scripts\show-bootstrap-token.ps1</code>.</small>
+    <small className="muted">الإعداد الأولي يجب أن يتم من جهاز الخادم نفسه باستخدام رمز bootstrap المحلي.</small>
   </section></main>;
 
   return <div className="app-shell">
@@ -761,12 +676,12 @@ export default function App() {
         </div>
       </div>
     </main>
-    {showOwnerForm && <Modal title="إضافة مالك جديد" onClose={() => setShowOwnerForm(false)}><form className="form-stack" onSubmit={addOwner}><label>اسم المالك<input name="full_name" required minLength={2}/></label><label>رقم الهاتف<input name="phone" required placeholder="01xxxxxxxxx"/></label><label>البريد الإلكتروني<input name="email" type="email"/></label><label>العنوان<textarea name="address" rows={2}/></label><button type="submit" className="primary full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ المالك'}</button></form></Modal>}
-    {showOwnerEdit && selectedOwner && <Modal title={`تعديل بيانات المالك — ${selectedOwner.owner_code}`} onClose={() => setShowOwnerEdit(false)}><form className="form-stack" onSubmit={editOwner}><label>اسم المالك<input name="full_name" required minLength={2} defaultValue={selectedOwner.full_name}/></label><label>رقم الهاتف<input name="phone" required minLength={5} defaultValue={selectedOwner.phone}/></label><label>البريد الإلكتروني<input name="email" type="email" defaultValue={selectedOwner.email || ''}/></label><label>العنوان<textarea name="address" rows={2} defaultValue={selectedOwner.address || ''}/></label><label>ملاحظات<textarea name="notes" rows={2} defaultValue={selectedOwner.notes || ''}/></label><button type="submit" className="primary full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ التعديلات'}</button></form></Modal>}
-    {showPetForm && <Modal title="إضافة حيوان" onClose={() => setShowPetForm(false)}><form className="form-stack" onSubmit={addPet}><label>اسم الحيوان<input name="name" required/></label><label>النوع / Species<input name="species" required minLength={2} placeholder="Dog / Cat / Bird / Horse…"/></label><label>السلالة<input name="breed"/></label><label>الجنس<select name="sex"><option value="">غير محدد</option><option value="Male">ذكر</option><option value="Female">أنثى</option><option value="Unknown">غير معروف</option></select></label><label>تاريخ الميلاد<input name="date_of_birth" type="date"/></label><label>اللون<input name="color"/></label><label>العلامات المميزة<textarea name="distinguishing_marks" rows={2}/></label><label>رقم الشريحة الإلكترونية<input name="microchip_id"/></label><label>الحالة التناسلية<input name="reproductive_status" placeholder="سليم / مخصي / معقم / غير معروف"/></label><button type="submit" className="primary full" disabled={busy}>حفظ الحيوان</button></form></Modal>}
-    {showPetEdit && selectedPet && <Modal title={`تعديل ملف الحيوان — ${selectedPet.pet_code}`} onClose={() => setShowPetEdit(false)}><form className="form-stack" onSubmit={editPet}><label>اسم الحيوان<input name="name" required defaultValue={selectedPet.name}/></label><label>النوع / Species<input name="species" required minLength={2} defaultValue={selectedPet.species}/></label><label>السلالة<input name="breed" defaultValue={selectedPet.breed || ''}/></label><label>الجنس<select name="sex" defaultValue={selectedPet.sex || ''}><option value="">غير محدد</option><option value="Male">ذكر</option><option value="Female">أنثى</option><option value="Unknown">غير معروف</option></select></label><label>تاريخ الميلاد<input name="date_of_birth" type="date" defaultValue={selectedPet.date_of_birth || ''}/></label><label>اللون<input name="color" defaultValue={selectedPet.color || ''}/></label><label>العلامات المميزة<textarea name="distinguishing_marks" rows={2} defaultValue={selectedPet.distinguishing_marks || ''}/></label><label>رقم الشريحة الإلكترونية<input name="microchip_id" defaultValue={selectedPet.microchip_id || ''}/></label><label>الحالة التناسلية<input name="reproductive_status" defaultValue={selectedPet.reproductive_status || ''} placeholder="سليم / مخصي / معقم / غير معروف"/></label><button type="submit" className="primary full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ التعديلات'}</button></form></Modal>}
+    {showOwnerForm && <Modal title="إضافة مالك جديد" onClose={() => setShowOwnerForm(false)}><form className="form-stack" onSubmit={addOwner}><label>اسم المالك<input name="full_name" required minLength={2}/></label><label>رقم الهاتف<input name="phone" required placeholder="01xxxxxxxxx"/></label><label>البريد الإلكتروني<input name="email" type="email"/></label><label>العنوان<textarea name="address" rows={2}/></label><button className="primary full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ المالك'}</button></form></Modal>}
+    {showOwnerEdit && selectedOwner && <Modal title={`تعديل بيانات المالك — ${selectedOwner.owner_code}`} onClose={() => setShowOwnerEdit(false)}><form className="form-stack" onSubmit={editOwner}><label>اسم المالك<input name="full_name" required minLength={2} defaultValue={selectedOwner.full_name}/></label><label>رقم الهاتف<input name="phone" required minLength={5} defaultValue={selectedOwner.phone}/></label><label>البريد الإلكتروني<input name="email" type="email" defaultValue={selectedOwner.email || ''}/></label><label>العنوان<textarea name="address" rows={2} defaultValue={selectedOwner.address || ''}/></label><label>ملاحظات<textarea name="notes" rows={2} defaultValue={selectedOwner.notes || ''}/></label><button className="primary full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ التعديلات'}</button></form></Modal>}
+    {showPetForm && <Modal title="إضافة حيوان" onClose={() => setShowPetForm(false)}><form className="form-stack" onSubmit={addPet}><label>اسم الحيوان<input name="name" required/></label><label>النوع / Species<input name="species" required minLength={2} placeholder="Dog / Cat / Bird / Horse…"/></label><label>السلالة<input name="breed"/></label><label>الجنس<select name="sex"><option value="">غير محدد</option><option value="Male">ذكر</option><option value="Female">أنثى</option><option value="Unknown">غير معروف</option></select></label><label>تاريخ الميلاد<input name="date_of_birth" type="date"/></label><label>اللون<input name="color"/></label><label>العلامات المميزة<textarea name="distinguishing_marks" rows={2}/></label><label>رقم الشريحة الإلكترونية<input name="microchip_id"/></label><label>الحالة التناسلية<input name="reproductive_status" placeholder="سليم / مخصي / معقم / غير معروف"/></label><button className="primary full" disabled={busy}>حفظ الحيوان</button></form></Modal>}
+    {showPetEdit && selectedPet && <Modal title={`تعديل ملف الحيوان — ${selectedPet.pet_code}`} onClose={() => setShowPetEdit(false)}><form className="form-stack" onSubmit={editPet}><label>اسم الحيوان<input name="name" required defaultValue={selectedPet.name}/></label><label>النوع / Species<input name="species" required minLength={2} defaultValue={selectedPet.species}/></label><label>السلالة<input name="breed" defaultValue={selectedPet.breed || ''}/></label><label>الجنس<select name="sex" defaultValue={selectedPet.sex || ''}><option value="">غير محدد</option><option value="Male">ذكر</option><option value="Female">أنثى</option><option value="Unknown">غير معروف</option></select></label><label>تاريخ الميلاد<input name="date_of_birth" type="date" defaultValue={selectedPet.date_of_birth || ''}/></label><label>اللون<input name="color" defaultValue={selectedPet.color || ''}/></label><label>العلامات المميزة<textarea name="distinguishing_marks" rows={2} defaultValue={selectedPet.distinguishing_marks || ''}/></label><label>رقم الشريحة الإلكترونية<input name="microchip_id" defaultValue={selectedPet.microchip_id || ''}/></label><label>الحالة التناسلية<input name="reproductive_status" defaultValue={selectedPet.reproductive_status || ''} placeholder="سليم / مخصي / معقم / غير معروف"/></label><button className="primary full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ التعديلات'}</button></form></Modal>}
     {attachmentPreview && <Modal title={`معاينة المرفق — ${attachmentPreview.name}`} className="attachment-preview-modal" onClose={() => setAttachmentPreview(null)}><div className="attachment-preview">{attachmentPreview.contentType === 'application/pdf' ? <iframe src={attachmentPreview.url} title={`معاينة ${attachmentPreview.name}`} /> : <img src={attachmentPreview.url} alt={attachmentPreview.name}/>}</div></Modal>}
-    {showVisitForm && <Modal title={`زيارة جديدة — ${selectedPet?.name || ''}`} onClose={() => setShowVisitForm(false)}><form className="form-stack" onSubmit={addVisit}><label>الشكوى الرئيسية<input name="chief_complaint" required/></label><label>التاريخ المرضي<textarea name="history" rows={3}/></label><label>Subjective — التاريخ من وجهة نظر المالك<textarea name="subjective" rows={2}/></label><label>Objective — الملاحظات والفحص الموضوعي<textarea name="objective" rows={2}/></label><label>Assessment — التقييم السريري<textarea name="assessment" rows={2}/></label><label>Plan — الخطة<textarea name="plan" rows={2}/></label><button type="submit" className="primary full" disabled={busy}>{busy ? 'جارٍ حفظ الزيارة…' : 'حفظ الزيارة'}</button></form></Modal>}
+    {showVisitForm && <Modal title={`زيارة جديدة — ${selectedPet?.name || ''}`} onClose={() => setShowVisitForm(false)}><form className="form-stack" onSubmit={addVisit}><label>الشكوى الرئيسية<input name="chief_complaint" required autoFocus/></label><label>التاريخ المرضي<textarea name="history" rows={3}/></label><label>Subjective — التاريخ من وجهة نظر المالك<textarea name="subjective" rows={2}/></label><label>Objective — الملاحظات والفحص الموضوعي<textarea name="objective" rows={2}/></label><label>Assessment — التقييم السريري<textarea name="assessment" rows={2}/></label><label>Plan — الخطة<textarea name="plan" rows={2}/></label><button className="primary full" disabled={busy}>{busy ? 'جارٍ حفظ الزيارة…' : 'حفظ الزيارة'}</button></form></Modal>}
   </div>;
 }
 
@@ -787,7 +702,7 @@ function PetPhotoAvatar({ pet, refresh, large=false }: {pet:Pet; refresh:number;
 
 function OwnerTable({ owners, onOpen }: {owners: Owner[]; onOpen: (owner: Owner) => void}) {
   if (!owners.length) return <EmptyState label="لا توجد سجلات مطابقة."/>;
-  return <div className="table-wrap"><table><thead><tr><th>المالك</th><th>رقم الملف</th><th>رقم الهاتف</th><th>تاريخ التسجيل</th><th></th></tr></thead><tbody>{owners.map(o => <tr key={o.id}><td><div className="owner-cell"><div className="avatar pale">{o.full_name.slice(0,1)}</div><b>{o.full_name}</b></div></td><td><span className="code-pill">{o.owner_code}</span></td><td dir="ltr" className="phone-cell">{o.phone}</td><td>{new Date(o.created_at).toLocaleDateString('ar-EG')}</td><td><button type="button" className="row-open" aria-label={`فتح ملف ${o.full_name}`} onClick={() => onOpen(o)}>فتح ‹</button></td></tr>)}</tbody></table></div>;
+  return <div className="table-wrap"><table><thead><tr><th>المالك</th><th>رقم الملف</th><th>رقم الهاتف</th><th>تاريخ التسجيل</th><th></th></tr></thead><tbody>{owners.map(o => <tr key={o.id} onClick={() => onOpen(o)} tabIndex={0} onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); onOpen(o); } }}><td><div className="owner-cell"><div className="avatar pale">{o.full_name.slice(0,1)}</div><b>{o.full_name}</b></div></td><td><span className="code-pill">{o.owner_code}</span></td><td dir="ltr" className="phone-cell">{o.phone}</td><td>{new Date(o.created_at).toLocaleDateString('ar-EG')}</td><td><button type="button" className="row-open" aria-label={`فتح ملف ${o.full_name}`} onClick={e => { e.stopPropagation(); onOpen(o); }}>فتح ‹</button></td></tr>)}</tbody></table></div>;
 }
 function formatAuditValue(value: unknown): string { if (value === null || value === undefined) return '—'; if (typeof value !== 'string') return JSON.stringify(value); try { return JSON.stringify(JSON.parse(value)); } catch { return value; } }
 function whatsappUrl(phone: string): string | null { const digits = phone.replace(/\D/g, ''); const normalized = digits.startsWith('00') ? digits.slice(2) : digits.startsWith('0') ? `20${digits.slice(1)}` : digits; return normalized.length >= 8 && normalized.length <= 15 ? `https://wa.me/${normalized}` : null; }
@@ -803,5 +718,5 @@ function Modal({ title, onClose, children, className = '' }: {title: string; onC
     window.addEventListener('keydown',handleKeyDown);
     return () => window.removeEventListener('keydown',handleKeyDown);
   },[onClose]);
-  return <div className="modal-backdrop"><section className={`modal ${className}`} role="dialog" aria-modal="true" aria-label={title}><div className="modal-heading"><h2>{title}</h2><button type="button" onClick={onClose} aria-label="إغلاق">×</button></div>{children}</section></div>;
+  return <div className="modal-backdrop" onMouseDown={e => {if (e.target === e.currentTarget) onClose();}}><section className={`modal ${className}`} role="dialog" aria-modal="true" aria-label={title}><div className="modal-heading"><h2>{title}</h2><button type="button" onClick={onClose} aria-label="إغلاق">×</button></div>{children}</section></div>;
 }

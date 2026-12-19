@@ -91,9 +91,6 @@ export default function App() {
     auditLastId.current = 0;
   }
 
-  const canViewAudit = !!user && !user.must_change_password && permissionsReady &&
-    (user.is_admin || permissions.includes('audit.view'));
-
   useEffect(() => { api.publicClinic().then(value => setClinicProfile(current => ({...current, ...value}))).catch(() => undefined); }, []);
   useEffect(() => { if (!user) return; api.clinic().then(setClinicProfile).catch(() => undefined); }, [user?.id]);
 
@@ -189,31 +186,25 @@ export default function App() {
       }
       else if (active) setOwners([]);
     }
+    if (section === 'audit' && (user.is_admin || permissions.includes('audit.view'))) void loadAudit();
     return () => { active = false; };
   }, [user, section, query, permissions, permissionsReady]);
 
   useEffect(() => {
-    if (section === 'audit' && canViewAudit) void loadAudit();
-  }, [user, section, canViewAudit]);
-
-  useEffect(() => {
-    const token = getToken();
-    if (!token || !canViewAudit || !user?.is_admin || section !== 'audit' || !auditLoaded) {
+    if (!user?.is_admin || section !== 'audit' || !auditLoaded) {
       setAuditLiveConnected(false);
       return;
     }
     const controller = new AbortController();
     let active = true;
     let retryTimer: number | undefined;
-    const isCurrent = () => active && getToken() === token;
 
     const connect = async () => {
-      if (!isCurrent()) return;
       try {
         await api.watchAudit(
           auditLastId.current,
           row => {
-            if (!isCurrent()) return;
+            if (!active) return;
             const id = Number(row.id) || 0;
             if (id <= auditLastId.current) return;
             auditLastId.current = id;
@@ -226,12 +217,15 @@ export default function App() {
             });
           },
           controller.signal,
-          () => { if (isCurrent()) setAuditLiveConnected(true); },
+          () => { if (active) setAuditLiveConnected(true); },
         );
       } catch {
-        if (isCurrent() && !controller.signal.aborted) setAuditLiveConnected(false);
+        if (active && !controller.signal.aborted) {
+          setAuditLiveConnected(false);
+          if (!getToken()) setActiveUser(null);
+        }
       }
-      if (isCurrent()) {
+      if (active && !controller.signal.aborted) {
         retryTimer = window.setTimeout(() => { void connect(); }, 1500);
       }
     };
@@ -243,7 +237,7 @@ export default function App() {
       setAuditLiveConnected(false);
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
-  }, [user?.id, user?.is_admin, section, auditLoaded, canViewAudit]);
+  }, [user?.id, user?.is_admin, section, auditLoaded]);
 
   const stats = useMemo(() => ({ owners: owners.length }), [owners]);
   const can = (key: string) => !!user?.is_admin || permissions.includes(key);
@@ -251,55 +245,39 @@ export default function App() {
   function navigate(target: Section) { setSection(target); setMobileNavOpen(false); }
 
   async function loadAudit() {
-    const token = getToken();
-    if (!canViewAudit || !token) return;
     const requestId = ++auditRequestId.current;
     const generation = accountGeneration.current;
     const userId = currentUserId.current;
     setAuditLoading(true); setAuditLoaded(false); setError(''); setAuditVerification(null);
-    setAuditRows([]);
     try {
       const rows = await api.audit();
-      if (requestId !== auditRequestId.current || getToken() !== token ||
-          generation !== accountGeneration.current || userId !== currentUserId.current) return;
-      auditLastId.current = Math.max(0, ...rows.map(row => Number(row.id) || 0));
-      setAuditRows(rows);
+      if (requestId !== auditRequestId.current || generation !== accountGeneration.current || userId !== currentUserId.current) return;
+      auditLastId.current = Math.max(
+        auditLastId.current,
+        ...rows.map(row => Number(row.id) || 0),
+      );
+      setAuditRows(current => {
+        const byId = new Map<string, Record<string, unknown>>();
+        for (const row of [...current, ...rows]) byId.set(String(row.id), row);
+        return [...byId.values()]
+          .sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0))
+          .slice(0, 200);
+      });
       setAuditLoaded(true);
     }
     catch (e) {
-      if (requestId === auditRequestId.current && getToken() === token &&
-          generation === accountGeneration.current && userId === currentUserId.current) {
-        setError((e as Error).message);
-      }
+      if (requestId === auditRequestId.current && generation === accountGeneration.current && userId === currentUserId.current) setError((e as Error).message);
     }
     finally {
-      if (requestId === auditRequestId.current && generation === accountGeneration.current && userId === currentUserId.current) {
-        setAuditLoading(false);
-      }
+      if (requestId === auditRequestId.current && generation === accountGeneration.current && userId === currentUserId.current) setAuditLoading(false);
     }
   }
 
   async function verifyAudit() {
-    const token = getToken();
-    if (!canViewAudit || !token) return;
-    const requestId = ++auditRequestId.current;
-    const generation = accountGeneration.current;
-    const userId = currentUserId.current;
     setAuditLoading(true); setError('');
-    try {
-      const result = await api.verifyAudit();
-      if (requestId === auditRequestId.current && getToken() === token &&
-          generation === accountGeneration.current && userId === currentUserId.current) {
-        setAuditVerification(result);
-      }
-    } catch (e) {
-      if (requestId === auditRequestId.current && getToken() === token &&
-          generation === accountGeneration.current && userId === currentUserId.current) setError((e as Error).message);
-    } finally {
-      if (requestId === auditRequestId.current && generation === accountGeneration.current && userId === currentUserId.current) {
-        setAuditLoading(false);
-      }
-    }
+    try { setAuditVerification(await api.verifyAudit()); }
+    catch (e) { setError((e as Error).message); }
+    finally { setAuditLoading(false); }
   }
 
   async function submitBootstrap(event: FormEvent<HTMLFormElement>) {
@@ -334,22 +312,16 @@ export default function App() {
       setBusy(false);
       return;
     }
-    const generation = accountGeneration.current;
-    const userId = currentUserId.current;
     try {
       const updated = await api.changePassword({
         current_password: String(data.get('current_password')),
         new_password: newPassword,
       });
-      if (generation !== accountGeneration.current || userId !== currentUserId.current) return;
       setUser(updated);
       setShowPasswordChange(false);
       setError('');
-    } catch (e) {
-      if (generation === accountGeneration.current && userId === currentUserId.current) setError((e as Error).message);
-    } finally {
-      if (generation === accountGeneration.current && userId === currentUserId.current) setBusy(false);
-    }
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   }
 
   async function refreshOwners() {
@@ -629,14 +601,9 @@ export default function App() {
     finally { setBusy(false); }
   }
 
-  function logout() {
-    // Revoke with the current token, then invalidate the local session immediately.
-    if (getToken()) void api.logout().catch(() => undefined);
-    clearToken();
-    setActiveUser(null);
-    setShowPasswordChange(false);
-    setBusy(false);
-    setError('');
+  async function logout() {
+    try { await api.logout(); } catch { /* the local token is cleared regardless */ }
+    clearToken(); setActiveUser(null); setShowPasswordChange(false); setError('');
   }
 
   if (loading) return <div className="loading-screen">جاري تحميل Vet med…</div>;
@@ -680,7 +647,7 @@ export default function App() {
         <button type="button" className={section === 'overview' ? 'nav active' : 'nav'} onClick={() => navigate('overview')}><span>▦</span> نظرة عامة</button>
         {can('owners.view') && <button type="button" className={section === 'owners' ? 'nav active' : 'nav'} onClick={() => {navigate('owners'); setSelectedOwner(null); setSelectedPet(null);}}><span>♧</span> أصحاب الحيوانات</button>}
         {can('pets.view') && can('owners.view') && <button type="button" className={section === 'cases' ? 'nav active' : 'nav'} onClick={() => navigate('cases')}><span>▤</span> الملفات الطبية</button>}
-        {canViewAudit && <button type="button" className={section === 'audit' ? 'nav active' : 'nav'} onClick={() => navigate('audit')}><span>◷</span> سجل التدقيق</button>}
+        {can('audit.view') && <button type="button" className={section === 'audit' ? 'nav active' : 'nav'} onClick={() => navigate('audit')}><span>◷</span> سجل التدقيق</button>}
         {can('users.view') && <button type="button" className={section === 'users' ? 'nav active' : 'nav'} onClick={() => navigate('users')}><span>♙</span> المستخدمون والصلاحيات</button>}
         {can('finance.view') && <button type="button" className={section === 'finance' ? 'nav active' : 'nav'} onClick={() => navigate('finance')}><span>💰</span> المالية</button>}
         {can('inventory.view') && <button type="button" className={section === 'inventory' ? 'nav active' : 'nav'} onClick={() => navigate('inventory')}><span>💊</span> المخزون والأدوية</button>}
@@ -740,7 +707,7 @@ export default function App() {
         {section === 'inventory' && <InventoryPage canCreate={can('inventory.create')} canManage={can('inventory.manage')} canPay={can('finance.create')} canViewFinance={can('finance.view')}/>}
         {section === 'backups' && <BackupPage canCreate={can('backups.create')} canVerify={can('backups.verify')}/>}
         {section === 'settings' && <><div className="page-heading"><div><p className="eyebrow">CLINIC CONFIGURATION</p><h1>إعدادات العيادة</h1><p className="muted">بيانات الهوية التي تظهر في التقارير والإيصالات.</p></div></div><ClinicSettingsPage onSaved={setClinicProfile}/></>}
-        {section === 'audit' && canViewAudit && <>
+        {section === 'audit' && <>
           <div className="page-heading">
             <div><p className="eyebrow">SECURITY & TRACEABILITY</p><h1>سجل التدقيق</h1><p className="muted">{user.is_admin ? (auditLiveConnected ? 'اتصال مباشر: تظهر أنشطة الموظفين فور تسجيلها.' : 'جارٍ الاتصال بسجل نشاط الموظفين المباشر…') : 'أحداث الدخول والتغييرات المسجلة، مع فحص سلامة سلسلة التدقيق.'}</p></div>
             <div className="heading-actions">

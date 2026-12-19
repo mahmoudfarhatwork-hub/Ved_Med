@@ -61,9 +61,7 @@ function Stop-VetMedApiAndVerifyListener {
 function Set-VetMedTlsRuntimeAcl {
     & icacls.exe $CertDirectory /grant '*S-1-5-19:(RX)' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not grant LocalService directory access to the TLS certificate folder.' }
-    # Runtime preflight verifies the renewed server leaf against the public
-    # clinic CA certificate. The service needs read access to that CA file too.
-    foreach ($file in @($ServerCertificate, $ServerPrivateKey, $RootCertificate)) {
+    foreach ($file in @($ServerCertificate, $ServerPrivateKey)) {
         & icacls.exe $file /grant '*S-1-5-19:R' | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Could not grant LocalService read access to renewed TLS file: $file" }
     }

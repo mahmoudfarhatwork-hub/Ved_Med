@@ -8,15 +8,6 @@ from fastapi import Request
 
 from .config import DATABASE_URL
 
-SQLITE_VISIT_ANESTHESIA_GUARD = """
-CREATE TRIGGER IF NOT EXISTS visit_anesthesia_no_delete
-BEFORE DELETE ON visits
-WHEN EXISTS (SELECT 1 FROM anesthesia_records WHERE visit_id = OLD.id)
-BEGIN
-    SELECT RAISE(ABORT, 'visit_has_anesthesia_records');
-END
-"""
-
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(
     DATABASE_URL,
@@ -57,18 +48,6 @@ def sqlite_request_needs_write_lock(request: Request, bind) -> bool:
     # The SSE endpoint holds its dependency for the lifetime of the stream and
     # performs read-only polling with short-lived sessions of its own.
     if request.url.path == "/api/audit/stream":
-        return False
-    # Backup verification takes the shared backup coordinator lock itself.
-    # Exempt only the exact POST /api/backups/{filename}/verify route here;
-    # otherwise its audit commit would try to reacquire this non-reentrant lock.
-    path_parts = request.url.path.strip("/").split("/")
-    if (
-        request.method == "POST"
-        and len(path_parts) == 4
-        and path_parts[:2] == ["api", "backups"]
-        and bool(path_parts[2])
-        and path_parts[3] == "verify"
-    ):
         return False
     # These endpoints acquire the same lock around the complete file lifecycle
     # or backup snapshot in their dedicated coordinator/decorator.

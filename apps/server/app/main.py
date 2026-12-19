@@ -28,7 +28,6 @@ from .audit import append_audit, verify_audit_chain
 from .backup_tool import (
     acquire_sqlite_write_lock,
     release_sqlite_write_lock,
-    coordinated_backup_lock,
     coordinated_file_mutation_lock,
     create_backup as create_encrypted_backup,
     decrypt_backup,
@@ -38,7 +37,7 @@ from .config import (
     APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
 )
-from .database import Base, SQLITE_VISIT_ANESTHESIA_GUARD, engine, get_db
+from .database import Base, engine, get_db
 from .models import (
     AnesthesiaObservation, AnesthesiaRecord, Attachment, AuthSession, AuditEvent, CashbookEntry,
     Diagnosis, DiagnosticTest, Expense, FollowUp, Hospitalization, InventoryAdjustment, InventoryBatch,
@@ -137,7 +136,6 @@ async def lifespan(application: FastAPI):
             db.commit()
         with engine.begin() as connection:
             if engine.dialect.name == "sqlite":
-                connection.exec_driver_sql(SQLITE_VISIT_ANESTHESIA_GUARD)
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS cashbook_entries_no_update BEFORE UPDATE ON cashbook_entries BEGIN SELECT RAISE(ABORT, 'cashbook_entries are append-only'); END")
@@ -455,35 +453,27 @@ def verify_backup_route(
     if not _BACKUP_FILENAME_PATTERN.fullmatch(filename):
         raise HTTPException(422, "Invalid backup filename")
     path = BACKUP_DIR / filename
+    if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
+        raise HTTPException(404, "Backup file not found")
     try:
-        # Serialize verification with backup creation and file mutations. The
-        # SQLite request dependency is deliberately exempt for this exact route,
-        # so the audit write below can acquire the request lock after this one
-        # has been released without recursively taking a non-reentrant Lock.
-        with coordinated_backup_lock(DATABASE_URL):
-            if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
-                raise HTTPException(404, "Backup file not found")
-            DATA_DIR.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="vetmed-verify-", dir=DATA_DIR) as temp:
-                manifest = decrypt_backup(path, payload.passphrase, Path(temp))
-                info_path = Path(temp) / "payload" / "backup-info.json"
-                info = json.loads(info_path.read_text(encoding="utf-8"))
-            result = {
-                "valid": True,
-                "created_at": manifest.get("created_at"),
-                "file_count": len(manifest.get("files", [])),
-                "database_engine": info.get("database_engine"),
-                "size_bytes": path.stat().st_size,
-                "sha256": backup_sha256(path),
-            }
-    except HTTPException:
-        raise
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="vetmed-verify-", dir=DATA_DIR) as temp:
+            manifest = decrypt_backup(path, payload.passphrase, Path(temp))
+            info_path = Path(temp) / "payload" / "backup-info.json"
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+        result = {
+            "valid": True,
+            "created_at": manifest.get("created_at"),
+            "file_count": len(manifest.get("files", [])),
+            "database_engine": info.get("database_engine"),
+            "size_bytes": path.stat().st_size,
+            "sha256": backup_sha256(path),
+        }
     except Exception as exc:
         _commit_backup_audit(db, request, user, "BACKUP_VERIFY_FAILED", filename, {"error_type": type(exc).__name__})
         raise HTTPException(422, "Backup verification failed. Check the passphrase and file integrity") from exc
     _commit_backup_audit(db, request, user, "BACKUP_VERIFY", filename, {"sha256": result["sha256"], "file_count": result["file_count"]})
     return result
-
 
 
 def _lock_clinic_profile_for_invoice_snapshot(db: Session) -> None:
@@ -776,9 +766,6 @@ def disable_user(user_id: int, request: Request, user: User = Depends(require_pe
     if target.is_admin and not user.is_primary_admin:
         raise HTTPException(403, "Only the primary administrator can disable another administrator")
     target.is_active = False
-    # Flush the inactive state while holding the user row lock so a concurrent
-    # login observes the disabled account before it can issue a new session.
-    db.flush()
     db.query(AuthSession).filter(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None)).update({"revoked_at": utcnow()})
     log_event(db, request, user, "USER_DISABLED", "user", user_id, old_value=True, new_value=False)
     db.commit()
@@ -3766,10 +3753,6 @@ def update_visit(visit_id: int, payload: VisitCreate, request: Request, user: Us
 @app.delete("/api/visits/{visit_id}")
 def delete_visit(visit_id: int, request: Request, user: User = Depends(require_permission("visits.delete")), db: Session = Depends(get_db)):
     row = ensure_visit_scope(db, user, visit_id)
-    # Lock the parent before checking child rows. PostgreSQL FK checks for
-    # concurrent child inserts take a conflicting key-share lock.
-    if db.get_bind().dialect.name == "postgresql":
-        db.execute(select(Visit.id).where(Visit.id == row.id).with_for_update()).scalar_one()
     linked = sum([
         db.scalar(select(func.count()).select_from(VitalSign).where(VitalSign.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(Diagnosis).where(Diagnosis.visit_id == row.id)) or 0,
@@ -3792,18 +3775,7 @@ def delete_visit(visit_id: int, request: Request, user: User = Depends(require_p
     ) or 0
     if anesthesia_count:
         raise HTTPException(409, "This visit has anesthesia records. Delete them only through the anesthesia workflow with its required permission; the visit has been preserved.")
-    try:
-        _delete_record(db, request, user, row, "visit")
-    except IntegrityError as exc:
-        # Database constraints / the SQLite trigger are the final guard if a
-        # linked row appears after the pre-check. Roll back the audit write too.
-        db.rollback()
-        request.state.audit_event_written = False
-        if db.scalar(select(func.count()).select_from(Invoice).where(Invoice.visit_id == visit_id)):
-            raise HTTPException(409, "This visit has a linked invoice and cannot be deleted.") from exc
-        if db.scalar(select(func.count()).select_from(AnesthesiaRecord).where(AnesthesiaRecord.visit_id == visit_id)):
-            raise HTTPException(409, "This visit has anesthesia records and cannot be deleted.") from exc
-        raise
+    _delete_record(db, request, user, row, "visit")
     return {"ok": True}
 
 @app.put("/api/vitals/{vital_id}")
@@ -4119,37 +4091,28 @@ def _redact_inventory_audit_value(value):
     return value
 
 
-_AUDIT_PATIENT_ENTITY_PERMISSIONS = {
-    "visit": "visits.view",
-    "vital_sign": "vitals.view",
-    "diagnosis": "diagnoses.view",
-    "prescription": "prescriptions.view",
-    "vaccination": "vaccinations.view",
-    "followup": "followups.view",
-    "diagnostic_test": "diagnostics.view",
-    "procedure": "procedures.view",
-    "anesthesia_record": "anesthesia.view",
-    "anesthesia_observation": "anesthesia.view",
-    "hospitalization": "hospitalization.view",
-    "attachment": "attachments.view",
-    "pet_medical_record": "reports.view",
-}
-
-
 def _audit_event_visible_to(row: AuditEvent, permissions: set[str]) -> bool:
-    """Apply the source module and parent patient permissions to audit diffs.
+    """Apply the source module's view permission before exposing audit diffs.
 
     Audit access is not a back door around clinical/financial permissions: old/new
     values can contain the exact private field that a caller is otherwise unable
     to read through the normal API.
     """
-    patient_permission = _AUDIT_PATIENT_ENTITY_PERMISSIONS.get(row.entity_type)
-    if patient_permission is not None:
-        # The audit row can outlive the source record.
-        return "pets.view" in permissions and patient_permission in permissions
     entity_permission = {
         "owner": "owners.view",
         "pet": "pets.view",
+        "visit": "visits.view",
+        "vital_sign": "vitals.view",
+        "diagnosis": "diagnoses.view",
+        "prescription": "prescriptions.view",
+        "vaccination": "vaccinations.view",
+        "followup": "followups.view",
+        "diagnostic_test": "diagnostics.view",
+        "procedure": "procedures.view",
+        "anesthesia_record": "anesthesia.view",
+        "anesthesia_observation": "anesthesia.view",
+        "hospitalization": "hospitalization.view",
+        "attachment": "attachments.view",
         "profile_photo": "attachments.view",
         "invoice": "finance.view",
         "expense": "expenses.view",
@@ -4166,6 +4129,7 @@ def _audit_event_visible_to(row: AuditEvent, permissions: set[str]) -> bool:
         "user": "users.view",
         "session": "users.view",
         "user_profile_photo": "users.view",
+        "pet_medical_record": "reports.view",
     }
     if row.entity_type == "clinic":
         return bool({"clinic.view", "clinic.manage"} & permissions)

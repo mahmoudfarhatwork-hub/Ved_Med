@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import uuid
-import secrets
 from pathlib import Path
 from decimal import Decimal
 from datetime import datetime, timezone
@@ -27,7 +26,7 @@ from app.models import (AuditEvent, Attachment, CashbookEntry, InventoryAdjustme
 from app.security import hash_password
 
 
-PASSPHRASE = secrets.token_urlsafe(32)
+PASSPHRASE = "VetMed-PostgreSQL-CI-Backup-Restore-2026"
 
 
 def require(condition: bool, message: str) -> None:

@@ -9,13 +9,14 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import create_engine, delete, text, update
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 SERVER_SOURCE = Path(__file__).resolve().parents[1] / "apps" / "server"
 sys.path.insert(0, str(SERVER_SOURCE))
 
 from app.models import (
+    AnesthesiaObservation,
     AnesthesiaRecord,
     AuditEvent,
     CashbookEntry,
@@ -162,19 +163,24 @@ def main() -> None:
             session.add(visit)
             session.flush()
 
-            session.add(AnesthesiaRecord(visit_id=visit.id, created_by=user.id))
+            anesthesia = AnesthesiaRecord(visit_id=visit.id, created_by=user.id)
+            session.add(anesthesia)
+            session.flush()
+            observation = AnesthesiaObservation(
+                anesthesia_record_id=anesthesia.id, recorded_by=user.id, spo2_percent=97,
+            )
+            session.add(observation)
             session.flush()
             try:
                 with session.begin_nested():
                     session.execute(delete(Visit).where(Visit.id == visit.id))
-            except DBAPIError as exc:
-                constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            except IntegrityError as exc:
                 require(
-                    constraint == "anesthesia_records_visit_id_fkey",
-                    f"Visit delete failed for an unexpected reason: {exc}",
+                    exc.orig.diag.constraint_name == "anesthesia_records_visit_id_fkey",
+                    "Visit deletion failed for a reason other than its anesthesia record.",
                 )
             else:
-                raise RuntimeError("PostgreSQL accepted direct visit deletion with linked anesthesia.")
+                raise RuntimeError("Visit deletion was accepted despite linked anesthesia.")
 
             vaccination = Vaccination(
                 visit_id=visit.id,
@@ -373,7 +379,8 @@ def main() -> None:
             require(conversion_rejected == 4, f"Expected 4 rejected package-unit definition mutations, received {conversion_rejected}.")
             session.rollback()
 
-        print("PostgreSQL 17 migration: PASS (Alembic head 0015_restrict_anesthesia_visit)")
+        print(f"PostgreSQL 17 migration: PASS (Alembic head {EXPECTED_REVISION})")
+        print("PostgreSQL visit deletion guard: PASS (visit with anesthesia preserved)")
         print("PostgreSQL append-only guards: PASS (16 UPDATE/DELETE attempts rejected across 7 protected ledger tables)")
         print("PostgreSQL package-unit immutability: PASS (3 definition mutations rejected)")
         print("PostgreSQL acceptance: PASS")

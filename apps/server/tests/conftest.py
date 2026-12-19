@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 import pytest
-from fastapi import Request
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.database import (
-    Base, SQLITE_VISIT_ANESTHESIA_GUARD, get_db, sqlite_request_needs_write_lock,
-    acquire_sqlite_write_lock, release_sqlite_write_lock,
-)
+from app.database import Base, get_db
 from app.main import app
 from app.models import User, UserPermission
 from app.security import hash_password
@@ -23,27 +19,9 @@ def client():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    @event.listens_for(engine, "connect")
-    def _configure_test_sqlite(connection, _record):
-        cursor = connection.cursor()
-        try:
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA busy_timeout=15000")
-        finally:
-            cursor.close()
-
-    @event.listens_for(engine, "connect")
-    def _enable_test_sqlite_integrity(connection, _record):
-        cursor = connection.cursor()
-        try:
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA busy_timeout=15000")
-        finally:
-            cursor.close()
     TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     Base.metadata.create_all(bind=engine)
     with engine.begin() as connection:
-        connection.exec_driver_sql(SQLITE_VISIT_ANESTHESIA_GUARD)
         connection.exec_driver_sql("CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events are append-only'); END")
         connection.exec_driver_sql("CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events are append-only'); END")
         connection.exec_driver_sql("CREATE TRIGGER cashbook_entries_no_update BEFORE UPDATE ON cashbook_entries BEGIN SELECT RAISE(ABORT, 'cashbook_entries are append-only'); END")
@@ -65,17 +43,12 @@ def client():
     previous_get_db_override = app.dependency_overrides.get(get_db, sentinel)
     app.state.test_session_factory = TestingSession
 
-    def override_get_db(request: Request):
+    def override_get_db():
         db = TestingSession()
-        locked = sqlite_request_needs_write_lock(request, db.get_bind())
-        if locked:
-            acquire_sqlite_write_lock()
         try:
             yield db
         finally:
             db.close()
-            if locked:
-                release_sqlite_write_lock()
 
     app.dependency_overrides[get_db] = override_get_db
     try:

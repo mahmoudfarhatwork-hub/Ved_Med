@@ -7,22 +7,6 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-def _is_valid_email_shape(value: str) -> bool:
-    """Validate basic email structure in linear time without regex backtracking."""
-    if not value or any(character.isspace() for character in value):
-        return False
-    if value.count("@") != 1:
-        return False
-    local_part, domain = value.split("@", 1)
-    return bool(
-        local_part
-        and domain
-        and "." in domain
-        and not domain.startswith(".")
-        and not domain.endswith(".")
-    )
-
-
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -311,7 +295,7 @@ class OwnerCreate(BaseModel):
         if value is None or not value.strip():
             return None
         value = value.strip()
-        if len(value) > 160 or not _is_valid_email_shape(value):
+        if len(value) > 160 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
             raise ValueError("Invalid email address")
         return value
 
@@ -968,7 +952,7 @@ class ClinicProfileUpdate(BaseModel):
         if value is None or not value.strip():
             return None
         value = value.strip()
-        if not _is_valid_email_shape(value):
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
             raise ValueError("Invalid email address")
         return value
 

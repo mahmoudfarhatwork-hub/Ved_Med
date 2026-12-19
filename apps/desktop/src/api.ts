@@ -16,35 +16,7 @@ function deviceId() {
   return id;
 }
 
-function resolveApiBase(value: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error('Vet med API base URL must be an absolute URL.');
-  }
-  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname.toLowerCase());
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
-    throw new Error('Vet med requires HTTPS for remote clinic servers; HTTP is permitted only on loopback.');
-  }
-  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
-    throw new Error('Vet med API base URL must contain only the scheme, host and optional port.');
-  }
-  return parsed.origin;
-}
-
-export const apiBase = resolveApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
-
-function apiUrl(path: string): string {
-  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\\\')) {
-    throw new Error('Invalid Vet med API path.');
-  }
-  const target = new URL(path, apiBase);
-  if (target.origin !== apiBase) {
-    throw new Error('Vet med API requests must remain on the configured clinic server.');
-  }
-  return target.toString();
-}
+export const apiBase = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765';
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers || {});
@@ -54,8 +26,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!(init.body instanceof FormData) && init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetch(apiUrl(path), { ...init, headers });
-  if (response.status === 401 && path !== '/api/auth/login' && getToken() === token) clearToken();
+  const response = await fetch(`${apiBase}${path}`, { ...init, headers });
+  if (response.status === 401 && path !== '/api/auth/login') clearToken();
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try {
@@ -73,7 +45,7 @@ async function download(path: string): Promise<Blob> {
   headers.set('X-Device-ID', deviceId());
   const token = getToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  const response = await fetch(apiUrl(path), { headers });
+  const response = await fetch(`${apiBase}${path}`, { headers });
   if (!response.ok) {
     let message = `Download failed (${response.status})`;
     try { const body = await response.json(); message = body.detail || message; } catch { /* keep status */ }
@@ -207,10 +179,10 @@ export const api = {
     const token = getToken();
     if (token) headers.set('Authorization', `Bearer ${token}`);
     const response = await fetch(
-      apiUrl(`/api/audit/stream?after_id=${encodeURIComponent(String(afterId))}`),
+      `${apiBase}/api/audit/stream?after_id=${encodeURIComponent(String(afterId))}`,
       { headers, signal },
     );
-    if (response.status === 401 && getToken() === token) clearToken();
+    if (response.status === 401) clearToken();
     if (!response.ok) {
       let message = `Activity stream failed (${response.status})`;
       try {

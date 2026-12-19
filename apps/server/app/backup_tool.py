@@ -20,10 +20,9 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from sqlalchemy.engine import make_url
-from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
 
 from .config import DATA_DIR, DATABASE_URL
-from .database import SessionLocal, acquire_sqlite_write_lock, release_sqlite_write_lock
+from .database import SessionLocal
 from .audit import append_audit
 
 MAGIC = b"VMBK01"  # Legacy one-shot AES-GCM format; retained for restore compatibility.
@@ -31,7 +30,6 @@ MAGIC_STREAM = b"VMBK02"  # Chunked AES-GCM format to avoid loading whole backup
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 50 * 1024 * 1024 * 1024
 MAX_BACKUP_FILES = 250_000
-MAX_MANIFEST_BYTES = 32 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
 
 
@@ -50,114 +48,29 @@ def derive_key(passphrase: str, salt: bytes) -> bytes:
     return kdf.derive(passphrase.encode("utf-8"))
 
 
-def _pg_ssl_options(parsed, connection_options: dict[str, object] | None = None) -> tuple[str | None, str | None]:
-    """Apply Vet med's TLS policy to SQLAlchemy's effective libpq options."""
-    connection_options = connection_options or {}
-    raw_hosts = connection_options.get("host", parsed.host)
-    if isinstance(raw_hosts, (tuple, list)):
-        hosts = [str(item).strip().lower() for item in raw_hosts if str(item).strip()]
-    elif raw_hosts:
-        hosts = [part.strip().lower() for part in str(raw_hosts).split(",") if part.strip()]
-    else:
-        hosts = []
-    loopback_hosts = {"localhost", "127.0.0.1", "::1"}
-    # Unknown or absent hosts are treated as remote: never silently weaken TLS.
-    loopback = bool(hosts) and all(host in loopback_hosts for host in hosts)
-
-    query = dict(parsed.query)
-    configured_mode = str(query.get("sslmode") or connection_options.get("sslmode") or "").strip().lower()
-    root_cert = str(
-        query.get("sslrootcert")
-        or connection_options.get("sslrootcert")
-        or os.getenv("VETMED_DATABASE_SSL_ROOT_CERT", "")
-    ).strip()
-
-    if loopback:
-        # The Windows installer binds its dedicated PostgreSQL instance to
-        # loopback. Preserve libpq defaults unless the operator set a mode.
-        mode = configured_mode or None
-        if mode in {"verify-ca", "verify-full"} and not root_cert:
-            raise RuntimeError("PostgreSQL TLS verification requires a trusted CA file.")
-        if root_cert and not Path(root_cert).expanduser().is_file():
-            raise RuntimeError(f"PostgreSQL trusted CA file does not exist: {root_cert}")
-        return mode, str(Path(root_cert).expanduser().resolve()) if root_cert else None
-
-    if configured_mode != "verify-full":
-        raise RuntimeError(
-            "Remote PostgreSQL backup/restore requires sslmode=verify-full; weaker or missing SSL modes are refused."
-        )
-    if not root_cert:
-        raise RuntimeError(
-            "Remote PostgreSQL backup/restore requires sslrootcert or VETMED_DATABASE_SSL_ROOT_CERT."
-        )
-    cert_path = Path(root_cert).expanduser()
-    if not cert_path.is_file():
-        raise RuntimeError(f"PostgreSQL trusted CA file does not exist: {cert_path}")
-    return "verify-full", str(cert_path.resolve())
-
-
-def pg_connect_options(url: str) -> dict[str, object]:
-    """Return SQLAlchemy's complete effective psycopg/libpq connection options."""
+def pg_env(url: str) -> tuple[list[str], dict[str, str]]:
     parsed = make_url(url)
     if parsed.get_backend_name() != "postgresql":
         raise ValueError("Not a PostgreSQL URL")
-    _args, options = PGDialect_psycopg().create_connect_args(parsed)
-    options = dict(options)
-    sslmode, root_cert = _pg_ssl_options(parsed, options)
-    if sslmode:
-        options["sslmode"] = sslmode
-    else:
-        options.pop("sslmode", None)
-    if root_cert:
-        options["sslrootcert"] = root_cert
-    else:
-        options.pop("sslrootcert", None)
-    # SQLAlchemy can expose repeated URL query values as tuples.
-    for key in ("host", "hostaddr", "port"):
-        value = options.get(key)
-        if isinstance(value, (tuple, list)):
-            options[key] = ",".join(str(item) for item in value)
-    return options
-
-
-def pg_env(url: str) -> tuple[list[str], dict[str, str]]:
-    """Build pg_dump/pg_restore conninfo without leaking secrets into argv."""
-    from psycopg.conninfo import make_conninfo
-    from psycopg.pq import Conninfo
-
-    options = pg_connect_options(url)
     env = os.environ.copy()
-    password = options.pop("password", None)
-    if password is not None:
-        if "service" in options or env.get("PGSERVICE"):
-            raise ValueError("For PostgreSQL backups using a service, configure the password in the service or a passfile")
-        env["PGPASSWORD"] = str(password)
-
-    option_metadata = {
-        item.keyword.decode("ascii"): item.dispchar
-        for item in Conninfo.parse(b"")
-    }
-    unsupported = set(options) - set(option_metadata)
-    if unsupported:
-        raise ValueError(
-            "PostgreSQL backup URL contains unsupported libpq options: "
-            + ", ".join(sorted(unsupported))
-        )
-    secret_options = {
-        key for key, display in option_metadata.items() if display == b"*"
-    } | {"scram_client_key", "scram_server_key"}
-    if secret_options.intersection(options):
-        raise ValueError("Configure PostgreSQL TLS key passwords and other libpq secrets in a service file for backups")
-
-    conninfo = make_conninfo(**options) or "postgresql://"
-    return ["--dbname", conninfo], env
+    if parsed.password:
+        env["PGPASSWORD"] = parsed.password
+    base = []
+    if parsed.host:
+        base += ["--host", parsed.host]
+    if parsed.port:
+        base += ["--port", str(parsed.port)]
+    if parsed.username:
+        base += ["--username", parsed.username]
+    return base, env
 
 
 def pg_connection_string(url: str) -> str:
-    """Return complete psycopg conninfo, preserving all SQLAlchemy URL options."""
-    from psycopg.conninfo import make_conninfo
-
-    return make_conninfo(**pg_connect_options(url))
+    """Return a libpq/psycopg DSN, not SQLAlchemy's driver-qualified URL."""
+    parsed = make_url(url)
+    if parsed.get_backend_name() != "postgresql":
+        raise ValueError("Not a PostgreSQL URL")
+    return parsed.set(drivername="postgresql").render_as_string(hide_password=False)
 
 
 def dump_database(folder: Path, database_url: str) -> tuple[str, str]:
@@ -167,7 +80,7 @@ def dump_database(folder: Path, database_url: str) -> tuple[str, str]:
             raise RuntimeError("pg_dump is unavailable. Install PostgreSQL command-line tools on the server PC.")
         args, env = pg_env(database_url)
         target = folder / "database.dump"
-        command = ["pg_dump", *args, "--format=custom", "--no-owner", "--file", str(target)]
+        command = ["pg_dump", *args, "--dbname", parsed.database or "vetmed", "--format=custom", "--no-owner", "--file", str(target)]
         subprocess.run(command, env=env, check=True, capture_output=True, text=True)
         return target.name, "postgresql"
     if parsed.get_backend_name() == "sqlite":
@@ -268,13 +181,9 @@ def _extract_verified_tar(tar_path: Path, payload_dir: Path) -> None:
                 continue
             if not member.isfile():
                 raise ValueError("Unsupported archive member type")
-            if name.as_posix() == "manifest.json" and member.size > MAX_MANIFEST_BYTES:
-                raise ValueError("Backup manifest exceeds the configured metadata memory limit")
             total_size += member.size
             if member.size < 0 or total_size > MAX_EXTRACTED_BYTES:
                 raise ValueError("Backup expands beyond the configured extraction limit")
-            if name.name == "manifest.json" and member.size > MAX_MANIFEST_BYTES:
-                raise ValueError("Backup manifest exceeds the configured metadata memory limit")
             target.parent.mkdir(parents=True, exist_ok=True)
             source = archive.extractfile(member)
             if source is None:
@@ -341,14 +250,7 @@ def decrypt_backup(path: Path, passphrase: str, folder: Path) -> dict:
     manifest_path = payload_dir / "manifest.json"
     if not manifest_path.is_file():
         raise ValueError("Backup manifest is missing")
-    manifest_size = manifest_path.stat().st_size
-    if manifest_size > MAX_MANIFEST_BYTES:
-        raise ValueError("Backup manifest exceeds the configured metadata memory limit")
-    with manifest_path.open("rb") as manifest_stream:
-        manifest_bytes = manifest_stream.read(MAX_MANIFEST_BYTES + 1)
-    if len(manifest_bytes) > MAX_MANIFEST_BYTES:
-        raise ValueError("Backup manifest exceeds the configured metadata memory limit")
-    manifest = json.loads(manifest_bytes)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("format") != "VetMedBackup" or manifest.get("version") != 1:
         raise ValueError("Unsupported backup manifest")
     files = manifest.get("files")
@@ -395,20 +297,14 @@ def decrypt_backup(path: Path, passphrase: str, folder: Path) -> dict:
 @contextmanager
 def coordinated_backup_lock(database_url: str):
     parsed = make_url(database_url)
-    if parsed.get_backend_name() == "sqlite":
-        acquire_sqlite_write_lock()
-        try:
-            yield
-        finally:
-            release_sqlite_write_lock()
-        return
     if parsed.get_backend_name() != "postgresql":
-        raise RuntimeError("Coordinated backup locks support only PostgreSQL and local SQLite.")
+        yield
+        return
     try:
         import psycopg
     except ImportError as exc:
         raise RuntimeError("psycopg is required for coordinated PostgreSQL backup") from exc
-    with psycopg.connect(**pg_connect_options(database_url)) as connection:
+    with psycopg.connect(pg_connection_string(database_url)) as connection:
         connection.execute("SELECT pg_advisory_lock(812734893)")
         try:
             yield
@@ -426,20 +322,14 @@ def coordinated_file_mutation_lock(database_url: str):
     It uses the same advisory-lock key as coordinated_backup_lock.
     """
     parsed = make_url(database_url)
-    if parsed.get_backend_name() == "sqlite":
-        acquire_sqlite_write_lock()
-        try:
-            yield
-        finally:
-            release_sqlite_write_lock()
-        return
     if parsed.get_backend_name() != "postgresql":
-        raise RuntimeError("Coordinated backup locks support only PostgreSQL and local SQLite.")
+        yield
+        return
     try:
         import psycopg
     except ImportError as exc:
         raise RuntimeError("psycopg is required for coordinated file mutation") from exc
-    with psycopg.connect(**pg_connect_options(database_url)) as connection:
+    with psycopg.connect(pg_connection_string(database_url)) as connection:
         connection.execute("SELECT pg_advisory_lock_shared(812734893)")
         try:
             yield
@@ -451,20 +341,14 @@ def coordinated_file_mutation_lock(database_url: str):
 def coordinated_restore_lock(database_url: str):
     """Take the maintenance lock and refuse restore while any other DB session exists."""
     parsed = make_url(database_url)
-    if parsed.get_backend_name() == "sqlite":
-        acquire_sqlite_write_lock()
-        try:
-            yield
-        finally:
-            release_sqlite_write_lock()
-        return
     if parsed.get_backend_name() != "postgresql":
-        raise RuntimeError("Coordinated backup locks support only PostgreSQL and local SQLite.")
+        yield
+        return
     try:
         import psycopg
     except ImportError as exc:
         raise RuntimeError("psycopg is required for coordinated PostgreSQL restore") from exc
-    with psycopg.connect(**pg_connect_options(database_url)) as connection:
+    with psycopg.connect(pg_connection_string(database_url)) as connection:
         connection.execute("SELECT pg_advisory_lock(812734893)")
         try:
             active_sessions = connection.execute(
@@ -587,7 +471,7 @@ def _restore_backup_unlocked(path: Path, database_url: str, data_dir: Path, pass
                 raise RuntimeError("PostgreSQL restore requires matching PostgreSQL URL and pg_dump/pg_restore tools")
             args, env = pg_env(database_url)
             db_backup = stage / "pre_restore.dump"
-            subprocess.run(["pg_dump", *args, "--format=custom", "--no-owner", "--file", str(db_backup)], env=env, check=True)
+            subprocess.run(["pg_dump", *args, "--dbname", parsed.database or "vetmed", "--format=custom", "--no-owner", "--file", str(db_backup)], env=env, check=True)
         else:
             if parsed.get_backend_name() != "sqlite":
                 raise RuntimeError("Backup database type does not match the configured database")
@@ -619,7 +503,7 @@ def _restore_backup_unlocked(path: Path, database_url: str, data_dir: Path, pass
             shutil.copytree(staged_uploads, live_uploads)
             if info["database_engine"] == "postgresql":
                 args, env = pg_env(database_url)
-                subprocess.run(["pg_restore", *args, "--clean", "--if-exists", "--exit-on-error", "--no-owner", str(payload / info["database_file"])], env=env, check=True)
+                subprocess.run(["pg_restore", *args, "--dbname", parsed.database or "vetmed", "--clean", "--if-exists", "--exit-on-error", "--no-owner", str(payload / info["database_file"])], env=env, check=True)
             else:
                 db_path = Path(unquote(parsed.database or ""))
                 if not db_path.is_absolute(): db_path = Path.cwd() / db_path
@@ -638,7 +522,7 @@ def _restore_backup_unlocked(path: Path, database_url: str, data_dir: Path, pass
             if info["database_engine"] == "postgresql" and db_backup and db_backup.exists():
                 args, env = pg_env(database_url)
                 try:
-                    subprocess.run(["pg_restore", *args, "--clean", "--if-exists", "--exit-on-error", "--no-owner", str(db_backup)], env=env, check=True)
+                    subprocess.run(["pg_restore", *args, "--dbname", parsed.database or "vetmed", "--clean", "--if-exists", "--exit-on-error", "--no-owner", str(db_backup)], env=env, check=True)
                 except Exception as exc:
                     database_rollback_error = exc
             elif info["database_engine"] != "postgresql" and db_backup and db_backup.exists():

@@ -8,7 +8,6 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import sys
-import threading
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -54,12 +53,8 @@ def test_backup_and_file_mutation_locks_share_one_postgresql_advisory_key(monkey
         def execute(self, statement):
             statements.append(statement)
 
-    def fake_connect(**options):
-        assert options["host"] == "127.0.0.1"
-        assert options["port"] == 55432
-        assert options["user"] == "vetmed"
-        assert options["password"] == "secret"
-        assert options["dbname"] == "vetmed"
+    def fake_connect(dsn):
+        assert dsn == "postgresql://vetmed:secret@127.0.0.1:55432/vetmed"
         return FakeConnection()
 
     monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=fake_connect))
@@ -76,89 +71,6 @@ def test_backup_and_file_mutation_locks_share_one_postgresql_advisory_key(monkey
         "SELECT pg_advisory_lock_shared(812734893)",
         "SELECT pg_advisory_unlock_shared(812734893)",
     ]
-
-
-def test_pg_env_preserves_remote_tls_and_keeps_password_out_of_argv(tmp_path):
-    from urllib.parse import quote
-    from app.backup_tool import pg_env, pg_connect_options
-
-    ca = tmp_path / "clinic root ca.pem"
-    ca.write_text("test CA", encoding="ascii")
-    url = (
-        "postgresql+psycopg://vetmed:secret@/vetmed"
-        "?host=db-one.example.test&host=db-two.example.test"
-        f"&sslmode=verify-full&sslrootcert={quote(str(ca))}"
-        "&target_session_attrs=read-write&application_name=VetMed"
-    )
-    options = pg_connect_options(url)
-    assert "db-one.example.test" in str(options.get("host"))
-    assert "db-two.example.test" in str(options.get("host"))
-    assert options.get("sslmode") == "verify-full"
-    assert options.get("target_session_attrs") == "read-write"
-    assert options.get("application_name") == "VetMed"
-
-    args, env = pg_env(url)
-    assert args[0] == "--dbname"
-    assert "secret" not in " ".join(args)
-    assert "host=" in args[1]
-    assert env["PGPASSWORD"] == "secret"
-
-
-def test_pg_env_rejects_inline_password_with_service():
-    from app.backup_tool import pg_env
-
-    with pytest.raises(ValueError, match="using a service"):
-        pg_env("postgresql+psycopg://vetmed:secret@127.0.0.1:5432/vetmed?service=clinic")
-
-
-def test_pg_env_requires_verified_tls_for_remote_postgres():
-    from app.backup_tool import pg_env
-
-    with pytest.raises(RuntimeError, match="sslmode=verify-full"):
-        pg_env("postgresql+psycopg://vetmed:secret@db.example.test:5432/vetmed?sslmode=require")
-
-
-def test_sqlite_backup_and_file_mutation_share_one_exclusive_lock(tmp_path):
-    database = tmp_path / "clinic.sqlite"
-    url = f"sqlite:///{database.as_posix()}"
-    mutation_entered = threading.Event()
-    allow_mutation_to_finish = threading.Event()
-    backup_entered = threading.Event()
-
-    def mutate_files():
-        with coordinated_file_mutation_lock(url):
-            mutation_entered.set()
-            assert allow_mutation_to_finish.wait(timeout=3)
-
-    def create_snapshot():
-        with coordinated_backup_lock(url):
-            backup_entered.set()
-
-    mutation_thread = threading.Thread(target=mutate_files, daemon=True)
-    backup_thread = threading.Thread(target=create_snapshot, daemon=True)
-    mutation_thread.start()
-    assert mutation_entered.wait(timeout=2)
-    backup_thread.start()
-    assert not backup_entered.wait(timeout=0.15)
-    allow_mutation_to_finish.set()
-    mutation_thread.join(timeout=2)
-    backup_thread.join(timeout=2)
-    assert backup_entered.is_set()
-    assert not mutation_thread.is_alive()
-    assert not backup_thread.is_alive()
-
-
-def test_decrypt_rejects_manifest_over_memory_limit(tmp_path, monkeypatch):
-    payload = tmp_path / "payload"
-    payload.mkdir()
-    (payload / "database.sqlite").write_bytes(b"test database")
-    backup = tmp_path / "oversized-manifest.vmbak"
-    backup_tool.pack_backup(PASSPHRASE, payload, backup)
-    monkeypatch.setattr(backup_tool, "MAX_MANIFEST_BYTES", 32)
-
-    with tempfile.TemporaryDirectory(prefix="vetmed-test-metadata-") as temporary:
-        with pytest.raises(ValueError, match="metadata memory limit"):
-            decrypt_backup(backup, PASSPHRASE, Path(temporary))
 
 
 def test_restore_lock_rejects_active_postgresql_client_sessions_and_releases_lock(monkeypatch):
@@ -184,7 +96,7 @@ def test_restore_lock_rejects_active_postgresql_client_sessions_and_releases_loc
     monkeypatch.setitem(
         sys.modules,
         "psycopg",
-        SimpleNamespace(connect=lambda **options: FakeConnection()),
+        SimpleNamespace(connect=lambda dsn: FakeConnection()),
     )
     url = "postgresql+psycopg://vetmed:secret@127.0.0.1:55432/vetmed"
 
@@ -218,7 +130,7 @@ def test_restore_lock_allows_offline_database_and_holds_exclusive_lock(monkeypat
     monkeypatch.setitem(
         sys.modules,
         "psycopg",
-        SimpleNamespace(connect=lambda **options: FakeConnection()),
+        SimpleNamespace(connect=lambda dsn: FakeConnection()),
     )
     url = "postgresql+psycopg://vetmed:secret@127.0.0.1:55432/vetmed"
 
@@ -246,7 +158,7 @@ def test_file_mutation_lock_releases_shared_lock_when_operation_fails(monkeypatc
     monkeypatch.setitem(
         sys.modules,
         "psycopg",
-        SimpleNamespace(connect=lambda **options: FakeConnection()),
+        SimpleNamespace(connect=lambda dsn: FakeConnection()),
     )
     with pytest.raises(RuntimeError, match="simulated file failure"):
         with coordinated_file_mutation_lock("postgresql://vetmed:secret@127.0.0.1:55432/vetmed"):

@@ -62,9 +62,6 @@ try { $ApiUri = [uri]$ApiBaseUrl } catch { throw "Invalid API URL: $ApiBaseUrl" 
 if (!$ApiUri.IsAbsoluteUri -or $ApiUri.Scheme -notin @('http', 'https')) {
     throw 'ApiBaseUrl must be an absolute HTTP(S) origin, for example https://vetmed.local:8765.'
 }
-if ($ApiUri.Scheme -eq 'http' -and !$ApiUri.IsLoopback) {
-    throw 'Remote clinic API endpoints must use HTTPS. Plain HTTP is permitted only for loopback development.'
-}
 if ($ApiUri.UserInfo -or $ApiUri.Query -or $ApiUri.Fragment -or $ApiUri.AbsolutePath -ne '/') {
     throw 'ApiBaseUrl must contain only scheme, hostname and optional port; paths, credentials, queries and fragments are not accepted.'
 }
@@ -113,12 +110,6 @@ try {
 
     if (!(Test-Path 'package-lock.json')) { throw 'Dependency step did not produce package-lock.json.' }
     if (!(Test-Path 'dist\index.html')) { throw 'Vite did not produce dist/index.html.' }
-
-    # Bundle the local API, migrations, TLS and setup scripts into the NSIS package.
-    $PrepareServerBundle = Join-Path $PSScriptRoot 'prepare-server-bundle.ps1'
-    if (!(Test-Path $PrepareServerBundle)) { throw "Server bundle preparation script is missing: $PrepareServerBundle" }
-    & $PrepareServerBundle
-    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the self-contained local server payload for the NSIS installer.' }
 
     Invoke-Native 'npm' @('run', 'tauri', '--', 'build', '--bundles', 'nsis', '--config', $TempConfig) 'Tauri Windows build failed'
 

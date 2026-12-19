@@ -10,14 +10,15 @@ from io import BytesIO
 import re
 import uuid
 from contextlib import asynccontextmanager
-from functools import wraps
 from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import and_, case, func, inspect, or_, select, text as sql_text
 from sqlalchemy.exc import IntegrityError
@@ -25,20 +26,12 @@ from sqlalchemy.orm import Session, joinedload
 from .database import SessionLocal
 
 from .audit import append_audit, verify_audit_chain
-from .backup_tool import (
-    acquire_sqlite_write_lock,
-    release_sqlite_write_lock,
-    coordinated_backup_lock,
-    coordinated_file_mutation_lock,
-    create_backup as create_encrypted_backup,
-    decrypt_backup,
-    sha256 as backup_sha256,
-)
+from .backup_tool import create_backup as create_encrypted_backup, decrypt_backup, sha256 as backup_sha256
 from .config import (
-    APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
+    APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
 )
-from .database import Base, SQLITE_VISIT_ANESTHESIA_GUARD, engine, get_db
+from .database import Base, engine, get_db
 from .models import (
     AnesthesiaObservation, AnesthesiaRecord, Attachment, AuthSession, AuditEvent, CashbookEntry,
     Diagnosis, DiagnosticTest, Expense, FollowUp, Hospitalization, InventoryAdjustment, InventoryBatch,
@@ -53,12 +46,15 @@ from .schemas import (
     PetOut, PermissionIn, PrescriptionIn, ProcedureIn, RefundIn, UserCreate, UserOut,
     VaccinationIn, VisitCreate, VisitOut, VitalIn,
 )
-from .schema_guard import assert_database_schema_current
 from .security import (
     get_current_user, hash_password, issue_session, login_throttled,
-    record_login_attempt, require_permission, token_digest, verify_password, _utc_datetime,
+    record_login_attempt, require_permission, token_digest, verify_password,
 )
 from .models import utcnow
+from .storage import (
+    ATTACHMENTS_BUCKET, PROFILE_PHOTOS_BUCKET, USER_PROFILE_PHOTOS_BUCKET,
+    StorageError, StorageObjectNotFound, get_storage_backend,
+)
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
@@ -137,7 +133,6 @@ async def lifespan(application: FastAPI):
             db.commit()
         with engine.begin() as connection:
             if engine.dialect.name == "sqlite":
-                connection.exec_driver_sql(SQLITE_VISIT_ANESTHESIA_GUARD)
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS cashbook_entries_no_update BEFORE UPDATE ON cashbook_entries BEGIN SELECT RAISE(ABORT, 'cashbook_entries are append-only'); END")
@@ -146,7 +141,7 @@ async def lifespan(application: FastAPI):
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS stock_movements_no_delete BEFORE DELETE ON stock_movements BEGIN SELECT RAISE(ABORT, 'stock_movements are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_update BEFORE UPDATE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_delete BEFORE DELETE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
-    if not BOOTSTRAP_TOKEN_FILE.exists():
+    if not BOOTSTRAP_TOKEN and not BOOTSTRAP_TOKEN_FILE.exists():
         token = secrets.token_urlsafe(36)
         BOOTSTRAP_TOKEN_FILE.write_text(token, encoding="utf-8")
         try:
@@ -335,27 +330,43 @@ def health():
 
 @app.get("/health/ready")
 def readiness():
-    """Readiness probe: verify the configured database and local file store."""
+    """Readiness probe: verify the configured database and selected file store."""
     session_factory = getattr(app.state, "test_session_factory", SessionLocal)
     try:
         with session_factory() as db:
             db.execute(sql_text("SELECT 1"))
-            if APP_ENV == "production":
-                server_root = Path(__file__).resolve().parents[1]
-                assert_database_schema_current(db.connection(), server_root)
-        uploads = DATA_DIR / "uploads"
-        uploads.mkdir(parents=True, exist_ok=True)
-        if not uploads.is_dir() or not os.access(uploads, os.W_OK):
-            raise OSError("Local upload store is not writable")
+        storage = get_storage_backend()
+        storage.check_health()
     except Exception:
-        raise HTTPException(503, "Vet med is not ready: database, schema or file storage unavailable")
-    return {"status": "ready", "service": "vetmed-api", "version": app.version, "database": "reachable", "storage": "writable"}
+        raise HTTPException(503, "Vet med is not ready: database or file storage unavailable")
+    storage_status = "writable" if storage.is_local else "connected"
+    return {
+        "status": "ready", "service": "vetmed-api", "version": app.version,
+        "database": "reachable", "storage": storage_status,
+        "storage_backend": storage.backend_name,
+    }
 
 
 _BACKUP_FILENAME_PATTERN = re.compile(r"VetMed_[0-9]{8}_[0-9]{6}_[0-9]{6}\.vmbak\Z")
 
 
+def _cloud_backup_is_supported() -> bool:
+    """Current encrypted backup format includes the local files directory only."""
+    try:
+        return get_storage_backend().is_local
+    except StorageError:
+        return False
+
+
 def _require_backup_storage(*, require_write: bool = True) -> None:
+    # The current VMBK backup format packages DATA_DIR files alongside the DB.
+    # It does not export Supabase Storage objects, so Cloud backup must fail closed
+    # until the cloud backup/restore bundle is implemented and independently verified.
+    if not _cloud_backup_is_supported():
+        raise HTTPException(
+            503,
+            "Cloud backups are temporarily disabled until database and private Storage objects are backed up together",
+        )
     # Never fall back to the application data disk when an external target is
     # missing. A disconnected USB target must fail closed rather than silently
     # creating a second copy on the same system disk.
@@ -378,7 +389,8 @@ def _require_backup_storage(*, require_write: bool = True) -> None:
 
 @app.get("/api/backups")
 def list_backups(user: User = Depends(require_permission("backups.view"))):
-    configured = BACKUP_DIR_CONFIGURED
+    backup_supported = _cloud_backup_is_supported()
+    configured = BACKUP_DIR_CONFIGURED and backup_supported
     available = configured and BACKUP_DIR.is_dir() and os.access(BACKUP_DIR, os.R_OK)
     writable = available and os.access(BACKUP_DIR, os.W_OK)
     if available and APP_ENV == "production":
@@ -402,27 +414,12 @@ def list_backups(user: User = Depends(require_permission("backups.view"))):
         items.sort(key=lambda item: item["modified_at"], reverse=True)
     return {
         "configured": configured,
+        "backup_supported": backup_supported,
         "destination": str(BACKUP_DIR) if configured else None,
         "directory_available": available,
         "directory_writable": writable,
         "items": items,
     }
-
-
-def _commit_backup_audit(db: Session, request: Request, user: User, action: str,
-                        entity_id: str | None = None, new_value=None) -> None:
-    # Backup creation itself holds the shared SQLite lock while it snapshots the
-    # database and uploads. Reacquire it for the audit transaction after that
-    # snapshot lock is released, so the chain append is serialized with all API writes.
-    sqlite_locked = DATABASE_URL.startswith("sqlite")
-    if sqlite_locked:
-        acquire_sqlite_write_lock()
-    try:
-        log_event(db, request, user, action, "backup", entity_id, new_value=new_value)
-        db.commit()
-    finally:
-        if sqlite_locked:
-            release_sqlite_write_lock()
 
 
 @app.post("/api/backups")
@@ -436,10 +433,12 @@ def create_backup_route(
     try:
         output = create_encrypted_backup(BACKUP_DIR, DATABASE_URL, DATA_DIR, payload.passphrase)
     except Exception as exc:
-        _commit_backup_audit(db, request, user, "BACKUP_CREATE_FAILED", new_value={"error_type": type(exc).__name__})
+        log_event(db, request, user, "BACKUP_CREATE_FAILED", "backup", new_value={"error_type": type(exc).__name__})
+        db.commit()
         raise HTTPException(503, "Backup creation failed. Check the server configuration and keep the clinic database unchanged") from exc
     details = {"size_bytes": output.stat().st_size, "sha256": backup_sha256(output)}
-    _commit_backup_audit(db, request, user, "BACKUP_CREATE", output.name, details)
+    log_event(db, request, user, "BACKUP_CREATE", "backup", output.name, new_value=details)
+    db.commit()
     return {"filename": output.name, **details, "modified_at": datetime.fromtimestamp(output.stat().st_mtime, timezone.utc)}
 
 
@@ -455,35 +454,28 @@ def verify_backup_route(
     if not _BACKUP_FILENAME_PATTERN.fullmatch(filename):
         raise HTTPException(422, "Invalid backup filename")
     path = BACKUP_DIR / filename
+    if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
+        raise HTTPException(404, "Backup file not found")
     try:
-        # Serialize verification with backup creation and file mutations. The
-        # SQLite request dependency is deliberately exempt for this exact route,
-        # so the audit write below can acquire the request lock after this one
-        # has been released without recursively taking a non-reentrant Lock.
-        with coordinated_backup_lock(DATABASE_URL):
-            if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
-                raise HTTPException(404, "Backup file not found")
-            DATA_DIR.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="vetmed-verify-", dir=DATA_DIR) as temp:
-                manifest = decrypt_backup(path, payload.passphrase, Path(temp))
-                info_path = Path(temp) / "payload" / "backup-info.json"
-                info = json.loads(info_path.read_text(encoding="utf-8"))
-            result = {
-                "valid": True,
-                "created_at": manifest.get("created_at"),
-                "file_count": len(manifest.get("files", [])),
-                "database_engine": info.get("database_engine"),
-                "size_bytes": path.stat().st_size,
-                "sha256": backup_sha256(path),
-            }
-    except HTTPException:
-        raise
+        with tempfile.TemporaryDirectory(prefix="vetmed-verify-") as temp:
+            manifest = decrypt_backup(path, payload.passphrase, Path(temp))
+            info_path = Path(temp) / "payload" / "backup-info.json"
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+        result = {
+            "valid": True,
+            "created_at": manifest.get("created_at"),
+            "file_count": len(manifest.get("files", [])),
+            "database_engine": info.get("database_engine"),
+            "size_bytes": path.stat().st_size,
+            "sha256": backup_sha256(path),
+        }
     except Exception as exc:
-        _commit_backup_audit(db, request, user, "BACKUP_VERIFY_FAILED", filename, {"error_type": type(exc).__name__})
+        log_event(db, request, user, "BACKUP_VERIFY_FAILED", "backup", filename, new_value={"error_type": type(exc).__name__})
+        db.commit()
         raise HTTPException(422, "Backup verification failed. Check the passphrase and file integrity") from exc
-    _commit_backup_audit(db, request, user, "BACKUP_VERIFY", filename, {"sha256": result["sha256"], "file_count": result["file_count"]})
+    log_event(db, request, user, "BACKUP_VERIFY", "backup", filename, new_value={"sha256": result["sha256"], "file_count": result["file_count"]})
+    db.commit()
     return result
-
 
 
 def _lock_clinic_profile_for_invoice_snapshot(db: Session) -> None:
@@ -575,18 +567,23 @@ def update_clinic_info(
 @app.post("/api/bootstrap", response_model=UserOut)
 def bootstrap(payload: BootstrapIn, request: Request, db: Session = Depends(get_db)):
     host = request.client.host if request.client else ""
-    if host not in {"127.0.0.1", "::1", "testclient"}:
-        raise HTTPException(403, "Bootstrap is restricted to loopback")
-    # Serialize the one-time bootstrap check on PostgreSQL so two local setup
-    # attempts cannot race and create two initial administrators.
+    is_loopback = host in {"127.0.0.1", "::1", "testclient"}
+    remote_bootstrap_enabled = APP_ENV == "production" and bool(BOOTSTRAP_TOKEN)
+    if not is_loopback and not remote_bootstrap_enabled:
+        raise HTTPException(403, "Bootstrap is restricted to loopback unless a production bootstrap secret is configured")
+    # Serialize the one-time bootstrap check on PostgreSQL so two setup attempts
+    # cannot race and create two initial administrators, including in cloud mode.
     if db.get_bind().dialect.name == "postgresql":
         db.execute(sql_text("SELECT pg_advisory_xact_lock(812734892)"))
     if db.scalar(select(func.count()).select_from(User)):
         raise HTTPException(409, "Initial administrator already exists")
-    try:
-        expected = BOOTSTRAP_TOKEN_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
-        raise HTTPException(503, "Bootstrap token unavailable")
+    if BOOTSTRAP_TOKEN:
+        expected = BOOTSTRAP_TOKEN
+    else:
+        try:
+            expected = BOOTSTRAP_TOKEN_FILE.read_text(encoding="utf-8").strip()
+        except OSError:
+            raise HTTPException(503, "Bootstrap token unavailable")
     if not secrets.compare_digest(payload.token, expected):
         raise HTTPException(403, "Invalid bootstrap token")
     user = User(username=payload.username.strip(), full_name=payload.full_name.strip(), password_hash=hash_password(payload.password), is_admin=True, is_primary_admin=True, must_change_password=False)
@@ -594,8 +591,11 @@ def bootstrap(payload: BootstrapIn, request: Request, db: Session = Depends(get_
     db.flush()
     log_event(db, request, user, "BOOTSTRAP_ADMIN", "user", user.id, new_value={"username": user.username})
     db.commit()
-    # Delete the token only after the administrator transaction has committed.
-    BOOTSTRAP_TOKEN_FILE.unlink(missing_ok=True)
+    # File-backed local tokens are removed only after the administrator transaction
+    # commits. A cloud environment token cannot be erased from process env, but the
+    # database's one-time-user guard makes every later bootstrap attempt fail.
+    if not BOOTSTRAP_TOKEN:
+        BOOTSTRAP_TOKEN_FILE.unlink(missing_ok=True)
     return user
 
 
@@ -607,7 +607,7 @@ def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
         record_login_attempt(db, username, ip, False)
         db.commit()
         raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
-    user = db.scalar(select(User).where(func.lower(User.username) == username.lower()).with_for_update().execution_options(populate_existing=True))
+    user = db.scalar(select(User).where(func.lower(User.username) == username.lower()))
     ok = bool(user and user.is_active and verify_password(user.password_hash, payload.password))
     record_login_attempt(db, username, ip, ok)
     if not ok:
@@ -628,31 +628,13 @@ def change_password(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    # Serialize password rotation against new logins. On PostgreSQL the row lock
-    # prevents a login that verified the old hash from committing a fresh session
-    # after this transaction revokes every previous session.
-    user = db.scalar(
-        select(User).where(User.id == user.id).with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    if not user or not user.is_active:
-        raise HTTPException(401, "Account is no longer active")
     if not verify_password(user.password_hash, payload.current_password):
         raise HTTPException(400, "Current password is incorrect")
     if payload.current_password == payload.new_password:
         raise HTTPException(422, "New password must be different from the current password")
 
     was_required = user.must_change_password
-    request_session = request.state.session
-    current_session = db.scalar(
-        select(AuthSession).where(
-            AuthSession.id == request_session.id,
-            AuthSession.user_id == user.id,
-            AuthSession.revoked_at.is_(None),
-        ).with_for_update().execution_options(populate_existing=True)
-    )
-    if current_session is None:
-        raise HTTPException(401, "Session expired or revoked")
+    current_session = request.state.session
     user.password_hash = hash_password(payload.new_password)
     user.must_change_password = False
     db.query(AuthSession).filter(
@@ -776,9 +758,6 @@ def disable_user(user_id: int, request: Request, user: User = Depends(require_pe
     if target.is_admin and not user.is_primary_admin:
         raise HTTPException(403, "Only the primary administrator can disable another administrator")
     target.is_active = False
-    # Flush the inactive state while holding the user row lock so a concurrent
-    # login observes the disabled account before it can issue a new session.
-    db.flush()
     db.query(AuthSession).filter(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None)).update({"revoked_at": utcnow()})
     log_event(db, request, user, "USER_DISABLED", "user", user_id, old_value=True, new_value=False)
     db.commit()
@@ -792,10 +771,7 @@ def reset_user_password(user_id: int, payload: dict, request: Request, user: Use
     password = payload.get("new_password") if isinstance(payload, dict) else None
     if not isinstance(password, str) or len(password) < 12 or len(password) > 256:
         raise HTTPException(422, "New password must contain 12 to 256 characters")
-    target = db.scalar(
-        select(User).where(User.id == user_id).with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    target = db.get(User, user_id)
     if not target:
         raise HTTPException(404, "User not found")
     if target.is_primary_admin:
@@ -1213,175 +1189,12 @@ def list_invoices(owner_id: int | None = None, user: User = Depends(require_perm
 
 @app.post("/api/finance/invoices")
 def create_invoice(payload: InvoiceCreate, request: Request, user: User = Depends(require_permission("finance.create")), db: Session = Depends(get_db)):
-    fingerprint_payload = payload.model_dump(mode="json", exclude={"idempotency_key"})
-    request_fingerprint = hashlib.sha256(
-        json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
-
-    def response_for(existing: Invoice):
-        return {
-            "id": existing.id, "invoice_code": existing.invoice_code,
-            "subtotal": str(existing.subtotal), "discount": str(existing.discount),
-            "total": str(existing.total), "currency": existing.currency,
-            "status": existing.status, "duplicate_request": True,
-        }
-
-    def recover_integrity_conflict(exc: IntegrityError):
-        db.rollback()
-        if payload.idempotency_key:
-            existing = db.scalar(
-                select(Invoice).where(Invoice.idempotency_key == payload.idempotency_key)
-            )
-            if existing:
-                if existing.request_fingerprint != request_fingerprint:
-                    raise HTTPException(
-                        409, "This idempotency key was already used for a different invoice request"
-                    ) from exc
-                return response_for(existing)
-        raise HTTPException(
-            409,
-            "Invoice creation or stock posting conflicted with another transaction; no partial stock change was committed",
-        ) from exc
-
-    if payload.idempotency_key:
-        existing = db.scalar(select(Invoice).where(Invoice.idempotency_key == payload.idempotency_key))
-        if existing:
-            if existing.request_fingerprint != request_fingerprint:
-                raise HTTPException(409, "This idempotency key was already used for a different invoice request")
-            return response_for(existing)
-
     visit = db.get(Visit, payload.visit_id)
     if not visit:
         raise HTTPException(404, "Visit not found")
     pet = db.get(Pet, visit.pet_id)
     if not pet or not db.get(Owner, pet.owner_id):
         raise HTTPException(409, "Invoice parent records are unavailable")
-
-    stock_lines = [line for line in payload.items if line.inventory_item_id is not None]
-    prepared_stock_lines = []
-    if stock_lines:
-        if not user.is_admin and not _has_permission(db, user.id, "inventory.create"):
-            request.state.denied_permission = "inventory.create"
-            raise HTTPException(403, "Inventory create permission is required to post stock from an invoice")
-
-        item_ids = sorted({line.inventory_item_id for line in stock_lines})
-        item_rows = db.scalars(
-            select(InventoryItem)
-            .where(InventoryItem.id.in_(item_ids))
-            .order_by(InventoryItem.id)
-            .with_for_update()
-        ).all()
-        items_by_id = {item.id: item for item in item_rows}
-        # A concurrent request with the same idempotency key may have committed
-        # while this request waited for the inventory-item row lock. Re-check
-        # after acquiring that lock and before stock availability checks, so a
-        # retry can return the original invoice even when its sale exhausted stock.
-        if payload.idempotency_key:
-            concurrent_existing = db.scalar(
-                select(Invoice).where(Invoice.idempotency_key == payload.idempotency_key)
-            )
-            if concurrent_existing:
-                if concurrent_existing.request_fingerprint != request_fingerprint:
-                    raise HTTPException(
-                        409, "This idempotency key was already used for a different invoice request"
-                    )
-                return response_for(concurrent_existing)
-        if len(items_by_id) != len(item_ids) or any(not item.is_active for item in item_rows):
-            raise HTTPException(422, "Every stock-linked invoice line must reference an active inventory item")
-
-        conversion_ids = sorted({
-            line.unit_conversion_id for line in stock_lines if line.unit_conversion_id is not None
-        })
-        conversions_by_id = {}
-        if conversion_ids:
-            conversion_rows = db.scalars(
-                select(InventoryUnitConversion)
-                .where(InventoryUnitConversion.id.in_(conversion_ids))
-                .order_by(InventoryUnitConversion.id)
-                .with_for_update()
-            ).all()
-            conversions_by_id = {row.id: row for row in conversion_rows}
-            if len(conversions_by_id) != len(conversion_ids):
-                raise HTTPException(422, "One or more selected sales units no longer exist")
-
-        required_by_item: dict[int, Decimal] = {}
-        for line in stock_lines:
-            item = items_by_id[line.inventory_item_id]
-            conversion = conversions_by_id.get(line.unit_conversion_id) if line.unit_conversion_id is not None else None
-            if line.unit_conversion_id is not None:
-                if conversion is None or conversion.inventory_item_id != item.id or not conversion.is_active:
-                    raise HTTPException(422, f"Selected sales unit is inactive or does not belong to {item.name}")
-                unit_label = conversion.unit_label
-                factor = Decimal(conversion.base_units_per_package)
-            else:
-                unit_label = item.stock_unit
-                factor = Decimal("1.000000")
-
-            raw_base_quantity = line.quantity * factor
-            base_quantity = stock_quantity(raw_base_quantity)
-            if base_quantity <= 0 or base_quantity != raw_base_quantity:
-                raise HTTPException(
-                    422,
-                    f"Invoice quantity for {item.name} does not convert exactly to the supported 0.001 {item.stock_unit} precision",
-                )
-            if base_quantity > Decimal("999999999.999"):
-                raise HTTPException(422, f"Invoice stock quantity exceeds the supported precision for {item.name}")
-            required_by_item[item.id] = required_by_item.get(item.id, Decimal("0.000")) + base_quantity
-            prepared_stock_lines.append({
-                "line": line, "item": item, "conversion": conversion,
-                "unit_label": unit_label, "factor": factor, "base_quantity": base_quantity,
-            })
-
-        today = clinic_today()
-        valid_expiry = or_(
-            and_(
-                InventoryItem.category.in_(("medication", "vaccine")),
-                InventoryBatch.expiry_date.is_not(None),
-                InventoryBatch.expiry_date >= today,
-            ),
-            and_(
-                InventoryItem.category.not_in(("medication", "vaccine")),
-                or_(InventoryBatch.expiry_date.is_(None), InventoryBatch.expiry_date >= today),
-            ),
-        )
-        locked_batches = db.scalars(
-            select(InventoryBatch)
-            .join(InventoryItem, InventoryItem.id == InventoryBatch.item_id)
-            .where(
-                InventoryBatch.item_id.in_(item_ids),
-                InventoryBatch.remaining_quantity > 0,
-                valid_expiry,
-            )
-            .order_by(
-                InventoryBatch.item_id.asc(),
-                case((InventoryBatch.expiry_date.is_(None), 1), else_=0),
-                InventoryBatch.expiry_date.asc(),
-                InventoryBatch.received_at.asc(),
-                InventoryBatch.id.asc(),
-            )
-            .with_for_update(of=InventoryBatch)
-        ).all()
-        batches_by_item: dict[int, list[InventoryBatch]] = {item_id: [] for item_id in item_ids}
-        remaining_by_batch: dict[int, Decimal] = {}
-        for batch in locked_batches:
-            batches_by_item[batch.item_id].append(batch)
-            remaining_by_batch[batch.id] = stock_quantity(Decimal(batch.remaining_quantity))
-
-        for item_id, required in required_by_item.items():
-            available = sum(
-                (remaining_by_batch[batch.id] for batch in batches_by_item[item_id]),
-                Decimal("0.000"),
-            )
-            if available < required:
-                item = items_by_id[item_id]
-                raise HTTPException(
-                    409,
-                    f"Insufficient eligible stock for {item.name}: requested {required} {item.stock_unit}, available {available} {item.stock_unit}",
-                )
-        for prepared in prepared_stock_lines:
-            prepared["batches"] = batches_by_item[prepared["item"].id]
-            prepared["remaining_by_batch"] = remaining_by_batch
-
     subtotal = money(sum((money(item.quantity * item.unit_price) for item in payload.items), Decimal("0")))
     discount = money(payload.discount)
     if discount > subtotal:
@@ -1390,129 +1203,21 @@ def create_invoice(payload: InvoiceCreate, request: Request, user: User = Depend
     _lock_clinic_profile_for_invoice_snapshot(db)
     clinic_snapshot = _clinic_profile_payload(db)
     invoice = Invoice(
-        invoice_code=next_code(db, Invoice, "invoice_code", "INV"),
-        visit_id=visit.id, owner_id=pet.owner_id,
-        idempotency_key=payload.idempotency_key,
-        request_fingerprint=request_fingerprint if payload.idempotency_key else None,
-        subtotal=subtotal, discount=discount, total=total,
+        invoice_code=next_code(db, Invoice, "invoice_code", "INV"), visit_id=visit.id,
+        owner_id=pet.owner_id, subtotal=subtotal, discount=discount, total=total,
         currency=clinic_snapshot["currency"], clinic_name=clinic_snapshot["name"],
         clinic_phone=clinic_snapshot["phone"], clinic_email=clinic_snapshot["email"],
         clinic_address=clinic_snapshot["address"], clinic_license_number=clinic_snapshot["license_number"],
         status="unpaid",
     )
     db.add(invoice)
-    try:
-        db.flush()
-    except IntegrityError as exc:
-        return recover_integrity_conflict(exc)
+    db.flush()
     finalize_code(invoice, "invoice_code", "INV")
-
-    prepared_by_line = {id(entry["line"]): entry for entry in prepared_stock_lines}
-    stock_result = []
-    for line in payload.items:
-        prepared = prepared_by_line.get(id(line))
-        inventory_item = prepared["item"] if prepared else None
-        conversion = prepared["conversion"] if prepared else None
-        invoice_item = InvoiceItem(
-            invoice_id=invoice.id,
-            description=line.description,
-            quantity=line.quantity,
-            unit_price=line.unit_price,
-            line_total=money(line.quantity * line.unit_price),
-            inventory_item_id=inventory_item.id if inventory_item else None,
-            unit_conversion_id=conversion.id if conversion else None,
-            inventory_sku_snapshot=inventory_item.sku if inventory_item else None,
-            inventory_name_snapshot=inventory_item.name if inventory_item else None,
-            inventory_unit_label=prepared["unit_label"] if prepared else None,
-            base_units_per_sale_unit=prepared["factor"] if prepared else None,
-        )
-        db.add(invoice_item)
-        try:
-            db.flush()
-        except IntegrityError as exc:
-            return recover_integrity_conflict(exc)
-
-        if not prepared:
-            continue
-
-        dispense = InventoryDispense(
-            invoice_item_id=invoice_item.id,
-            inventory_item_id=inventory_item.id,
-            dispensed_quantity=prepared["base_quantity"],
-            created_by=user.id,
-        )
-        db.add(dispense)
-        try:
-            db.flush()
-        except IntegrityError as exc:
-            return recover_integrity_conflict(exc)
-
-        remaining = prepared["base_quantity"]
-        allocations = []
-        for batch in prepared["batches"]:
-            if remaining <= 0:
-                break
-            batch_available = prepared["remaining_by_batch"][batch.id]
-            taken = min(batch_available, remaining)
-            if taken <= 0:
-                continue
-            new_remaining = stock_quantity(batch_available - taken)
-            batch.remaining_quantity = new_remaining
-            prepared["remaining_by_batch"][batch.id] = new_remaining
-            movement = _create_stock_movement(
-                db, item_id=inventory_item.id, batch_id=batch.id,
-                source_type="invoice", source_id=invoice_item.id,
-                direction="out", quantity=taken, unit_cost=Decimal(batch.unit_cost),
-                reason=f"Sold on invoice {invoice.invoice_code} ({line.quantity} {prepared['unit_label']})",
-                created_by=user.id,
-            )
-            allocations.append({
-                "batch_id": batch.id, "batch_number": batch.batch_number,
-                "quantity": str(taken), "movement_code": movement.movement_code,
-            })
-            remaining = stock_quantity(remaining - taken)
-        if remaining != Decimal("0.000"):
-            raise HTTPException(409, f"Stock changed while issuing the invoice for {inventory_item.name}; no invoice or stock changes were committed")
-        stock_result.append({
-            "invoice_item_id": invoice_item.id,
-            "inventory_item_id": inventory_item.id,
-            "inventory_name": inventory_item.name,
-            "sale_unit": prepared["unit_label"],
-            "sale_quantity": str(line.quantity),
-            "base_quantity": str(prepared["base_quantity"]),
-            "stock_unit": inventory_item.stock_unit,
-            "allocations": allocations,
-        })
-        log_event(
-            db, request, user, "STOCK_DISPENSE", "inventory_dispense", dispense.id,
-            new_value={
-                "source": "invoice", "invoice_id": invoice.id,
-                "invoice_item_id": invoice_item.id, "inventory_item_id": inventory_item.id,
-                "dispensed_quantity": str(prepared["base_quantity"]),
-                "stock_unit": inventory_item.stock_unit, "stock_allocations": allocations,
-            },
-        )
-
-    log_event(
-        db, request, user, "CREATE", "invoice", invoice.id,
-        new_value={
-            "visit_id": visit.id, "total": str(total),
-            "stock_linked_items": len(stock_result),
-            "stock_allocations": stock_result,
-        },
-    )
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        return recover_integrity_conflict(exc)
-
-    return {
-        "id": invoice.id, "invoice_code": invoice.invoice_code,
-        "subtotal": str(subtotal), "discount": str(discount),
-        "total": str(total), "currency": invoice.currency,
-        "status": invoice.status, "duplicate_request": False,
-        "stock_allocations": stock_result,
-    }
+    for item in payload.items:
+        db.add(InvoiceItem(invoice_id=invoice.id, description=item.description, quantity=item.quantity, unit_price=item.unit_price, line_total=money(item.quantity * item.unit_price)))
+    log_event(db, request, user, "CREATE", "invoice", invoice.id, new_value={"visit_id": visit.id, "total": str(total)})
+    db.commit()
+    return {"id": invoice.id, "invoice_code": invoice.invoice_code, "subtotal": str(subtotal), "discount": str(discount), "total": str(total), "currency": invoice.currency, "status": invoice.status}
 
 
 def _invoice_balances(db: Session, invoice: Invoice) -> tuple[Decimal, Decimal]:
@@ -1535,20 +1240,6 @@ def invoice_detail(invoice_id: int, request: Request, user: User = Depends(requi
     if not owner or not visit or not pet:
         raise HTTPException(409, "Invoice parent records are unavailable")
     paid, total = _invoice_balances(db, invoice)
-    invoice_item_ids = [row.id for row in invoice.items]
-    invoice_stock_movements: dict[int, list[tuple[StockMovement, InventoryBatch]]] = {}
-    if invoice_item_ids:
-        movement_rows = db.execute(
-            select(StockMovement, InventoryBatch)
-            .join(InventoryBatch, InventoryBatch.id == StockMovement.batch_id)
-            .where(
-                StockMovement.source_type == "invoice",
-                StockMovement.source_id.in_(invoice_item_ids),
-            )
-            .order_by(StockMovement.id.asc())
-        ).all()
-        for movement, batch in movement_rows:
-            invoice_stock_movements.setdefault(movement.source_id, []).append((movement, batch))
     log_event(db, request, user, "VIEW_FINANCIAL_DETAIL", "invoice", invoice.id)
     db.commit()
     return {
@@ -1562,24 +1253,8 @@ def invoice_detail(invoice_id: int, request: Request, user: User = Depends(requi
         "clinic_license_number": invoice.clinic_license_number,
         "subtotal": str(invoice.subtotal), "discount": str(invoice.discount), "total": str(total), "paid": str(paid),
         "outstanding": str(total - paid), "status": invoice.status,
-        "items": [{
-            "id": row.id, "description": row.description, "quantity": str(row.quantity),
-            "unit_price": str(row.unit_price), "line_total": str(row.line_total),
-            "inventory_item_id": row.inventory_item_id,
-            "inventory_sku": row.inventory_sku_snapshot,
-            "inventory_name": row.inventory_name_snapshot,
-            "inventory_unit_label": row.inventory_unit_label,
-            "base_units_per_sale_unit": str(row.base_units_per_sale_unit) if row.base_units_per_sale_unit is not None else None,
-            "stock_allocations": [{
-                "movement_id": movement.id,
-                "batch_id": movement.batch_id,
-                "batch_number": batch.batch_number,
-                "quantity": str(movement.quantity),
-                "returned_quantity": str(stock_quantity(Decimal("0"))),
-                "returnable_quantity": str(stock_quantity(Decimal(movement.quantity))),
-                "movement_code": movement.movement_code,
-            } for movement, batch in invoice_stock_movements.get(row.id, [])],
-        } for row in invoice.items],
+        "items": [{"id": row.id, "description": row.description, "quantity": str(row.quantity),
+                   "unit_price": str(row.unit_price), "line_total": str(row.line_total)} for row in invoice.items],
         "payments": [{"id": row.id, "amount": str(row.amount), "method": row.method,
                       "reference": row.reference, "kind": row.kind, "paid_at": row.paid_at,
                       "created_by": row.created_by} for row in sorted(invoice.payments, key=lambda item: item.paid_at)],
@@ -3327,34 +3002,60 @@ def discharge_pet(hospitalization_id: int, payload: DischargeIn, request: Reques
     return {"ok": True, "status": row.status, "discharged_at": row.discharged_at}
 
 
+def _store_file_object(bucket: str, stored_name: str, content: bytes, content_type: str) -> None:
+    try:
+        get_storage_backend().put(bucket, stored_name, content, content_type)
+    except StorageError as exc:
+        raise HTTPException(503, "File storage is unavailable; the record was not saved") from exc
+
+
+def _read_file_object(bucket: str, stored_name: str, missing_detail: str) -> bytes:
+    try:
+        return get_storage_backend().get(bucket, stored_name)
+    except StorageObjectNotFound as exc:
+        raise HTTPException(404, missing_detail) from exc
+    except StorageError as exc:
+        raise HTTPException(503, "File storage is temporarily unavailable") from exc
+
+
+def _delete_file_object(bucket: str, stored_name: str) -> None:
+    try:
+        get_storage_backend().delete(bucket, stored_name)
+    except StorageObjectNotFound:
+        return
+    except StorageError as exc:
+        raise HTTPException(503, "File storage cleanup failed") from exc
+
+
+def _best_effort_delete_file_object(bucket: str, stored_name: str) -> None:
+    try:
+        _delete_file_object(bucket, stored_name)
+    except (HTTPException, StorageError):
+        # A failed cleanup leaves an unreferenced object, never a broken DB row.
+        # A later storage reconciliation job can remove such orphaned objects.
+        pass
+
+
+def _stored_file_response(
+    *, bucket: str, stored_name: str, content_type: str, filename: str,
+    expected_sha256: str,
+) -> Response:
+    content = _read_file_object(bucket, stored_name, "Stored file is missing")
+    actual_sha256 = hashlib.sha256(content).hexdigest()
+    if not secrets.compare_digest(actual_sha256, expected_sha256):
+        raise HTTPException(503, "Stored file integrity verification failed")
+    disposition_name = quote(filename, safe="")
+    return Response(
+        content=content,
+        media_type=content_type,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{disposition_name}"},
+    )
+
+
 def _lock_file_storage_for_backup(db: Session) -> None:
-    """Coordinate DB row changes with the exclusive PostgreSQL backup lock."""
+    """Coordinate local-file changes with the exclusive PostgreSQL backup lock."""
     if db.get_bind().dialect.name == "postgresql":
         db.execute(sql_text("SELECT pg_advisory_xact_lock_shared(812734893)"))
-
-
-def _coordinate_file_mutation(function):
-    """Keep a session-level shared advisory lock for the entire file lifecycle."""
-    if asyncio.iscoroutinefunction(function):
-        @wraps(function)
-        async def async_wrapper(*args, **kwargs):
-            if DATABASE_URL.startswith("sqlite"):
-                # Acquire the process-wide lock off the event loop, then hold it
-                # across awaits so concurrent uploads cannot race a SQLite backup.
-                await asyncio.to_thread(acquire_sqlite_write_lock)
-                try:
-                    return await function(*args, **kwargs)
-                finally:
-                    release_sqlite_write_lock()
-            with coordinated_file_mutation_lock(DATABASE_URL):
-                return await function(*args, **kwargs)
-        return async_wrapper
-
-    @wraps(function)
-    def sync_wrapper(*args, **kwargs):
-        with coordinated_file_mutation_lock(DATABASE_URL):
-            return function(*args, **kwargs)
-    return sync_wrapper
 
 
 PROFILE_IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
@@ -3403,7 +3104,6 @@ def _validate_profile_image(file: UploadFile, content: bytes) -> tuple[str, str,
         raise HTTPException(413, "Processed image exceeds 5 MB")
     return suffix, expected_type, clean
 
-@_coordinate_file_mutation
 async def _store_profile_photo(
     *, file: UploadFile, owner_id: int | None, pet_id: int | None,
     request: Request, user: User, db: Session,
@@ -3411,11 +3111,8 @@ async def _store_profile_photo(
     content = await file.read(MAX_PROFILE_IMAGE_SIZE + 1)
     suffix, content_type, content = _validate_profile_image(file, content)
     _lock_file_storage_for_backup(db)
-    upload_dir = DATA_DIR / "uploads"
-    upload_dir.mkdir(parents=True, exist_ok=True)
     stored = f"profile-{uuid.uuid4().hex}{suffix}"
-    destination = upload_dir / stored
-    destination.write_bytes(content)
+    await run_in_threadpool(_store_file_object, PROFILE_PHOTOS_BUCKET, stored, content, content_type)
     digest = hashlib.sha256(content).hexdigest()
     query = select(ProfilePhoto).where(ProfilePhoto.owner_id == owner_id) if owner_id is not None else select(ProfilePhoto).where(ProfilePhoto.pet_id == pet_id)
     existing = db.scalar(query.with_for_update())
@@ -3441,16 +3138,13 @@ async def _store_profile_photo(
         db.commit()
     except Exception:
         db.rollback()
-        destination.unlink(missing_ok=True)
+        _best_effort_delete_file_object(PROFILE_PHOTOS_BUCKET, stored)
         raise
     if old_stored and old_stored != stored:
-        old_path = upload_dir / old_stored
-        if old_path.parent.resolve() == upload_dir.resolve():
-            old_path.unlink(missing_ok=True)
+        _best_effort_delete_file_object(PROFILE_PHOTOS_BUCKET, old_stored)
     return {"id": photo.id, "sha256": digest, "size_bytes": len(content), "content_type": content_type}
 
 
-@_coordinate_file_mutation
 async def _store_user_profile_photo(*, user_id: int, file: UploadFile, request: Request, actor: User, db: Session) -> dict:
     target = db.get(User, user_id)
     if not target:
@@ -3461,11 +3155,8 @@ async def _store_user_profile_photo(*, user_id: int, file: UploadFile, request: 
     content = await file.read(MAX_PROFILE_IMAGE_SIZE + 1)
     suffix, content_type, clean = _validate_profile_image(file, content)
     _lock_file_storage_for_backup(db)
-    upload_dir = DATA_DIR / "uploads"
-    upload_dir.mkdir(parents=True, exist_ok=True)
     stored = f"user-profile-{uuid.uuid4().hex}{suffix}"
-    destination = upload_dir / stored
-    destination.write_bytes(clean)
+    await run_in_threadpool(_store_file_object, USER_PROFILE_PHOTOS_BUCKET, stored, clean, content_type)
     digest = hashlib.sha256(clean).hexdigest()
     existing = db.scalar(select(UserProfilePhoto).where(UserProfilePhoto.user_id == target.id).with_for_update())
     old_stored = existing.stored_name if existing else None
@@ -3492,12 +3183,10 @@ async def _store_user_profile_photo(*, user_id: int, file: UploadFile, request: 
         db.commit()
     except Exception:
         db.rollback()
-        destination.unlink(missing_ok=True)
+        _best_effort_delete_file_object(USER_PROFILE_PHOTOS_BUCKET, stored)
         raise
     if old_stored and old_stored != stored:
-        old_path = upload_dir / old_stored
-        if old_path.parent.resolve() == upload_dir.resolve():
-            old_path.unlink(missing_ok=True)
+        _best_effort_delete_file_object(USER_PROFILE_PHOTOS_BUCKET, old_stored)
     return {"id": photo.id, "user_id": target.id, "sha256": digest, "size_bytes": len(clean), "content_type": content_type}
 
 
@@ -3515,16 +3204,18 @@ def download_user_photo(user_id: int, request: Request, user: User = Depends(req
     photo = db.scalar(select(UserProfilePhoto).where(UserProfilePhoto.user_id == target.id))
     if not photo:
         raise HTTPException(404, "User photo not found")
-    path = DATA_DIR / "uploads" / photo.stored_name
-    if not path.is_file() or path.parent.resolve() != (DATA_DIR / "uploads").resolve():
-        raise HTTPException(404, "User profile image file missing")
+    stored = photo.stored_name
+    suffix = Path(stored).suffix
     log_event(db, request, user, "VIEW_USER_PROFILE_PHOTO", "user", target.id)
     db.commit()
-    return FileResponse(path, media_type=photo.content_type, filename=f"user-{target.id}-photo{path.suffix}")
+    return _stored_file_response(
+        bucket=USER_PROFILE_PHOTOS_BUCKET, stored_name=stored,
+        content_type=photo.content_type, filename=f"user-{target.id}-photo{suffix}",
+        expected_sha256=photo.sha256,
+    )
 
 
 @app.delete("/api/users/{user_id}/photo")
-@_coordinate_file_mutation
 def delete_user_photo(user_id: int, request: Request, user: User = Depends(require_permission("users.manage")), db: Session = Depends(get_db)):
     if not user.is_admin:
         request.state.denied_permission = "users.manage"
@@ -3541,9 +3232,7 @@ def delete_user_photo(user_id: int, request: Request, user: User = Depends(requi
               old_value={"sha256": photo.sha256, "size_bytes": photo.size_bytes})
     db.delete(photo)
     db.commit()
-    photo_path = DATA_DIR / "uploads" / stored
-    if photo_path.parent.resolve() == (DATA_DIR / "uploads").resolve():
-        photo_path.unlink(missing_ok=True)
+    _best_effort_delete_file_object(USER_PROFILE_PHOTOS_BUCKET, stored)
     return {"ok": True}
 
 
@@ -3570,12 +3259,15 @@ def download_owner_photo(owner_id: int, request: Request, user: User = Depends(r
     photo = db.scalar(select(ProfilePhoto).where(ProfilePhoto.owner_id == owner.id))
     if not photo:
         raise HTTPException(404, "Owner photo not found")
-    path = DATA_DIR / "uploads" / photo.stored_name
-    if not path.is_file() or path.parent.resolve() != (DATA_DIR / "uploads").resolve():
-        raise HTTPException(404, "Profile image file missing")
+    stored = photo.stored_name
+    suffix = Path(stored).suffix
     log_event(db, request, user, "VIEW_PROFILE_PHOTO", "owner", owner.id)
     db.commit()
-    return FileResponse(path, media_type=photo.content_type, filename=f"owner-{owner.id}-photo{path.suffix}")
+    return _stored_file_response(
+        bucket=PROFILE_PHOTOS_BUCKET, stored_name=stored,
+        content_type=photo.content_type, filename=f"owner-{owner.id}-photo{suffix}",
+        expected_sha256=photo.sha256,
+    )
 
 
 @app.post("/api/pets/{pet_id}/photo")
@@ -3597,12 +3289,15 @@ def download_pet_photo(pet_id: int, request: Request, user: User = Depends(requi
     photo = db.scalar(select(ProfilePhoto).where(ProfilePhoto.pet_id == pet.id))
     if not photo:
         raise HTTPException(404, "Pet photo not found")
-    path = DATA_DIR / "uploads" / photo.stored_name
-    if not path.is_file() or path.parent.resolve() != (DATA_DIR / "uploads").resolve():
-        raise HTTPException(404, "Profile image file missing")
+    stored = photo.stored_name
+    suffix = Path(stored).suffix
     log_event(db, request, user, "VIEW_PROFILE_PHOTO", "pet", pet.id)
     db.commit()
-    return FileResponse(path, media_type=photo.content_type, filename=f"pet-{pet.id}-photo{path.suffix}")
+    return _stored_file_response(
+        bucket=PROFILE_PHOTOS_BUCKET, stored_name=stored,
+        content_type=photo.content_type, filename=f"pet-{pet.id}-photo{suffix}",
+        expected_sha256=photo.sha256,
+    )
 
 
 ALLOWED_ATTACHMENT_TYPES = {
@@ -3612,7 +3307,6 @@ ALLOWED_ATTACHMENT_TYPES = {
 MAX_ATTACHMENT_SIZE = 25 * 1024 * 1024
 
 
-@_coordinate_file_mutation
 def _delete_entity_profile_photo(*, photo: ProfilePhoto, entity_type: str, entity_id: int,
                                   request: Request, user: User, db: Session) -> dict:
     stored = photo.stored_name
@@ -3621,9 +3315,7 @@ def _delete_entity_profile_photo(*, photo: ProfilePhoto, entity_type: str, entit
               old_value={"sha256": photo.sha256, "size_bytes": photo.size_bytes})
     db.delete(photo)
     db.commit()
-    path = DATA_DIR / "uploads" / stored
-    if path.parent.resolve() == (DATA_DIR / "uploads").resolve():
-        path.unlink(missing_ok=True)
+    _best_effort_delete_file_object(PROFILE_PHOTOS_BUCKET, stored)
     return {"ok": True}
 
 
@@ -3658,7 +3350,6 @@ def delete_pet_photo(pet_id: int, request: Request,
 
 
 @app.post("/api/pets/{pet_id}/attachments")
-@_coordinate_file_mutation
 async def upload_attachment(
     pet_id: int, request: Request, file: UploadFile = File(...), visit_id: int | None = None,
     user: User = Depends(require_permission("attachments.create")), db: Session = Depends(get_db),
@@ -3682,11 +3373,8 @@ async def upload_attachment(
     signatures = {".pdf": b"%PDF-", ".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
     if suffix in signatures and not content.startswith(signatures[suffix]):
         raise HTTPException(415, "File signature is invalid")
-    upload_dir = DATA_DIR / "uploads"
-    upload_dir.mkdir(parents=True, exist_ok=True)
     stored = f"{uuid.uuid4().hex}{suffix}"
-    destination = upload_dir / stored
-    destination.write_bytes(content)
+    await run_in_threadpool(_store_file_object, ATTACHMENTS_BUCKET, stored, content, expected_type)
     try:
         row = Attachment(
             pet_id=pet.id, visit_id=visit_id, original_name=Path(file.filename or "attachment").name[:255],
@@ -3700,13 +3388,12 @@ async def upload_attachment(
         db.commit()
     except Exception:
         db.rollback()
-        destination.unlink(missing_ok=True)
+        _best_effort_delete_file_object(ATTACHMENTS_BUCKET, stored)
         raise
     return {"id": row.id, "original_name": row.original_name, "size_bytes": row.size_bytes, "sha256": row.sha256}
 
 
 @app.delete("/api/attachments/{attachment_id}")
-@_coordinate_file_mutation
 def delete_attachment(attachment_id: int, request: Request, user: User = Depends(require_permission("attachments.delete")), db: Session = Depends(get_db)):
     row = db.get(Attachment, attachment_id)
     if not row:
@@ -3719,9 +3406,7 @@ def delete_attachment(attachment_id: int, request: Request, user: User = Depends
     log_event(db, request, user, "DELETE_ATTACHMENT", "attachment", row.id, old_value=old_value)
     db.delete(row)
     db.commit()
-    file_path = DATA_DIR / "uploads" / stored
-    if file_path.parent.resolve() == (DATA_DIR / "uploads").resolve():
-        file_path.unlink(missing_ok=True)
+    _best_effort_delete_file_object(ATTACHMENTS_BUCKET, stored)
     return {"ok": True}
 
 
@@ -3731,12 +3416,13 @@ def download_attachment(attachment_id: int, request: Request, user: User = Depen
     if not row:
         raise HTTPException(404, "Attachment not found")
     pet = ensure_parent_pet_view(db, user, row.pet_id)
-    path = DATA_DIR / "uploads" / row.stored_name
-    if not path.is_file() or path.parent.resolve() != (DATA_DIR / "uploads").resolve():
-        raise HTTPException(404, "Attachment file missing")
     log_event(db, request, user, "DOWNLOAD", "attachment", row.id)
     db.commit()
-    return FileResponse(path, media_type=row.content_type, filename=row.original_name)
+    return _stored_file_response(
+        bucket=ATTACHMENTS_BUCKET, stored_name=row.stored_name,
+        content_type=row.content_type, filename=row.original_name,
+        expected_sha256=row.sha256,
+    )
 
 
 
@@ -3766,45 +3452,18 @@ def update_visit(visit_id: int, payload: VisitCreate, request: Request, user: Us
 @app.delete("/api/visits/{visit_id}")
 def delete_visit(visit_id: int, request: Request, user: User = Depends(require_permission("visits.delete")), db: Session = Depends(get_db)):
     row = ensure_visit_scope(db, user, visit_id)
-    # Lock the parent before checking child rows. PostgreSQL FK checks for
-    # concurrent child inserts take a conflicting key-share lock.
-    if db.get_bind().dialect.name == "postgresql":
-        db.execute(select(Visit.id).where(Visit.id == row.id).with_for_update()).scalar_one()
     linked = sum([
         db.scalar(select(func.count()).select_from(VitalSign).where(VitalSign.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(Diagnosis).where(Diagnosis.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(Prescription).where(Prescription.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(DiagnosticTest).where(DiagnosticTest.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(ProcedureRecord).where(ProcedureRecord.visit_id == row.id)) or 0,
-        db.scalar(select(func.count()).select_from(Vaccination).where(Vaccination.visit_id == row.id)) or 0,
-        db.scalar(select(func.count()).select_from(FollowUp).where(FollowUp.visit_id == row.id)) or 0,
-        db.scalar(select(func.count()).select_from(Attachment).where(Attachment.visit_id == row.id)) or 0,
     ])
     if linked:
-        raise HTTPException(409, "This visit has linked clinical records or attachments. Remove them through their own workflows first; the visit has been preserved.")
-    invoice_count = db.scalar(
-        select(func.count()).select_from(Invoice).where(Invoice.visit_id == row.id)
-    ) or 0
-    if invoice_count:
-        raise HTTPException(409, "This visit has linked financial invoices and cannot be deleted. Archive the patient record instead.")
-    anesthesia_count = db.scalar(
-        select(func.count()).select_from(AnesthesiaRecord).where(AnesthesiaRecord.visit_id == row.id)
-    ) or 0
-    if anesthesia_count:
-        raise HTTPException(409, "This visit has anesthesia records. Delete them only through the anesthesia workflow with its required permission; the visit has been preserved.")
-    try:
-        _delete_record(db, request, user, row, "visit")
-    except IntegrityError as exc:
-        # Database constraints / the SQLite trigger are the final guard if a
-        # linked row appears after the pre-check. Roll back the audit write too.
-        db.rollback()
-        request.state.audit_event_written = False
-        if db.scalar(select(func.count()).select_from(Invoice).where(Invoice.visit_id == visit_id)):
-            raise HTTPException(409, "This visit has a linked invoice and cannot be deleted.") from exc
-        if db.scalar(select(func.count()).select_from(AnesthesiaRecord).where(AnesthesiaRecord.visit_id == visit_id)):
-            raise HTTPException(409, "This visit has anesthesia records and cannot be deleted.") from exc
-        raise
+        raise HTTPException(409, "Delete linked clinical records before deleting this visit. The visit has been preserved.")
+    _delete_record(db, request, user, row, "visit")
     return {"ok": True}
+
 
 @app.put("/api/vitals/{vital_id}")
 def update_vital(vital_id: int, payload: VitalIn, request: Request, user: User = Depends(require_permission("vitals.edit")), db: Session = Depends(get_db)):
@@ -4119,37 +3778,28 @@ def _redact_inventory_audit_value(value):
     return value
 
 
-_AUDIT_PATIENT_ENTITY_PERMISSIONS = {
-    "visit": "visits.view",
-    "vital_sign": "vitals.view",
-    "diagnosis": "diagnoses.view",
-    "prescription": "prescriptions.view",
-    "vaccination": "vaccinations.view",
-    "followup": "followups.view",
-    "diagnostic_test": "diagnostics.view",
-    "procedure": "procedures.view",
-    "anesthesia_record": "anesthesia.view",
-    "anesthesia_observation": "anesthesia.view",
-    "hospitalization": "hospitalization.view",
-    "attachment": "attachments.view",
-    "pet_medical_record": "reports.view",
-}
-
-
 def _audit_event_visible_to(row: AuditEvent, permissions: set[str]) -> bool:
-    """Apply the source module and parent patient permissions to audit diffs.
+    """Apply the source module's view permission before exposing audit diffs.
 
     Audit access is not a back door around clinical/financial permissions: old/new
     values can contain the exact private field that a caller is otherwise unable
     to read through the normal API.
     """
-    patient_permission = _AUDIT_PATIENT_ENTITY_PERMISSIONS.get(row.entity_type)
-    if patient_permission is not None:
-        # The audit row can outlive the source record.
-        return "pets.view" in permissions and patient_permission in permissions
     entity_permission = {
         "owner": "owners.view",
         "pet": "pets.view",
+        "visit": "visits.view",
+        "vital_sign": "vitals.view",
+        "diagnosis": "diagnoses.view",
+        "prescription": "prescriptions.view",
+        "vaccination": "vaccinations.view",
+        "followup": "followups.view",
+        "diagnostic_test": "diagnostics.view",
+        "procedure": "procedures.view",
+        "anesthesia_record": "anesthesia.view",
+        "anesthesia_observation": "anesthesia.view",
+        "hospitalization": "hospitalization.view",
+        "attachment": "attachments.view",
         "profile_photo": "attachments.view",
         "invoice": "finance.view",
         "expense": "expenses.view",
@@ -4166,22 +3816,12 @@ def _audit_event_visible_to(row: AuditEvent, permissions: set[str]) -> bool:
         "user": "users.view",
         "session": "users.view",
         "user_profile_photo": "users.view",
+        "pet_medical_record": "reports.view",
     }
     if row.entity_type == "clinic":
         return bool({"clinic.view", "clinic.manage"} & permissions)
     needed = entity_permission.get(row.entity_type)
     if needed is None or needed not in permissions:
-        return False
-    # Clinical module permissions never bypass the parent patient-access gate
-    # used by the corresponding APIs (ensure_parent_pet_view/ensure_visit_scope).
-    patient_scoped_entities = {
-        "pet", "visit", "vital_sign", "diagnosis", "prescription", "vaccination",
-        "followup", "diagnostic_test", "procedure", "anesthesia_record",
-        "anesthesia_observation", "hospitalization", "attachment", "pet_medical_record",
-    }
-    if row.entity_type in patient_scoped_entities and "pets.view" not in permissions:
-        return False
-    if row.entity_type == "visit" and row.action == "VIEW_ANESTHESIA" and "anesthesia.view" not in permissions:
         return False
     if row.entity_type == "pet" and (row.field_name == "medical_history" or row.action == "VIEW_HISTORY"):
         return "medical_history.view" in permissions
@@ -4247,8 +3887,8 @@ def audit_events(
             "entity_id": row.entity_id, "field_name": field_name,
             "old_value": old_value, "new_value": new_value,
             "device_id": row.device_id, "ip_address": row.ip_address,
-            "occurred_at": row.occurred_at, "previous_hash": row.previous_hash if user.is_admin else None,
-            "event_hash": row.event_hash if user.is_admin else None,
+            "occurred_at": row.occurred_at, "previous_hash": row.previous_hash,
+            "event_hash": row.event_hash,
         })
     return result
 
@@ -4264,33 +3904,17 @@ async def audit_event_stream(
         raise HTTPException(status_code=403, detail="Administrator access required")
 
     session_factory = getattr(request.app.state, "test_session_factory", SessionLocal)
-    stream_session_id = getattr(getattr(request.state, "session", None), "id", None)
-    stream_user_id = user.id
-    if stream_session_id is None:
-        raise HTTPException(status_code=401, detail="Authenticated session is unavailable")
 
     async def generate_events():
         cursor = max(after_id, 0)
         while not await request.is_disconnected():
             with session_factory() as stream_db:
-                stream_session = stream_db.get(AuthSession, stream_session_id)
-                stream_user = stream_db.get(User, stream_user_id)
-                now = utcnow()
-                if (
-                    stream_session is None
-                    or stream_session.revoked_at is not None
-                    or _utc_datetime(stream_session.expires_at) <= _utc_datetime(now)
-                    or stream_user is None
-                    or not stream_user.is_active
-                    or not stream_user.is_admin
-                ):
-                    return
                 entries = stream_db.execute(
                     select(AuditEvent, User.username, User.full_name)
                     .outerjoin(User, AuditEvent.actor_user_id == User.id)
                     .where(AuditEvent.id > cursor)
                     .order_by(AuditEvent.id.asc())
-                    .limit(1)
+                    .limit(100)
                 ).all()
 
             if entries:

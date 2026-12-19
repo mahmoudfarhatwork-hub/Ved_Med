@@ -24,12 +24,14 @@ class User(Base):
             sqlite_where=text("is_primary_admin = 1"),
             postgresql_where=text("is_primary_admin IS TRUE"),
         ),
+        CheckConstraint("staff_role IN ('admin', 'doctor', 'reception', 'custom')", name="ck_users_staff_role"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     full_name: Mapped[str] = mapped_column(String(160))
     password_hash: Mapped[str] = mapped_column(String(255))
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    staff_role: Mapped[str] = mapped_column(String(20), default="custom", server_default=text("'custom'"), nullable=False)
     is_primary_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

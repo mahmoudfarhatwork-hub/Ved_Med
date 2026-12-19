@@ -36,7 +36,7 @@ from .backup_tool import (
 )
 from .config import (
     APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
-    DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
+    DATABASE_URL, DATA_DIR, DEFAULT_ROLE_PERMISSIONS, PERMISSION_KEYS,
 )
 from .database import Base, SQLITE_VISIT_ANESTHESIA_GUARD, engine, get_db
 from .models import (
@@ -157,6 +157,75 @@ async def lifespan(application: FastAPI):
     yield
 
 
+class RequestBodyTooLarge(Exception):
+    pass
+
+
+class RequestBodyLimitMiddleware:
+    """Reject oversized HTTP bodies before FastAPI parses multipart uploads."""
+
+    def __init__(self, app, max_body_bytes: int = 32 * 1024 * 1024):
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        raw_length = headers.get(b"content-length")
+        if raw_length is not None:
+            try:
+                declared_length = int(raw_length)
+            except (TypeError, ValueError):
+                await self._reject(send, 400, "Invalid Content-Length header")
+                return
+            if declared_length < 0:
+                await self._reject(send, 400, "Invalid Content-Length header")
+                return
+            if declared_length > self.max_body_bytes:
+                await self._reject(send, 413, "Request body exceeds the 32 MiB limit")
+                return
+
+        received_bytes = 0
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received_bytes
+            message = await receive()
+            if message.get("type") == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > self.max_body_bytes:
+                    raise RequestBodyTooLarge()
+            return message
+
+        async def tracked_send(message):
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+        except RequestBodyTooLarge:
+            if not response_started:
+                await self._reject(send, 413, "Request body exceeds the 32 MiB limit")
+
+    @staticmethod
+    async def _reject(send, status_code: int, detail: str):
+        body = json.dumps({"detail": detail}).encode("utf-8")
+        await send({
+            "type": "http.response.start",
+            "status": status_code,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
+
+
 app = FastAPI(
     title="Vet med API", version="0.4.21", description="LAN-first veterinary clinic management API", lifespan=lifespan,
     docs_url=None if APP_ENV == "production" else "/docs",
@@ -170,6 +239,9 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "X-Device-ID", "X-Bootstrap-Token"],
 )
+# Global cap is slightly above the 25 MiB attachment allowance to account for
+# multipart boundaries and headers; this runs before multipart parsing/temp files.
+app.add_middleware(RequestBodyLimitMiddleware, max_body_bytes=32 * 1024 * 1024)
 
 
 @app.middleware("http")
@@ -589,7 +661,7 @@ def bootstrap(payload: BootstrapIn, request: Request, db: Session = Depends(get_
         raise HTTPException(503, "Bootstrap token unavailable")
     if not secrets.compare_digest(payload.token, expected):
         raise HTTPException(403, "Invalid bootstrap token")
-    user = User(username=payload.username.strip(), full_name=payload.full_name.strip(), password_hash=hash_password(payload.password), is_admin=True, is_primary_admin=True, must_change_password=False)
+    user = User(username=payload.username.strip(), full_name=payload.full_name.strip(), password_hash=hash_password(payload.password), is_admin=True, staff_role="admin", is_primary_admin=True, must_change_password=False)
     db.add(user)
     db.flush()
     log_event(db, request, user, "BOOTSTRAP_ADMIN", "user", user.id, new_value={"username": user.username})
@@ -708,14 +780,15 @@ def create_user(payload: UserCreate, request: Request, user: User = Depends(requ
         raise HTTPException(403, "Only an administrator can create staff accounts")
     if db.scalar(select(User).where(func.lower(User.username) == payload.username.lower())):
         raise HTTPException(409, "Username already exists")
+    staff_role = "admin" if payload.is_admin else payload.staff_role
     created = User(
         username=payload.username.strip(), full_name=payload.full_name.strip(),
         password_hash=hash_password(payload.password), is_admin=payload.is_admin,
-        must_change_password=True,
+        staff_role=staff_role, must_change_password=True,
     )
     db.add(created)
     db.flush()
-    for key in DEFAULT_USER_VIEW_PERMISSIONS:
+    for key in DEFAULT_ROLE_PERMISSIONS.get(staff_role, set()):
         db.add(UserPermission(user_id=created.id, permission_key=key, allowed=True))
     log_event(db, request, user, "CREATE", "user", created.id, new_value={"username": created.username, "is_admin": created.is_admin, "must_change_password": True})
     db.commit()

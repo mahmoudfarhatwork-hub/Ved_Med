@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, Numeric,
-    String, Text, UniqueConstraint, func, text,
+    String, Text, UniqueConstraint, func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -18,20 +18,11 @@ def utcnow() -> datetime:
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (
-        Index(
-            "uq_users_single_primary_admin", "is_primary_admin", unique=True,
-            sqlite_where=text("is_primary_admin = 1"),
-            postgresql_where=text("is_primary_admin IS TRUE"),
-        ),
-    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     full_name: Mapped[str] = mapped_column(String(160))
     password_hash: Mapped[str] = mapped_column(String(255))
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    is_primary_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
-    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     permissions: Mapped[list["UserPermission"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -188,16 +179,11 @@ class Vaccination(Base):
 
 class Invoice(Base):
     __tablename__ = "invoices"
-    __table_args__ = (
-        CheckConstraint("currency = 'EGP'", name="ck_invoice_currency_egp"),
-        UniqueConstraint("idempotency_key", name="uq_invoices_idempotency_key"),
-    )
+    __table_args__ = (CheckConstraint("currency = 'EGP'", name="ck_invoice_currency_egp"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     invoice_code: Mapped[str] = mapped_column(String(24), unique=True, index=True)
     visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id", ondelete="RESTRICT"), index=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id", ondelete="RESTRICT"), index=True)
-    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    request_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     subtotal: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
     discount: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
     total: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
@@ -221,14 +207,6 @@ class InvoiceItem(Base):
     quantity: Mapped[float] = mapped_column(Numeric(12, 3), default=1)
     unit_price: Mapped[float] = mapped_column(Numeric(12, 2))
     line_total: Mapped[float] = mapped_column(Numeric(12, 2))
-    # These references are added in migration 0014 after the inventory tables exist.
-    # Keeping the initial schema independent avoids forward-reference failures on fresh PostgreSQL installs.
-    inventory_item_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
-    unit_conversion_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
-    inventory_sku_snapshot: Mapped[str | None] = mapped_column(String(48), nullable=True)
-    inventory_name_snapshot: Mapped[str | None] = mapped_column(String(180), nullable=True)
-    inventory_unit_label: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    base_units_per_sale_unit: Mapped[float | None] = mapped_column(Numeric(12, 6), nullable=True)
 
 
 class Payment(Base):
@@ -318,24 +296,6 @@ class InventoryItem(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class InventoryUnitConversion(Base):
-    """Versioned package-to-base-unit mapping. Used conversions are immutable."""
-    __tablename__ = "inventory_unit_conversions"
-    __table_args__ = (
-        UniqueConstraint("inventory_item_id", "unit_label", "version", name="uq_inventory_unit_conversion_version"),
-        CheckConstraint("base_units_per_package > 0", name="ck_inventory_unit_conversion_factor_positive"),
-        CheckConstraint("version > 0", name="ck_inventory_unit_conversion_version_positive"),
-    )
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    inventory_item_id: Mapped[int] = mapped_column(ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=False, index=True)
-    unit_label: Mapped[str] = mapped_column(String(80), nullable=False)
-    base_units_per_package: Mapped[float] = mapped_column(Numeric(12, 6), nullable=False)
-    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-
-
 class InventoryReceipt(Base):
     __tablename__ = "inventory_receipts"
     __table_args__ = (
@@ -376,18 +336,11 @@ class InventoryBatch(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     item_id: Mapped[int] = mapped_column(ForeignKey("inventory_items.id", ondelete="RESTRICT"), index=True)
     receipt_id: Mapped[int] = mapped_column(ForeignKey("inventory_receipts.id", ondelete="RESTRICT"), index=True)
-    unit_conversion_id: Mapped[int | None] = mapped_column(
-        ForeignKey("inventory_unit_conversions.id", ondelete="RESTRICT"), nullable=True, index=True
-    )
-    receipt_unit_label: Mapped[str] = mapped_column(String(80), nullable=False)
-    receipt_quantity: Mapped[float] = mapped_column(Numeric(12, 3), nullable=False)
-    base_units_per_receipt_unit: Mapped[float] = mapped_column(Numeric(12, 6), nullable=False)
-    receipt_unit_cost: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
     batch_number: Mapped[str] = mapped_column(String(100))
     expiry_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     received_quantity: Mapped[float] = mapped_column(Numeric(12, 3))
     remaining_quantity: Mapped[float] = mapped_column(Numeric(12, 3))
-    unit_cost: Mapped[float] = mapped_column(Numeric(18, 8))
+    unit_cost: Mapped[float] = mapped_column(Numeric(12, 2))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
 
@@ -442,7 +395,7 @@ class SupplierReturnLine(Base):
     item_name: Mapped[str] = mapped_column(String(180), nullable=False)
     batch_number: Mapped[str] = mapped_column(String(100), nullable=False)
     quantity: Mapped[float] = mapped_column(Numeric(12, 3), nullable=False)
-    unit_cost: Mapped[float] = mapped_column(Numeric(18, 8), nullable=False)
+    unit_cost: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
     credit_total: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
 
 
@@ -474,7 +427,7 @@ class StockMovement(Base):
     __table_args__ = (
         UniqueConstraint("movement_code", name="uq_stock_movement_code"),
         UniqueConstraint("source_type", "source_id", "batch_id", name="uq_stock_movement_source_batch"),
-        CheckConstraint("source_type IN ('receipt', 'prescription', 'vaccination', 'adjustment', 'invoice')", name="ck_stock_movement_source_type"),
+        CheckConstraint("source_type IN ('receipt', 'prescription', 'vaccination', 'adjustment')", name="ck_stock_movement_source_type"),
         CheckConstraint("direction IN ('in', 'out')", name="ck_stock_movement_direction"),
         CheckConstraint("quantity > 0", name="ck_stock_movement_quantity_positive"),
         Index("ix_stock_movements_item_time", "item_id", "occurred_at"),
@@ -487,7 +440,7 @@ class StockMovement(Base):
     source_id: Mapped[int] = mapped_column(Integer)
     direction: Mapped[str] = mapped_column(String(8))
     quantity: Mapped[float] = mapped_column(Numeric(12, 3))
-    unit_cost: Mapped[float] = mapped_column(Numeric(18, 8), default=0)
+    unit_cost: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
     reason: Mapped[str] = mapped_column(String(500))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
@@ -498,11 +451,9 @@ class InventoryDispense(Base):
     __table_args__ = (
         UniqueConstraint("prescription_id", name="uq_inventory_dispense_prescription"),
         UniqueConstraint("vaccination_id", name="uq_inventory_dispense_vaccination"),
-        UniqueConstraint("invoice_item_id", name="uq_inventory_dispense_invoice_item"),
         CheckConstraint(
-            "(prescription_id IS NOT NULL AND vaccination_id IS NULL AND invoice_item_id IS NULL) OR "
-            "(prescription_id IS NULL AND vaccination_id IS NOT NULL AND invoice_item_id IS NULL) OR "
-            "(prescription_id IS NULL AND vaccination_id IS NULL AND invoice_item_id IS NOT NULL)",
+            "(prescription_id IS NOT NULL AND vaccination_id IS NULL) OR "
+            "(prescription_id IS NULL AND vaccination_id IS NOT NULL)",
             name="ck_inventory_dispense_single_source",
         ),
         CheckConstraint("dispensed_quantity > 0", name="ck_inventory_dispense_quantity_positive"),
@@ -510,7 +461,6 @@ class InventoryDispense(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     prescription_id: Mapped[int | None] = mapped_column(ForeignKey("prescriptions.id", ondelete="RESTRICT"), nullable=True, index=True)
     vaccination_id: Mapped[int | None] = mapped_column(ForeignKey("vaccinations.id", ondelete="RESTRICT"), nullable=True, index=True)
-    invoice_item_id: Mapped[int | None] = mapped_column(ForeignKey("invoice_items.id", ondelete="RESTRICT"), nullable=True, index=True)
     inventory_item_id: Mapped[int] = mapped_column(ForeignKey("inventory_items.id", ondelete="RESTRICT"), index=True)
     dispensed_quantity: Mapped[float] = mapped_column(Numeric(12, 3))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
@@ -576,7 +526,7 @@ class AnesthesiaRecord(Base):
     __tablename__ = "anesthesia_records"
     __table_args__ = (UniqueConstraint("procedure_id", name="uq_anesthesia_procedure"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id", name="anesthesia_records_visit_id_fkey", ondelete="RESTRICT"), index=True)
+    visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id", ondelete="CASCADE"), index=True)
     procedure_id: Mapped[int | None] = mapped_column(ForeignKey("procedures.id", ondelete="SET NULL"), nullable=True, index=True)
     preanesthetic_assessment: Mapped[str | None] = mapped_column(Text, nullable=True)
     asa_status: Mapped[str | None] = mapped_column(String(8), nullable=True)

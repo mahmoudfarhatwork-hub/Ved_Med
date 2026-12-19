@@ -1,58 +1,84 @@
 # Vet med — Build & Acceptance Status
 
-**Snapshot:** 9 December 2026  
-**Source version:** `0.4.21` candidate  
-**Latest published Windows installer:** `v0.4.20`  
-**Production decision:** NOT APPROVED — controlled dummy-data testing only.
+Source version: `0.4.20` candidate | Snapshot: 26 November 2026  
+Repository: `veterinarydev-png/Ved_Med` | Default branch: `main`
 
-## Repository and CI policy
+## Current Git state
 
-- Primary source of truth: `veterinarydev-png/Ved_Med`, branch `main`.
-- Baseline inspected for this maintenance update: `afbf236bb85ee643b9fd0d6d914b994f1a997ea7`.
-- GitLab is no longer part of the project CI plan; the obsolete `.gitlab-ci.yml` file is removed.
-- The primary repository intentionally contains no GitHub Actions workflows. Do not trigger Actions here.
-- The designated Actions test mirror is `inkstick339-spec/Test2_ved_med`. The complete source snapshot is copied there on branch `ci/test-run-2026-12-09`; the Windows release workflow is retained only in that test repository. The primary repository itself must remain free of GitHub Actions workflows.
-- The previous test mirror `mahmoudfarhatwork-hub/Ved_Med` is retired for CI after repeated hosted-runner allocation failures (`runner_id = 0`, no job steps or logs). Those attempts were infrastructure blockers, not source test results.
-- Automated validation of this exact source snapshot is pending until the new test mirror's Actions run completes. Do not report the new tests or installer build as passing before checking the run's final conclusion and installer artifact.
+- PR #5 — reproducible desktop npm lockfile: merged.
+- PR #8 — PostgreSQL 17 migration/ledger fixes, encrypted PostgreSQL backup/restore acceptance, and inventory item editing/deactivation: merged.
+- PR #10 — physical stocktake reconciliation: merged as `0.4.18`; workflow run #77 passed backend, PostgreSQL 17, FEFO concurrency, encrypted backup/restore and Windows installer smoke checks.
+- PR #11 — supplier returns and credit notes: merged as `0.4.19`; workflow run #86 passed backend, PostgreSQL 17, FEFO concurrency, encrypted backup/restore and Windows NSIS install/launch/uninstall checks.
+- PR #12 — supplier credit settlement (`0.4.20`): the supplier-credit application baseline passed all five CI jobs in Workflow #125. Hardening then added a PostgreSQL 17 customer-invoice payment race test (two concurrent 2.00 EGP payments against a 3.00 EGP invoice must yield one HTTP 200, one HTTP 422, one payment/cashbook row, and 1.00 EGP outstanding). Workflow #131 passed all four Linux/PostgreSQL jobs, including FEFO, supplier-credit, and invoice-payment races, but its Windows build correctly stopped because Rust `tauri 2.12.7` and JavaScript `@tauri-apps/api 2.8.0` had mismatched minor versions. This is fixed on latest PR head `d7589624e0c21fa8e8d1bafb13ba181d7868eaa3`: `@tauri-apps/api 2.12.5`, `@tauri-apps/cli 2.12.6`, regenerated npm lockfile, and committed Cargo lockfile. A new full CI pass on this head is required before merge.
 
-## Current source/release state
+- Latest published Windows release is [Vet med v0.4.19](https://github.com/veterinarydev-png/Ved_Med/releases/tag/v0.4.19). Version `0.4.20` is an unpublished source candidate on PR #12.
 
-- PR #23 (primary administrator and first-login password policy) is merged.
-- PR #26 (Local V1 Windows setup, client join, local PostgreSQL 17 provisioning and invoice-to-inventory posting) was merged into `main` on 9 December 2026. Its merge does not itself prove clean-machine installation or commercial readiness.
-- PR #29 (Local + Cloud + Hybrid integration) remains an open Draft and is not merged. Its description explicitly states that inbound Hybrid events are staged rather than applied, conflict handling and attachment synchronization are incomplete, and automatic Local↔Cloud failover is not implemented.
-- `0.4.21` is a source candidate only. Do not publish it as a production release. The last published Windows installer remains `v0.4.20`.
+## Implemented product scope
 
-## Security regression coverage
+- Clinical: owners, pets, visits, medical history, vitals, diagnoses, prescriptions, vaccinations, diagnostics, procedures, anesthesia and monitoring, hospitalization, follow-ups and attachments.
+- Identity and permissions: Argon2id password hashing, expiring/revocable sessions, login throttling and per-user module/action permissions enforced by the API.
+- Audit: hash-chained audit events; database triggers reject ordinary mutation of protected event and ledger tables. Audit visibility is also filtered by the source module's view permission.
+- Finance: EGP invoices, discounts, partial payments/refunds, expenses, opening balance and append-only cashbook.
+- Inventory: SKU catalogue editing/deactivation, supplier batch receipts, lot/expiry tracking, FEFO dispensing, adjustments, physical stocktake with stale-count protection, supplier returns and credit notes.
+- Supplier-credit collection in the `0.4.20` candidate: partial/full collections, per-receipt cashbook income, remaining-credit checks and append-only settlement history.
+- Backup: in-app encrypted backup creation/listing/verification; destructive restore remains an offline maintenance operation.
+- Desktop: Arabic-first RTL React/TypeScript application packaged with Tauri 2 for Windows NSIS.
 
-The source contains fixes and regression coverage for the previously reported findings, including audit permission filtering/redaction, session revalidation during audit streaming, protected visit deletion, SQLite write/audit serialization, bounded backup manifests, backup/file mutation coordination, and verified TLS for remote PostgreSQL backup/restore.
+## Current documentation and release preparation
 
-The maintenance update adds explicit tests for:
-- Case-insensitive login throttling across username casing variants.
-- Password rotation preserving the current session while revoking other sessions.
-- Concurrent old-password login versus password rotation: an old-password session must never remain valid after rotation completes.
+- Replaced the obsolete Windows build guide that still described version 0.4.14 and incorrectly said the npm lockfile was missing.
+- Added [Arabic clinic trial deployment guide](docs/CLINIC_TRIAL_AR.md), covering PostgreSQL/API server setup, HTTPS/CA trust, client installation, permissions, clinical/finance/inventory acceptance, and backup/restore rehearsal.
+- Updated the Arabic user guide and README to distinguish successful automated CI from the still-required live clinic acceptance.
+- The desktop EXE is the Windows client only; it does not bundle PostgreSQL or the FastAPI server.
 
-These tests are source changes only until a test runner executes them. Do not report them as passing before CI evidence exists.
+## Verified CI evidence
 
-## Required validation sequence
+### Version 0.4.18 — workflow run #77
 
-1. Run backend pytest with deprecation warnings treated as errors, Python compile checks and release-version consistency checks.
-2. Run frontend npm clean install, TypeScript check and production build.
-3. Run PostgreSQL 17 migrations, append-only database guards and finance/inventory concurrency acceptance.
-4. Run encrypted PostgreSQL database + attachment backup/restore acceptance, including wrong-passphrase, integrity and rollback cases.
-5. Build the Windows NSIS installer on a clean Windows Server 2022 runner.
-6. Run install/launch/uninstall and FlaUI smoke tests, then first-run provisioning and employee-PC join on disposable Windows VMs.
-7. Independently test Windows 10/11 installation and a real two-client LAN, then test printer/PDF, permissions, backup restore and financial/stock reconciliation.
+[Run #77](https://github.com/veterinarydev-png/Ved_Med/actions/runs/45351148876) passed:
+- Backend API tests and SQLite migration smoke test.
+- PostgreSQL 17 migrations and append-only ledger checks.
+- Concurrent FEFO issue: two simultaneous 7-unit requests against 10 units produced one success and one conflict; 3 units remained.
+- Encrypted PostgreSQL database + attachment backup/restore, including wrong-passphrase rejection, byte-for-byte attachment restore, restoration of deleted clinical data, removal of post-snapshot data and audit-chain verification.
+- Windows x64 NSIS build and automated install/launch/uninstall smoke test.
 
-## Known production blockers
+### Version 0.4.19 — workflow run #86
 
-- No complete green CI run has been verified for the current `main` source SHA.
-- Clean Windows first-run provisioning, LocalMachine CA trust, client joining and install/upgrade still need exact-head acceptance.
-- Real LAN operation with at least two independent clinic PCs remains to be demonstrated.
-- A separate-destination restore drill must prove database relations, attachments, audit chain, stock and financial balances.
-- Authenticode signing, SmartScreen publisher validation, privacy/retention review and clinic-owner acceptance remain release gates.
-- Cloud backup/sync and Local↔Cloud failover are not accepted as production-ready. PR #29 is not merged and its Hybrid limitations remain.
-- The Android remote manager is planned for V2, not part of this V1 acceptance.
+[Run #86](https://github.com/veterinarydev-png/Ved_Med/actions/runs/45355189428) passed the same backend, PostgreSQL 17, FEFO, backup/restore and Windows installer gates after adding supplier returns. This verifies the merged `0.4.19` baseline, not the new `0.4.20` settlement work.
 
-## Release rule
+### Version 0.4.20 — previously accepted baseline and latest hardening
 
-A source commit is eligible for transfer from the secondary test repository only after its exact SHA has passing automated and Windows acceptance evidence, a review of all changed files, and a security rescan. Production release additionally requires the real-clinic acceptance gates above.
+[Workflow run #125](https://github.com/veterinarydev-png/Ved_Med/actions/runs/45559094733) completed successfully on PR head `bc8f022ad72e0d6db6f0f9dd58d92cea341a15f2`:
+- **86 backend tests passed**, with one Starlette/httpx TestClient deprecation warning.
+- Fresh SQLite migration and PostgreSQL 17 migrations passed through Alembic head `0011_supplier_credit_settlements`.
+- PostgreSQL append-only probe rejected all **16 UPDATE/DELETE attempts** across seven protected record tables.
+- Concurrent PostgreSQL acceptance passed for FEFO dispensing and supplier-credit settlement. Two simultaneous 2.00 EGP collections against a 3.00 EGP credit note produced one success and one HTTP 409 conflict; exactly 2.00 EGP was posted once to the settlement ledger and cashbook, leaving 1.00 EGP outstanding.
+- Encrypted PostgreSQL 17 backup/restore passed, including wrong-passphrase rejection, attachment byte restoration, removal of post-snapshot records and post-snapshot settlement/cashbook entries, and audit-chain verification.
+- Windows x64 NSIS installer built; automated install, launch and uninstall smoke test passed.
+- Release asset publishing was correctly skipped because this was a pull-request run. The latest published Windows installer remains `v0.4.19`; PR #12 must be merged before `v0.4.20` can be published by the main-branch workflow.
+
+
+## Latest hardening after the green baseline
+
+The current PR head `50c528c55f53dca135823a4174f996e62d26bebd` adds:
+- A real PostgreSQL 17 concurrency test for customer invoice payments, alongside existing FEFO and supplier-credit settlement races.
+- A committed Tauri/Rust `Cargo.lock`, generated by workflow run `45831571900`.
+- A Windows pre-build `cargo metadata --locked` check that refuses missing or inconsistent Rust lock state.
+
+Do not treat this new invoice race test as accepted until the full Windows release workflow passes on the latest PR head. The previous green application baseline is recorded in Workflow #125; a new commit requires a new green run.
+
+## Remaining manual clinic acceptance
+
+CI runs are not a live clinic pilot. Before real patient or financial data is entered, the clinic must still validate:
+- PostgreSQL staging migration and restore using the actual database and attachment layout, with separate physical backup media.
+- Two or more client PCs over the actual LAN, including concurrent clinical/finance/inventory transactions and restart/network recovery.
+- Windows service account, Task Scheduler, TLS certificate trust, firewall scope and filesystem ACLs on clinic hardware.
+- Role isolation with real staff accounts, clinical/financial acceptance, printer/PDF output and clinic-owner approval.
+- Backup retention/rotation, an off-site copy and recovery-point objectives.
+- Code signing/SmartScreen reputation and legal/privacy/retention obligations.
+
+## Remaining product features
+
+Not implemented as complete workflows: package-unit conversions, automatic invoice-line creation from inventory sale prices, Google sign-in, phone OTP and cloud sync. Destructive restore is intentionally offline-only; server installation/configuration and LAN TLS/firewall setup remain operator-script workflows.
+
+**Production decision: not certified. Use dummy data only until the manual clinic acceptance gates pass.**

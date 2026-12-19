@@ -7,22 +7,6 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-def _is_valid_email_shape(value: str) -> bool:
-    """Validate basic email structure in linear time without regex backtracking."""
-    if not value or any(character.isspace() for character in value):
-        return False
-    if value.count("@") != 1:
-        return False
-    local_part, domain = value.split("@", 1)
-    return bool(
-        local_part
-        and domain
-        and "." in domain
-        and not domain.startswith(".")
-        and not domain.endswith(".")
-    )
-
-
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -265,18 +249,11 @@ class LoginIn(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
-class ChangePasswordIn(BaseModel):
-    current_password: str = Field(min_length=1, max_length=256)
-    new_password: str = Field(min_length=12, max_length=256)
-
-
 class UserOut(ORMModel):
     id: int
     username: str
     full_name: str
     is_admin: bool
-    is_primary_admin: bool
-    must_change_password: bool
     is_active: bool
     photo_available: bool = False
 
@@ -311,7 +288,7 @@ class OwnerCreate(BaseModel):
         if value is None or not value.strip():
             return None
         value = value.strip()
-        if len(value) > 160 or not _is_valid_email_shape(value):
+        if len(value) > 160 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
             raise ValueError("Invalid email address")
         return value
 
@@ -557,21 +534,12 @@ class InvoiceItemIn(BaseModel):
     description: str = Field(min_length=1, max_length=250)
     quantity: Decimal = Field(default=Decimal("1"), gt=0, max_digits=12, decimal_places=3)
     unit_price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
-    inventory_item_id: int | None = Field(default=None, ge=1)
-    unit_conversion_id: int | None = Field(default=None, ge=1)
-
-    @model_validator(mode="after")
-    def conversion_requires_inventory_item(self):
-        if self.unit_conversion_id is not None and self.inventory_item_id is None:
-            raise ValueError("unit_conversion_id requires inventory_item_id")
-        return self
 
 
 class InvoiceCreate(BaseModel):
     visit_id: int = Field(ge=1)
     items: list[InvoiceItemIn] = Field(min_length=1, max_length=200)
     discount: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
-    idempotency_key: str | None = Field(default=None, min_length=16, max_length=64)
 
 
 class PaymentIn(BaseModel):
@@ -713,22 +681,8 @@ class InventoryItemUpdate(InventoryItemCreate):
     is_active: bool = True
 
 
-class InventoryUnitConversionCreate(BaseModel):
-    unit_label: str = Field(min_length=1, max_length=80)
-    base_units_per_package: Decimal = Field(gt=0, max_digits=12, decimal_places=6)
-
-    @field_validator("unit_label")
-    @classmethod
-    def clean_unit_label(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Package unit label cannot be blank")
-        return value
-
-
 class InventoryReceiptLine(BaseModel):
     inventory_item_id: int = Field(ge=1)
-    unit_conversion_id: int | None = Field(default=None, ge=1)
     batch_number: str = Field(min_length=1, max_length=100)
     expiry_date: date | None = None
     quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
@@ -968,7 +922,7 @@ class ClinicProfileUpdate(BaseModel):
         if value is None or not value.strip():
             return None
         value = value.strip()
-        if not _is_valid_email_shape(value):
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
             raise ValueError("Invalid email address")
         return value
 

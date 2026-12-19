@@ -1,4 +1,4 @@
-import type { ClinicProfile, Invoice, InvoiceDetail, Owner, Pet, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryUnitConversion, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement } from './types';
+import type { ClinicProfile, Invoice, InvoiceDetail, Owner, Pet, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement } from './types';
 
 const TOKEN_KEY = 'vetmed.access_token';
 const DEVICE_KEY = 'vetmed.device_id';
@@ -16,35 +16,7 @@ function deviceId() {
   return id;
 }
 
-function resolveApiBase(value: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error('Vet med API base URL must be an absolute URL.');
-  }
-  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname.toLowerCase());
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
-    throw new Error('Vet med requires HTTPS for remote clinic servers; HTTP is permitted only on loopback.');
-  }
-  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
-    throw new Error('Vet med API base URL must contain only the scheme, host and optional port.');
-  }
-  return parsed.origin;
-}
-
-export const apiBase = resolveApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
-
-function apiUrl(path: string): string {
-  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\\\')) {
-    throw new Error('Invalid Vet med API path.');
-  }
-  const target = new URL(path, apiBase);
-  if (target.origin !== apiBase) {
-    throw new Error('Vet med API requests must remain on the configured clinic server.');
-  }
-  return target.toString();
-}
+export const apiBase = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765';
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers || {});
@@ -54,8 +26,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!(init.body instanceof FormData) && init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetch(apiUrl(path), { ...init, headers });
-  if (response.status === 401 && path !== '/api/auth/login' && getToken() === token) clearToken();
+  const response = await fetch(`${apiBase}${path}`, { ...init, headers });
+  if (response.status === 401 && path !== '/api/auth/login') clearToken();
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try {
@@ -73,7 +45,7 @@ async function download(path: string): Promise<Blob> {
   headers.set('X-Device-ID', deviceId());
   const token = getToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  const response = await fetch(apiUrl(path), { headers });
+  const response = await fetch(`${apiBase}${path}`, { headers });
   if (!response.ok) {
     let message = `Download failed (${response.status})`;
     try { const body = await response.json(); message = body.detail || message; } catch { /* keep status */ }
@@ -85,7 +57,6 @@ async function download(path: string): Promise<Blob> {
 export const api = {
   health: () => request<{status: string; service: string; version: string}>('/health/ready'),
   login: (username: string, password: string) => request<{access_token: string; user: User}>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password, device_id: deviceId() }) }),
-  changePassword: (body:{current_password:string;new_password:string}) => request<User>('/api/auth/change-password',{method:'POST',body:JSON.stringify(body)}),
   bootstrap: (body: {token:string; username:string; full_name:string; password:string}) => request<User>('/api/bootstrap', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => request<{ok: boolean}>('/api/auth/logout', { method: 'POST' }),
   me: () => request<User>('/api/auth/me'),
@@ -107,9 +78,6 @@ export const api = {
   invoices: () => request<Invoice[]>('/api/finance/invoices'),
   cashbook: () => request<CashbookSnapshot>('/api/finance/cashbook'),
   inventoryItems: (q = '', includeInactive = false) => request<InventoryItem[]>(`/api/inventory/items?q=${encodeURIComponent(q)}&include_inactive=${includeInactive}`),
-  inventoryUnitConversions: (itemId:number, includeInactive = false) => request<InventoryUnitConversion[]>(`/api/inventory/items/${itemId}/unit-conversions?include_inactive=${includeInactive}`),
-  createInventoryUnitConversion: (itemId:number,body:{unit_label:string;base_units_per_package:string}) => request<InventoryUnitConversion>(`/api/inventory/items/${itemId}/unit-conversions`,{method:'POST',body:JSON.stringify(body)}),
-  deactivateInventoryUnitConversion: (id:number) => request<InventoryUnitConversion>(`/api/inventory/unit-conversions/${id}/deactivate`,{method:'POST'}),
   inventoryBatches: (itemId?:number, includeDepleted = false) => request<InventoryBatch[]>(`/api/inventory/batches?${itemId ? `item_id=${itemId}&` : ''}include_depleted=${includeDepleted}`),
   inventoryReceipts: () => request<InventoryReceipt[]>('/api/inventory/receipts'),
   supplierReturns: () => request<SupplierReturnDocument[]>('/api/inventory/supplier-returns'),
@@ -124,7 +92,7 @@ export const api = {
     request<InventoryItem>('/api/inventory/items',{method:'POST',body:JSON.stringify(body)}),
   updateInventoryItem: (id:number, body:{sku:string;name:string;category:string;active_ingredient?:string;dosage_form?:string;stock_unit:string;reorder_level:string;default_sale_price?:string;is_active:boolean}) =>
     request<{id:number;sku:string;name:string;category:string;is_active:boolean}>(`/api/inventory/items/${id}`,{method:'PUT',body:JSON.stringify(body)}),
-  createInventoryReceipt: (body: {supplier:string;reference?:string;paid:boolean;payment_method?:string;items:Array<{inventory_item_id:number;unit_conversion_id?:number;batch_number:string;expiry_date?:string;quantity:string;unit_cost:string}>}) =>
+  createInventoryReceipt: (body: {supplier:string;reference?:string;paid:boolean;payment_method?:string;items:Array<{inventory_item_id:number;batch_number:string;expiry_date?:string;quantity:string;unit_cost:string}>}) =>
     request<{id:number;receipt_code:string;status:string;total_cost:string;expense_code?:string|null;cashbook_entry_code?:string|null;batches:Array<{batch_id:number;item_id:number;batch_number:string;quantity:string}>}>('/api/inventory/receipts',{method:'POST',body:JSON.stringify(body)}),
   payInventoryReceipt: (id:number,payment_method:string,reference?:string) =>
     request<{ok:boolean;receipt_id:number;status:string;expense_code:string;cashbook_entry_code:string}>(`/api/inventory/receipts/${id}/pay`,{method:'POST',body:JSON.stringify({payment_method,reference})}),
@@ -137,7 +105,7 @@ export const api = {
   setOpeningBalance: (amount:string,direction:'income'|'expense') => request<{entry_id:number;entry_code:string;amount:string;currency:'EGP'}>('/api/finance/cashbook/opening-balance', {method:'POST',body:JSON.stringify({amount,direction})}),
   invoiceDetail: (id:number) => request<InvoiceDetail>(`/api/finance/invoices/${id}`),
   logInvoicePrint: (id:number) => request<{ok:boolean}>(`/api/finance/invoices/${id}/print`, {method:'POST'}),
-  createInvoice: (body: {visit_id:number; items:Array<{description:string;quantity:string;unit_price:string;inventory_item_id?:number;unit_conversion_id?:number}>; discount:string; idempotency_key:string}) => request<{id:number;invoice_code:string;subtotal:string;discount:string;total:string;currency:'EGP';status:string;duplicate_request?:boolean;stock_allocations?:Array<Record<string,unknown>>}>('/api/finance/invoices', { method: 'POST', body: JSON.stringify(body) }),
+  createInvoice: (body: {visit_id:number; items:Array<{description:string;quantity:string;unit_price:string}>; discount:string}) => request<Record<string,string>>('/api/finance/invoices', { method: 'POST', body: JSON.stringify(body) }),
   addRefund: (id:number, amount:string, method:string) => request<{refund_id:number;net_paid:string;outstanding:string;status:string}>(`/api/finance/invoices/${id}/refunds`, { method:'POST', body:JSON.stringify({amount,method}) }),
   addPayment: (id: number, amount: string, method: string) => request<{payment_id: number; paid: string; outstanding: string; status: string}>(`/api/finance/invoices/${id}/payments`, { method: 'POST', body: JSON.stringify({amount, method}) }),
   owners: (q = '') => request<Owner[]>(`/api/owners?q=${encodeURIComponent(q)}`),
@@ -195,60 +163,6 @@ export const api = {
   deleteFollowUp: (id:number) => request<{ok:boolean}>(`/api/followups/${id}`, {method:'DELETE'}),
   uploadAttachment: (petId:number, file:File, visitId?:number) => { const form = new FormData(); form.append('file',file); if (visitId) form.append('visit_id',String(visitId)); return request<{id:number;original_name:string;size_bytes:number;sha256:string}>(`/api/pets/${petId}/attachments`,{method:'POST',body:form}); },
   audit: () => request<Array<Record<string, unknown>>>('/api/audit/events?limit=100'),
-  auditSince: (afterId:number) => request<Array<Record<string, unknown>>>(`/api/audit/events?after_id=${encodeURIComponent(String(afterId))}&limit=100`),
-  watchAudit: async (
-    afterId: number,
-    onEvent: (event: Record<string, unknown>) => void,
-    signal: AbortSignal,
-    onConnected?: () => void,
-  ) => {
-    const headers = new Headers({ Accept: 'text/event-stream' });
-    headers.set('X-Device-ID', deviceId());
-    const token = getToken();
-    if (token) headers.set('Authorization', `Bearer ${token}`);
-    const response = await fetch(
-      apiUrl(`/api/audit/stream?after_id=${encodeURIComponent(String(afterId))}`),
-      { headers, signal },
-    );
-    if (response.status === 401 && getToken() === token) clearToken();
-    if (!response.ok) {
-      let message = `Activity stream failed (${response.status})`;
-      try {
-        const body = await response.json();
-        message = body.detail || message;
-      } catch { /* retain status */ }
-      throw new Error(message);
-    }
-    if (!response.body) throw new Error('Activity stream is not supported by this client');
-    onConnected?.();
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) return;
-        buffer += decoder.decode(value, { stream: true });
-        let boundary = buffer.indexOf('\n\n');
-        while (boundary >= 0) {
-          const frame = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          const data = frame.split(/\r?\n/)
-            .filter(line => line.startsWith('data:'))
-            .map(line => line.slice(5).trim())
-            .join('\n');
-          if (data) {
-            try { onEvent(JSON.parse(data) as Record<string, unknown>); }
-            catch { /* ignore malformed frames and keep the stream alive */ }
-          }
-          boundary = buffer.indexOf('\n\n');
-        }
-      }
-    } finally {
-      reader.releaseLock();
-    }
-  },
   verifyAudit: () => request<{valid:boolean;first_invalid_event_id:number|null}>('/api/audit/verify'),
   backups: () => request<BackupsSnapshot>('/api/backups'),
   createBackup: (passphrase:string) => request<{filename:string;size_bytes:number;sha256:string;modified_at:string}>('/api/backups',{method:'POST',body:JSON.stringify({passphrase})}),

@@ -77,11 +77,11 @@ def test_0012_migration_backfills_legacy_batches_and_restores_ledger_guards(tmp_
                     "item_id": item.id,
                     "receipt_id": receipt.id,
                     "batch_number": "LEGACY-BOX",
-                    "expiry_date": date(2027, 12, 31).isoformat(),
+                    "expiry_date": date(2027, 12, 31),
                     "received_quantity": "10.000",
                     "remaining_quantity": "7.000",
                     "unit_cost": "2.75",
-                    "received_at": datetime.now(timezone.utc).isoformat(),
+                    "received_at": datetime.now(timezone.utc),
                     "created_by": user.id,
                 },
             )

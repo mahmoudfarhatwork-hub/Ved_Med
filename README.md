@@ -8,7 +8,7 @@ Vet med is built around a longitudinal medical record for every animal, linked t
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist.
 
-> **Release status (9 December 2026):** `v0.4.20` remains the latest published Windows installer. Source version `0.4.21` is in `main` as an unreleased candidate. PR #26 (Local V1: Windows first-run server provisioning, client joining, and atomic invoice-to-inventory posting) was merged on 9 December, but this newer source head has not yet passed a complete exact-commit acceptance run. The primary repository intentionally has no GitHub Actions workflows; the agreed CI test target is the secondary repository `mahmoudfarhatwork-hub/Ved_Med`, with passing evidence required before moving a tested commit back to this primary repository. Production acceptance remains pending; use dummy data only until every release gate passes.
+> **Release status (28 November 2026):** `v0.4.20` remains the latest published Windows installer. Source candidate `0.4.21` includes merged PR #21 (package-unit conversions) and PR #22 (live administrator staff-activity feed), in addition to the previously merged invoice catalogue picker and medical attachment preview. PR #23 (primary administrator and first-login password policy) remains Draft and is not merged. Production acceptance is still pending; use dummy data until the clinic acceptance gates pass.
 
 ## What is implemented
 
@@ -49,12 +49,11 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 - The project is not production-certified. Windows CI is not a clinic-PC acceptance test.
 - Still required before real clinic data: PostgreSQL staging migration and physical-media restore drill; multi-PC LAN and concurrent-write/restart recovery tests; Windows service account, TLS, firewall and filesystem ACL validation; role-isolation checks with real staff accounts; printer/PDF acceptance; backup retention/off-site copy and clinic-owner approval; code signing and privacy/retention review.
 - PR #21 package-unit conversions are merged into source candidate `0.4.21`, but are not included in the published `v0.4.20` installer.
-- PR #26 Local V1 is merged into `main`, but invoice-to-inventory posting and first-run/client-join deployment remain release-candidate paths until backend, PostgreSQL concurrency, migration and clean Windows end-to-end tests pass on the exact current SHA.
+- Automatic stock deduction from invoice drafts is a separate phase. Selecting a catalogue item only pre-fills the draft; it must not change inventory until an explicit, atomic and idempotent posting workflow is implemented.
 - Cloud sync and local-to-cloud failover are not implemented. No completed Supabase or Cloudflare R2 integration is present. Encrypted local backup/restore exists; cloud backup, sync, recovery and failover require their own design and acceptance.
-- The Android remote-management application (manager dashboard over the cloud) is a planned Vet_Med V2 feature; it is not implemented in the current desktop release.
 - Google sign-in and phone OTP are intentionally excluded; account access remains username/password provisioned by the clinic administrator. Owner/clinic phone and email fields remain contact information only.
 - Destructive restore remains an offline maintenance operation; in-app backup listing, creation and integrity verification are implemented.
-- PR #23 (primary administrator and first-login password policy) was merged into `main` on 5 December 2026. Its earlier run #179 is historical and must not be used as the current release status.
+- PR #23 is still Draft: primary-administrator protections and temporary-password enforcement have not been merged. Fixed the nullable-user and logout screen state, hardened migration 0013 for new and existing databases, and added migration regression tests. Latest exact-head run #179 failed before runner allocation (`runner_id=0`, no steps/logs); the reason must be checked in GitHub Actions job Annotations.
 - Duplicate owner/pet merge, consent/emergency workflows, species-specific clinical decision support, branded PDF/receipt templates and English/LTR localization remain incomplete.
 
 
@@ -78,7 +77,7 @@ Vet_med/
 ### Server PC
 
 - Windows 10/11 64-bit.
-- Python 3.11+ (recommended 3.14.10 for the Windows local-server runtime).
+- Python 3.11+ (recommended 3.12+).
 - Docker Desktop with Compose, or a managed local PostgreSQL 17 installation.
 - PostgreSQL client tools (`pg_dump`, `pg_restore`) for database backup/restore.
 - Reserved LAN IP, stable local DNS name, wired Ethernet and preferably a UPS.
@@ -88,7 +87,7 @@ Vet_med/
 - Windows 10/11 64-bit and Microsoft Edge WebView2 Runtime.
 - Node.js 22.x + npm 10.x are required by the current frontend build scripts; the complete frontend build remains unverified until the CI/Windows build passes.
 - Rust stable with the `x86_64-pc-windows-msvc` target + Microsoft C++ Build Tools (MSVC) for Tauri Windows packaging.
-- Clinic root CA public certificate installed in the Windows `LocalMachine\\Root` trust store by the elevated machine installer; this applies to every Windows account on the PC.
+- Clinic root CA public certificate installed in the Windows trust store.
 
 ## Build the Windows desktop installer
 
@@ -101,7 +100,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 
 The script uses winget to install missing Node.js 22, Rust and the Microsoft C++ Build Tools workload, checks/installs the Microsoft WebView2 Runtime when needed, prepares the MSVC environment, installs/checks frontend dependencies, runs TypeScript + Vite, then builds the Tauri NSIS installer and writes a SHA-256 release manifest. Internet access is required for prerequisite/package downloads unless the dependencies are already installed; use `-Registry` for an approved npm mirror. The output is under `apps\desktop\src-tauri\target\release\bundle\nsis`.
 
-The Local V1 source candidate changes the installer flow: on the first/main clinic PC, the NSIS post-install hook can start the elevated first-run setup that installs the dedicated PostgreSQL 17 service and local API; on an employee PC, it launches the clinic-join flow using the server-generated join ZIP. The build script creates the installer; deployment happens when the installer is run. This primary repository does not run GitHub Actions. The designated secondary test repository is `mahmoudfarhatwork-hub/Ved_Med`; its workflow must validate the exact source SHA before that validated revision is copied back here. A local build or draft installer is not proof of production readiness.
+This script builds the **desktop client only**. It does not install PostgreSQL or deploy the clinic API on the server PC. The server has a separate installation and LAN/TLS acceptance process below. GitHub Actions runs the backend tests and Windows installer workflow after the source is pushed to GitHub; a workflow file being present is not proof that the remote build has passed.
 
 ## Run backend tests
 
@@ -122,7 +121,7 @@ Or after preparing `.venv`, run `scripts/run-tests.ps1`.
 1. Run `scripts/start-dev.ps1` in one PowerShell window. It starts a loopback-only API with a development SQLite database.
 2. Run `scripts/start-desktop-dev.ps1` in a second window.
 3. Open the local Vite URL shown in the terminal (normally `http://127.0.0.1:1420`).
-4. Use **إعداد المدير لأول مرة** and paste the one-time manager token displayed in the elevated PowerShell window after the installed local server becomes ready. If you need to display it again on the installed host, run `C:\\ProgramData\\VetMed\\scripts\\show-bootstrap-token.ps1` from an elevated PowerShell window. Development mode uses `apps/server/data/bootstrap.token` and the source-tree helper `scripts/show-bootstrap-token.ps1`.
+4. Use **إعداد المدير لأول مرة** and the token printed by the API or stored at `apps/server/data/bootstrap.token`. The token can be viewed from the server PC with `scripts/show-bootstrap-token.ps1`.
 5. This mode is only for development. Do not share the SQLite database with other PCs or use it for live clinic records.
 
 ## Prepare the local PostgreSQL server
@@ -146,19 +145,15 @@ On the server PC, replace the example IP with the reserved server IP:
 .\scripts\create-lan-certificate.ps1 -DnsName vetmed.local -ServerIp 192.168.1.10
 ```
 
-The first-run installer selects an active IPv4 adapter on a Windows `Private` network profile, prefers a physical adapter with a gateway, and scopes the TCP/8765 firewall rule to that adapter and its local subnet. Reserve the selected server IP in the router so it does not change. Public network profiles are rejected; do not change a public/untrusted network to Private merely to bypass this check. The setup creates the clinic CA and server certificate, then restricts the certificate directory with Windows ACLs while preserving access for the elevated setup identity. The private CA key and server private key must stay on the server. The server leaf certificate is valid for 825 days; renew it before expiry with `scripts/renew-lan-server-certificate.ps1 -ServerIp 192.168.1.10` from an elevated PowerShell window on the server. This renews only the leaf certificate under the existing CA, backs up the previous cert/key pair, stops the API, validates the new HTTPS readiness, and rolls back on failure. Existing clients do not need to reinstall CA trust; if the server IP changed, regenerate the clinic join ZIP and rerun the join script on each client so its hosts entry is updated. For an automatic startup task, run `scripts/install-api-task.ps1` as Administrator after PostgreSQL and the `.env` file are ready. The installer applies database migrations using the protected migration credential before registering the task. At startup, the task waits for PostgreSQL to become reachable, verifies the schema is current, validates the ASGI startup lifecycle and TLS key pair, then starts Uvicorn with separate stdout/stderr logs and Task Scheduler restart recovery. The selected `-EnvFile` path is passed through to the startup task. Production installation uses only the runtime packages in `apps/server/requirements.txt`; test tools stay in `requirements-dev.txt`. Without a valid TLS pair the service intentionally binds to loopback only. Check `https://vetmed.local:8765/health/ready` from the server and from each client after certificate trust and join-package setup. To remove only the scheduled task (not clinic data), run `scripts/remove-api-task.ps1`.
+The script creates the clinic CA and server certificate, then restricts the certificate directory with Windows ACLs. The private CA key and server private key must stay on the server. For an automatic startup task, run `scripts/install-api-task.ps1` as Administrator after PostgreSQL and the `.env` file are ready. It creates a Windows Task Scheduler task that waits up to five minutes for PostgreSQL, applies migrations, and starts the API after boot, with restart-on-failure and rolling text logs under the configured data directory. The selected `-EnvFile` path is passed through to the startup task. Production installation uses only the runtime packages in `apps/server/requirements.txt`; test tools stay in `requirements-dev.txt`. Without valid server certificates the service intentionally binds to loopback only. Check `https://vetmed.local:8765/health/ready` from the server and from each client after certificate trust and DNS setup. To remove only the scheduled task (not clinic data), run `scripts/remove-api-task.ps1`.
 
-The server setup creates a join package containing the public CA certificate and clinic endpoint metadata only. The CA private key and server private key must never be copied to employee PCs.
-
-On each employee PC, run the client join flow as Administrator, select the ZIP generated on the main clinic PC, and compare the displayed verification code with the code shown on the server:
+Copy only `apps/server/certs/vetmed-root-ca.crt.pem` to each client PC and install it for the appropriate Windows user:
 
 ```powershell
-.\scripts\join-clinic.ps1 -Interactive
+.\scripts\trust-vetmed-ca.ps1 -CaCertificate C:\Path\To\vetmed-root-ca.crt.pem
 ```
 
-The join flow verifies the CA code, installs the public CA into `LocalMachine\\Root`, and configures the clinic hostname. This machine-wide store is deliberate: it keeps the clinic API trusted for ordinary employee accounts even when the installer was elevated by a different administrator account. The standalone `scripts/trust-vetmed-ca.ps1` helper also requires Administrator rights and uses the same verified machine-store implementation.
-
-Build every client against the same DNS name (not an arbitrary IP unless the IP is also included in the certificate SAN and the installer is built with that exact API origin):
+Configure DNS or the Windows hosts file so `vetmed.local` resolves to the reserved server IP. After DNS/hosts resolution and CA setup, build the client against that same DNS name (not an arbitrary IP unless the IP is also included in the certificate SAN and the installer is built with that exact API origin):
 
 ```powershell
 .\scripts\build-desktop-windows.ps1 -ApiBaseUrl https://vetmed.local:8765
@@ -168,7 +163,7 @@ Run `scripts/allow-lan-api.ps1` as Administrator on the server to allow TCP/8765
 
 ## Encrypted USB backup and restore
 
-For the in-app backup workspace, set `VETMED_BACKUP_DIR` in `apps/server/.env` to a dedicated folder on a separate local NTFS volume (for example `E:/VetMedBackups`), then run `scripts/install-api-task.ps1` elevated so the scheduled API task can validate the drive and grant `NT AUTHORITY\\LOCAL SERVICE` the required folder access. Network shares and non-NTFS volumes are not supported by this LocalService configuration. The Windows installer refuses the system drive. Re-run the setup command after changing the destination; it stops the API before changing service ACLs and restarts it after the updated settings are applied. The desktop page can then create an encrypted backup and verify its integrity. A missing/disconnected target fails closed; the API does not silently fall back to the system drive.
+For the in-app backup workspace, set `VETMED_BACKUP_DIR` in `apps/server/.env` to a dedicated folder on a separate filesystem (for example `E:/VetMedBackups`), then run `scripts/install-api-task.ps1` elevated so the LocalSystem API task can validate the drive and receive folder access. The Windows installer refuses the system drive. Restart the API after changing the destination. The desktop page can then create an encrypted backup and verify its integrity. A missing/disconnected target fails closed; the API does not silently fall back to the system drive.
 
 Create an encrypted backup manually when needed:
 

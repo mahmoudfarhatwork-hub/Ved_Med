@@ -171,10 +171,10 @@ def main() -> None:
                 constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
                 require(
                     constraint == "anesthesia_records_visit_id_fkey",
-                    f"Visit delete failed for an unexpected reason: {exc}",
+                    f"Visit deletion failed for an unexpected reason: {exc}",
                 )
             else:
-                raise RuntimeError("PostgreSQL accepted direct visit deletion with linked anesthesia.")
+                raise RuntimeError("PostgreSQL accepted direct deletion of a visit with anesthesia history.")
 
             vaccination = Vaccination(
                 visit_id=visit.id,

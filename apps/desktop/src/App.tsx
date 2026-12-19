@@ -294,7 +294,9 @@ export default function App() {
       }
     } catch (e) {
       if (requestId === auditRequestId.current && getToken() === token &&
-          generation === accountGeneration.current && userId === currentUserId.current) setError((e as Error).message);
+          generation === accountGeneration.current && userId === currentUserId.current) {
+        setError((e as Error).message);
+      }
     } finally {
       if (requestId === auditRequestId.current && generation === accountGeneration.current && userId === currentUserId.current) {
         setAuditLoading(false);
@@ -334,6 +336,7 @@ export default function App() {
       setBusy(false);
       return;
     }
+    try {
     const generation = accountGeneration.current;
     const userId = currentUserId.current;
     try {
@@ -630,7 +633,7 @@ export default function App() {
   }
 
   function logout() {
-    // Revoke with the current token, then invalidate the local session immediately.
+    // Revoke using the current token, then invalidate the local session immediately.
     if (getToken()) void api.logout().catch(() => undefined);
     clearToken();
     setActiveUser(null);

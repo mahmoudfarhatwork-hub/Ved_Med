@@ -1,58 +1,138 @@
 # Vet med — Build & Acceptance Status
 
-**Snapshot:** 9 December 2026  
-**Source version:** `0.4.21` candidate  
-**Latest published Windows installer:** `v0.4.20`  
-**Production decision:** NOT APPROVED — controlled dummy-data testing only.
+**آخر تحديث:** 1 ديسمبر 2026  
+**المستودع المعتمد للعمل:** `mahmoudfarhatwork-hub/Ved_Med` — الحساب الاحتياطي  
+**فرع العمل الجاري:** `work/cloud-backup-restore-2026-12-01`  
+**النسخة الموجودة حاليًا في ملفات المشروع:** `0.4.21`  
+**النسخة التالية المستهدفة بعد اكتمال المراجعة ونجاح CI:** `0.4.22` (مخططة فقط؛ لم تُبنَ بعد)  
+**الحالة:** أولوية العمل الحالية هي Cloud. أُضيف مخزن نسخ مؤقت مشفر على Supabase Storage، وأُنشئ Bucket خاص له. كود API والنقل اللاحق إلى R2 موجود على فرع التطوير، لكنه لم يُختبر عبر CI أو تشغيل API منشور، ولا يعتمد للاستخدام الإنتاجي.
 
-## Repository and CI policy
+**آخر مقارنة مؤكدة مع `main`:** متقدم 127 commit دون commits خلفه. لم يُفتح PR لهذا الفرع بعد؛ `main` لم يتغير.
 
-- Primary source of truth: `veterinarydev-png/Ved_Med`, branch `main`.
-- Baseline inspected for this maintenance update: `afbf236bb85ee643b9fd0d6d914b994f1a997ea7`.
-- GitLab is no longer part of the project CI plan; the obsolete `.gitlab-ci.yml` file is removed.
-- The primary repository intentionally contains no GitHub Actions workflows. Do not trigger Actions here.
-- The designated Actions test mirror is `inkstick339-spec/Test2_ved_med`. The complete source snapshot is copied there on branch `ci/test-run-2026-12-09`; the Windows release workflow is retained only in that test repository. The primary repository itself must remain free of GitHub Actions workflows.
-- The previous test mirror `mahmoudfarhatwork-hub/Ved_Med` is retired for CI after repeated hosted-runner allocation failures (`runner_id = 0`, no job steps or logs). Those attempts were infrastructure blockers, not source test results.
-- Automated validation of this exact source snapshot is pending until the new test mirror's Actions run completes. Do not report the new tests or installer build as passing before checking the run's final conclusion and installer artifact.
+**تقدم Cloud في الفرع الجاري:**
+- إصلاح فحص اعتماد مخطط Supabase ليتعامل مع قاعدة البيانات الحالية قبل ترحيلات المزامنة، ويقبل سلسلة Alembic من `0013` حتى `0018`.
+- إضافة migration `0018_cloud_sync_table_security` لقفل جداول المزامنة خلف RLS وإلغاء صلاحيات الوصول المباشر من `PUBLIC` و`anon` و`authenticated`.
+- إنشاء Bucket حقيقي باسم `vetmed-backup-archives` داخل مشروع Supabase: Private، حد الملف 8 MiB، وMIME محدد. فحص قاعدة البيانات أكد أن التخزين كان فارغًا قبل إنشائه وأن Bucket النسخ لا يحتوي ملفات حتى الآن.
+- جداول Supabase Storage لديها RLS مفعّل؛ لا توجد سياسات عامة على `storage.objects`. مفتاح `service_role` سيظل على الخادم فقط.
+- إضافة `SupabaseBackupArchiveStore`: يقسم ملف VMBK02 المشفر إلى أجزاء 8 MiB، ويرفع الـManifest أخيرًا، ويتحقق من الحجم وSHA-256 عند التنزيل، وينظف الرفع الجزئي عند ظهور خطأ.
+- حدود وقائية للمخزن المؤقت: 512 MiB لكل نسخة و768 MiB إجماليًا لكل ملفات Storage في المشروع، لتترك مساحة لبقية مرفقات العيادة.
+- تغيير Render Blueprint لاستخدام Supabase المؤقت بدل R2 الآن؛ لا توجد مفاتيح R2 مطلوبة للنشر الأولي.
+- إضافة أمر `migrate-archive` لنقل النسخ إلى R2 مستقبلًا، مع تنزيل كامل من R2 ومقارنة SHA-256 قبل أي حذف. المصدر لا يُحذف افتراضيًا.
+- إضافة مسار الاستعادة من وجهة الأرشيف الحالية (Supabase المؤقت أو R2)، مع إنشاء نسخة رجوع ورفعها قبل تعديل قاعدة البيانات؛ الاستعادة تظل صيانة Offline بعد إيقاف API.
+- تحديث شاشة النسخ والوثائق وملف `.env.example` لدعم Supabase المؤقت وقيوده.
+- تطبيق Desktop يدعم تغيير عنوان API إلى HTTPS من شاشة الدخول. التبديل الإداري المتكامل Local/Cloud مع مقارنة الفروقات ما زال غير منفذ ويتطلب إكمال Hybrid.
 
-## Current source/release state
+**متطلبات الإكمال الخارجي للسحابة:**
+- Supabase: إعداد `VETMED_DATABASE_URL` و`SUPABASE_SERVICE_ROLE_KEY` و`VETMED_BOOTSTRAP_TOKEN` في أسرار الاستضافة. لا تضع هذه القيم في Git أو المحادثة.
+- Render: تم إنشاء Blueprint باسم `vetmed-cloud-staging` على الفرع الحالي مع `autoSync=false`، لكن التخطيط والإنشاء رُفضا بخطأ `need_payment_info` / HTTP 402. لم تُنشأ خدمة API ولم يبدأ أي Deploy. يلزم أن يتولى صاحب حساب/مسؤول العيادة إعداد الفوترة لدى Render إذا قرر الاستمرار؛ لم تُضف أي بيانات بطاقة أو أسرار.
+- R2: مؤجل بناءً على قرارك إلى أن يجهز الدكتور الـBucket والمفتاح. كود النقل جاهز في الفرع، ولم تُنشأ أي موارد أو مفاتيح R2.
+- لم تُطبق ترحيلات `0013–0018` على قاعدة Supabase بعد، ولم تُنشأ حسابات موظفين أو بيانات عيادة. التغيير الفعلي على Supabase حتى الآن هو Bucket التخزين الخاص الفارغ فقط.
+- أُضيف اختبار لعقد readiness الخاص بBucket Supabase المؤقت؛ جميع اختبارات الفرع ما زالت غير مشغّلة. لم يتم اختبار رفع/تنزيل فعلي من API لأن الخدمة غير منشورة، لذا لا تعتبر الميزة معتمدة للإنتاج.
 
-- PR #23 (primary administrator and first-login password policy) is merged.
-- PR #26 (Local V1 Windows setup, client join, local PostgreSQL 17 provisioning and invoice-to-inventory posting) was merged into `main` on 9 December 2026. Its merge does not itself prove clean-machine installation or commercial readiness.
-- PR #29 (Local + Cloud + Hybrid integration) remains an open Draft and is not merged. Its description explicitly states that inbound Hybrid events are staged rather than applied, conflict handling and attachment synchronization are incomplete, and automatic Local↔Cloud failover is not implemented.
-- `0.4.21` is a source candidate only. Do not publish it as a production release. The last published Windows installer remains `v0.4.20`.
+## الحالة التنفيذية
 
-## Security regression coverage
+- PR #2 مفتوح كـ Draft على الفرع الأقدم `work/cloud-readiness-2026-11-30` ولم يُدمج. PR #1 كذلك Draft. لا يوجد PR للفرع الحالي ولا تغييرات على `main`.
+- تطوير Cloud Backup/Restore ومخزن Supabase المؤقت ونقل R2 لاحقًا موجود في الفرع الجاري؛ لم يتم تشغيل CI أو دمج التغييرات.
+- أُضيف Dockerfile لخدمة Cloud يضم PostgreSQL 17 client tools، وتم تعديل Blueprint إلى Docker مع بقاء `autoDeployTrigger: off`. لا توجد خدمة Render منشورة.
+- Render Blueprint يحدد Bucket Supabase المؤقت. Blueprint موجود بحالة created لكن أول sync فشل بسبب متطلب معلومات الدفع؛ لا توجد خدمة Render منشورة ولا Deploy.
+**وثائق Cloud Backup/Restore:** `docs/CLOUD_BACKUP_RESTORE_AR.md` — توضح المكونات والقيود ومتطلبات PostgreSQL ووجهة التخزين المحلية أو S3/R2.
 
-The source contains fixes and regression coverage for the previously reported findings, including audit permission filtering/redaction, session revalidation during audit streaming, protected visit deletion, SQLite write/audit serialization, bounded backup manifests, backup/file mutation coordination, and verified TLS for remote PostgreSQL backup/restore.
+- آخر CI مكتمل ومؤكد قبل فرع Cloud Backup الجديد هو [run #38](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/46540584841) على commit `7572bf56cc83f49701314224c5a71eaa979dc8a0`.
+- جميع البوابات الست في ذلك التشغيل نجحت: Backend/Migrations، Desktop Build، PostgreSQL 17 migration، concurrency، encrypted backup/restore، وWindows NSIS install/launch/uninstall.
+- هذا النجاح يخص رأس الفرع السابق فقط؛ لم يتم تشغيل CI على `work/cloud-backup-restore-2026-12-01` بعد، وبالتالي لا ننسب نجاح run #38 إلى تعديلات Cloud Backup الجديدة.
+- المثبت الحالي المتاح هو `0.4.21` من [Draft Release](https://github.com/mahmoudfarhatwork-hub/Ved_Med/releases/tag/untagged-8c3a8c223826781d28ef) على commit أقدم؛ لا يضم تعديلات الفرع الحالي. الهدف بعد اكتمال المراجعة واجتياز CI هو إخراج `0.4.22`، ولم يُبنَ أو يُنشر بعد.
+- التعديلات الجديدة تضيف حزمة Server ومigrations داخل موارد المثبت، إعداد Local first-run على جهاز العيادة الرئيسي، وbootstrap للمدير من التطبيق دون نسخ رمز محلي.
+- لم يتم دمج PR #2، ولم يتم تعديل `main`، ولم يتم نشر Render أو Cloud API.
 
-The maintenance update adds explicit tests for:
-- Case-insensitive login throttling across username casing variants.
-- Password rotation preserving the current session while revoking other sessions.
-- Concurrent old-password login versus password rotation: an old-password session must never remain valid after rotation completes.
+## ما اكتمل أو اجتاز الاختبار
 
-These tests are source changes only until a test runner executes them. Do not report them as passing before CI evidence exists.
+- الهوية والصلاحيات: حساب المدير الرئيسي، تقييد صلاحيات الموظفين، وتغيير كلمة المرور المؤقتة عند أول دخول ضمن الفرع.
+- نشاط الموظفين: سجل تدقيق وسلسلة تحقق، وتغذية نشاط لحظية للمدير عبر SSE مع إعادة الاتصال.
+- المخزون: الوحدات الأساسية وتحويلات العبوات، الدفعات والصلاحية، FEFO، التسويات والمرتجعات.
+- ربط الفاتورة بالمخزون: حفظ صنف المخزون ووحدة البيع، خصم ذري ضمن معاملة الفاتورة، FEFO، منع المخزون غير الكافي، مفتاح Idempotency لمنع تكرار الخصم، حفظ تفاصيل الدفعات، وسجل التدقيق.
+- اختبار التحويل: بيع عبوتين بمعامل 5 يخصم 10 وحدات أساسية ويحتفظ بتفاصيل العبوة والدفعة.
+- المالية: فواتير ومدفوعات واستردادات ومصروفات ودفتر نقدية وتسويات موردين.
+- النسخ المحلي: PostgreSQL + المرفقات في حزمة مشفرة، واختبارات إنشاء/تحقق/استعادة.
+- استعادة PostgreSQL المحلية ونسخة الرجوع تنفذان الآن باستخدام `pg_restore --single-transaction` لتجنب تطبيق جزئي غير ذري.
+- Windows Desktop: بناء NSIS واختبار التثبيت والتشغيل والإزالة بنجاح.
+- Local first-run: المثبت يضم server payload، ويجهز PostgreSQL 17 وPython 3.12، role/database وsecrets، TLS، firewall محدودًا إلى Private/LocalSubnet، وScheduled Task للـAPI؛ ثم يفتح شاشة المدير الأول مباشرة.
+- حماية CA: إعادة التثبيت لا تعيد توليد شهادة الجذر عند فقدان أحد ملفاتها؛ يتوقف الإعداد ويطلب استرجاع المفتاح/الشهادة أو تدوير CA بشكل مقصود حتى لا تنقطع ثقة أجهزة تم ضمها سابقًا.
+- تحسين Local في فرع التطوير: تمرير كلمات مرور PostgreSQL عبر option file محمي مؤقتًا بدل سطر أوامر winget، وفحص إصدار PostgreSQL client/server وملكية قاعدة vetmed واتصال مستخدم التطبيق.
+- أضيفت اختبارات Python ثابتة للتحقق من عقد إعداد Local (حماية كلمات المرور، إصدار PostgreSQL، ملكية قاعدة البيانات، وحماية CA)؛ لم تُشغّل بعد.
+- إعداد أجهزة الموظفين: جهاز الاستضافة ينشئ ZIP عامًّا يحتوي CA certificate وIP/hostname فقط. يختاره العميل أثناء التثبيت، ويقارن 16 خانة من SHA-256 قبل تثبيت CA وإضافة DNS محليًا. لا يحتوي ZIP أي مفاتيح خاصة.
+- الإعداد المحلي لا يحتاج نسخ bootstrap token؛ الخادم يسمح به فقط من loopback وTauri Origin موثوق، ويمنعه نهائيًا بعد إنشاء أول مستخدم.
+- مجلدات التطبيق والبيانات والمفاتيح في ProgramData مقيدة إلى SYSTEM وAdministrators بصلاحيات recursive، ويُكتب سجل إعداد محمي في C:\ProgramData\VetMed\setup.log؛ إزالة Desktop يجب ألا تحذف بيانات العيادة.
+- اختبار NSIS يضيف تحققًا من وجود ملفات server payload ووجود marker في ProgramData بعد إزالة التطبيق.
 
-## Required validation sequence
+## Local — المتبقي
 
-1. Run backend pytest with deprecation warnings treated as errors, Python compile checks and release-version consistency checks.
-2. Run frontend npm clean install, TypeScript check and production build.
-3. Run PostgreSQL 17 migrations, append-only database guards and finance/inventory concurrency acceptance.
-4. Run encrypted PostgreSQL database + attachment backup/restore acceptance, including wrong-passphrase, integrity and rollback cases.
-5. Build the Windows NSIS installer on a clean Windows Server 2022 runner.
-6. Run install/launch/uninstall and FlaUI smoke tests, then first-run provisioning and employee-PC join on disposable Windows VMs.
-7. Independently test Windows 10/11 installation and a real two-client LAN, then test printer/PDF, permissions, backup restore and financial/stock reconciliation.
+- اختبار التثبيت التلقائي end-to-end على جهاز Windows 10/11 نظيف مع PostgreSQL installer الفعلي، ثم التحقق من Windows Service وAPI بعد reboot.
+- اختبار أن مدير العيادة يستطيع إنشاء الحساب الأول من شاشة التطبيق وأن bootstrap يُرفض للمرة الثانية.
+- نقل ملف الانضمام العام عبر USB موثوق إلى كل عميل، ثم اختبار HTTPS فعليًا بعد مطابقة البصمة؛ لم يُنفذ اختبار أجهزة LAN حقيقي بعد.
+- اختبار جهازين أو ثلاثة على LAN، الكتابة المتزامنة، إعادة الاتصال بعد انقطاع، وتحقق صلاحيات الملفات/مجلدات البيانات.
+- اختيار قرص منفصل للنسخ، وإجراء restore drill في بيئة معزولة.
+- اختبار إلغاء تثبيت Desktop مع التأكد من بقاء PostgreSQL وProgramData والنسخ والمرفقات.
 
-## Known production blockers
+نجاح Windows CI لا يساوي قبول شبكة عيادة فعلية. لا تستخدم بيانات مرضى أو بيانات مالية حقيقية قبل إغلاق هذه الخطوات.
 
-- No complete green CI run has been verified for the current `main` source SHA.
-- Clean Windows first-run provisioning, LocalMachine CA trust, client joining and install/upgrade still need exact-head acceptance.
-- Real LAN operation with at least two independent clinic PCs remains to be demonstrated.
-- A separate-destination restore drill must prove database relations, attachments, audit chain, stock and financial balances.
-- Authenticode signing, SmartScreen publisher validation, privacy/retention review and clinic-owner acceptance remain release gates.
-- Cloud backup/sync and Local↔Cloud failover are not accepted as production-ready. PR #29 is not merged and its Hybrid limitations remain.
-- The Android remote manager is planned for V2, not part of this V1 acceptance.
+## Supabase / Cloud
 
-## Release rule
+المشروع `Ved_Med` نشط على PostgreSQL 17.12 في `eu-central-1`.
 
-A source commit is eligible for transfer from the secondary test repository only after its exact SHA has passing automated and Windows acceptance evidence, a review of all changed files, and a security rescan. Production release additionally requires the real-clinic acceptance gates above.
+- 37 جدولًا في public وRLS مفعّل على 37/37.
+- 37 سياسة حماية موجودة.
+- ثلاث migrations مسجلة في Supabase.
+- ثلاث Storage buckets خاصة: `medical-attachments` (25 MiB)، `profile-photos` (5 MiB)، `user-profile-photos` (5 MiB).
+- Security Advisor لم يعرض مخالفات أمنية عند آخر فحص.
+- لا توجد سجلات عيادة أو مستخدمون؛ لم يتم إنشاء المدير الأول.
+- Performance Advisor يعرض 88 ملاحظة INFO عن فهارس غير مستخدمة؛ لا تُحذف قبل ظهور workload فعلي وقياسه.
+
+**ما أضيف في فرع التطوير المنفصل (غير مختبر عبر CI بعد):**
+- إنشاء VMBK02 مشفر يضم مخطط/بيانات `public` الخاص بالتطبيق وملفات المخازن الخاصة الثلاثة.
+- جرد ملفات Storage عبر اتصال PostgreSQL موثوق، مع استبعاد إدخالات المجلدات، وفحص الحجم وSHA-256 وثبات قائمة الملفات أثناء النسخ، وإعادة تطبيق قوائم MIME وحدود الحجم للمخازن الثلاثة عند النسخ والاستعادة.
+- الاستعادة تستهدف `public` فقط ولا تعيد إنشاء مخططات Supabase الداخلية؛ يعاد رفع ملفات Storage عبر واجهة Supabase مع حذف الملفات الزائدة.
+- قبل الاستعادة تُنشأ نسخة رجوع مشفرة كاملة، وتُستخدم تلقائيًا عند فشل الاستعادة.
+- فحص النسخة في API وCLI يتحقق من manifest وقاعدة البيانات وملفات Storage، لا من سلامة التشفير وحدها.
+- إضافة Endpoint تنزيل النسخة المشفرة بصلاحية backups.view مع تسجيل hash/الحجم في سجل التدقيق، وزر تنزيل من واجهة Desktop؛ لم يُختبر CI بعد.
+- إضافة تخزين أرشيف S3-compatible اختياري (مناسب لـR2): رفع VMBK02 بعد التشفير، قائمة وتنزيل النسخ، والتحقق من الصلاحيات والـSHA-256.
+- إضافة بنية أولية للمزامنة: backfill لهويات UUID للسجلات الموجودة دون إدخالها تلقائيًا إلى outbox، والتقاط create/update/delete للكيانات التجارية داخل transaction، وروابط FK ثابتة، وtombstones، مع استبعاد حسابات الموظفين والجلسات وسلسلة audit من المزامنة التلقائية.
+- تم تعزيزها بقفل صفوف الهوية بترتيب ثابت لتسلسل revision تحت التزامن، وإعادة استخدام هويات أضيفت في flush سابق داخل المعاملة، ومسح pending events بعد فشل flush/rollback. أضيفت اختبارات، لكنها لم تُشغّل لأن CI ما زال متوقفًا حسب الاتفاق.
+- إضافة أداة لتدوير Node UUID عند فصل نسخة قاعدة بيانات مستنسخة، بشرط عدم وجود أحداث غير منشورة أو tombstones غير مؤكدة.
+- فحص توفر أدوات PostgreSQL 17+ مطلوب قبل إتاحة النسخ والاستعادة، واستعادة schema public تنفذ داخل معاملة PostgreSQL واحدة.
+- أضيفت اختبارات وحدات S3 storage واختبارات Local installer؛ لم يتم تشغيلها بعد.
+
+**المتبقي:** تشغيل FastAPI متصلًا بـSupabase، وضبط Bucket R2 خاص ومفاتيحه على الخادم (لم يتم إنشاؤها)، واختبارات PostgreSQL/Storage حقيقية على بيئة staging، واختبار rollback عملي. يتطلب Cloud runtime صورة Docker التي تحتوي PostgreSQL 17 client. لا توجد خدمة Render منشورة حاليًا، ولا تم إنشاء موارد Cloud أو تعديل بيانات Supabase الحية.
+
+**Hybrid — مرحلة النقل الأولي أضيفت في الكود ولم تُختبر بعد:** pairing لعقد موثوقة برموز bearer محفوظة كـhash فقط، endpoint لسحب outbox مع cursor لكل peer، ack لا يقبل إلا الأحداث التي عُرضت فعلًا، واستقبال inbox بحد 8 MB مع IDs متصلة وdeduplication يتحقق من بصمة المحتوى. الأحداث الواردة تُخزَّن فقط بحالة received ولا تُطبّق تلقائيًا.
+**ما لم يُنفذ بعد:** محرك تطبيق inbox بترتيب الاعتماديات، mapping للموظفين، نقل ملفات المرفقات، UI لحسم التعارضات، backoff/retries التلقائية، ومزامنة ثنائية الاتجاه تعمل دون تدخل يدوي.
+
+## Hybrid / Sync / Failover
+
+**المنفذ برمجيًا كأساس فقط — لم يُختبر ولم يبدأ نقل بيانات فعلي:**
+- UUID ثابتة للسجلات وNode ID مستقل لكل قاعدة.
+- Transactional Outbox وInbox وcursors وtombstones وسجل تعارضات.
+- تسجيل Peer بمفتاح bearer عشوائي لا يُحفظ إلا كـhash.
+- Endpoints لسحب الأحداث وتأكيدها واستقبالها مع منع التكرار والفجوات وإعادة استخدام الحدث بمحتوى مختلف.
+- الأحداث الواردة تُحفظ في inbox بحالة received فقط؛ لا يتم تطبيقها على بيانات العيادة.
+
+**غير منفذ بعد:**
+- عميل/عامل نقل فعلي يتصل بالعقد الأخرى تلقائيًا ويعيد المحاولة مع backoff.
+- تطبيق الأحداث الواردة وترتيب علاقات FK وmapping حسابات الموظفين.
+- مزامنة المرفقات والصور مع checksums والاستكمال بعد انقطاع الاتصال.
+- واجهة تعارضات وموافقة المدير، خاصة للماليات والمخزون والملفات الطبية.
+- مزامنة ثنائية الاتجاه تعمل فعليًا، وCutover/Failover ومنع split-brain والرجوع الآمن.
+
+لا تُفعّل المزامنة على بيانات حقيقية قبل اجتياز اختبارات Cloud وLocal ثم اختبار staging.
+
+## الأعمال التالية حسب ترتيب الأولوية
+
+1. إغلاق كود Local وإضافة اختبارات التطوير الآلية، دون إجراء اختبار أجهزة العيادة الآن.
+2. إكمال Cloud من طرف إلى طرف: FastAPI مع Supabase، أرشيف VMBK02 مشفر، وR2 مع اختبارات الاستعادة.
+3. بناء Hybrid: outbox، sync cursors، مزامنة ثنائية الاتجاه، ومعالجة تعارضات بمراجعة المدير.
+4. تنفيذ cutover وFailover والرجوع الآمن ومنع split-brain.
+5. استكمال الوظائف الإضافية: الحركات العكسية للمخزون، دمج السجلات، الموافقات والطوارئ، التقارير والطباعة.
+6. بعد اكتمال الكود ونجاح الاختبارات الآلية: اختبار الأجهزة والشبكة داخل العيادة، ثم إصدار Production بعد مراجعة PR وموافقة الدمج.
+
+## قرار الاستخدام
+
+النسخة الحالية مرشح قوي لتجربة تقنية ببيانات وهمية بعد تجهيز خادم Local. لا تعتبر Cloud أو Hybrid أو Failover جاهزة، ولا تعتبر النسخة Production-certified.

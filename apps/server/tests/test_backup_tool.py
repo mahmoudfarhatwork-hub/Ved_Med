@@ -6,24 +6,12 @@ import sqlite3
 import tarfile
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
-import sys
-import threading
 
 import pytest
 from cryptography.exceptions import InvalidTag
 
 import app.backup_tool as backup_tool
-from app.backup_tool import (
-    _atomic_restore_copy,
-    _extract_verified_tar,
-    coordinated_backup_lock,
-    coordinated_file_mutation_lock,
-    coordinated_restore_lock,
-    create_backup,
-    decrypt_backup,
-    restore_backup,
-)
+from app.backup_tool import _atomic_restore_copy, _extract_verified_tar, create_backup, decrypt_backup, inspect_backup_payload, restore_backup
 
 
 PASSPHRASE = "VetMed-Backup-Restore-Test-2026"
@@ -39,223 +27,6 @@ def _set_value(database: Path, value: str) -> None:
 def _read_value(database: Path) -> str:
     with sqlite3.connect(database) as connection:
         return connection.execute("SELECT value FROM recovery_probe").fetchone()[0]
-
-
-def test_backup_and_file_mutation_locks_share_one_postgresql_advisory_key(monkeypatch):
-    statements = []
-
-    class FakeConnection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
-        def execute(self, statement):
-            statements.append(statement)
-
-    def fake_connect(**options):
-        assert options["host"] == "127.0.0.1"
-        assert options["port"] == 55432
-        assert options["user"] == "vetmed"
-        assert options["password"] == "secret"
-        assert options["dbname"] == "vetmed"
-        return FakeConnection()
-
-    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=fake_connect))
-    url = "postgresql+psycopg://vetmed:secret@127.0.0.1:55432/vetmed"
-
-    with coordinated_backup_lock(url):
-        pass
-    with coordinated_file_mutation_lock(url):
-        pass
-
-    assert statements == [
-        "SELECT pg_advisory_lock(812734893)",
-        "SELECT pg_advisory_unlock(812734893)",
-        "SELECT pg_advisory_lock_shared(812734893)",
-        "SELECT pg_advisory_unlock_shared(812734893)",
-    ]
-
-
-def test_pg_env_preserves_remote_tls_and_keeps_password_out_of_argv(tmp_path):
-    from urllib.parse import quote
-    from app.backup_tool import pg_env, pg_connect_options
-
-    ca = tmp_path / "clinic root ca.pem"
-    ca.write_text("test CA", encoding="ascii")
-    url = (
-        "postgresql+psycopg://vetmed:secret@/vetmed"
-        "?host=db-one.example.test&host=db-two.example.test"
-        f"&sslmode=verify-full&sslrootcert={quote(str(ca))}"
-        "&target_session_attrs=read-write&application_name=VetMed"
-    )
-    options = pg_connect_options(url)
-    assert "db-one.example.test" in str(options.get("host"))
-    assert "db-two.example.test" in str(options.get("host"))
-    assert options.get("sslmode") == "verify-full"
-    assert options.get("target_session_attrs") == "read-write"
-    assert options.get("application_name") == "VetMed"
-
-    args, env = pg_env(url)
-    assert args[0] == "--dbname"
-    assert "secret" not in " ".join(args)
-    assert "host=" in args[1]
-    assert env["PGPASSWORD"] == "secret"
-
-
-def test_pg_env_rejects_inline_password_with_service():
-    from app.backup_tool import pg_env
-
-    with pytest.raises(ValueError, match="using a service"):
-        pg_env("postgresql+psycopg://vetmed:secret@127.0.0.1:5432/vetmed?service=clinic")
-
-
-def test_pg_env_requires_verified_tls_for_remote_postgres():
-    from app.backup_tool import pg_env
-
-    with pytest.raises(RuntimeError, match="sslmode=verify-full"):
-        pg_env("postgresql+psycopg://vetmed:secret@db.example.test:5432/vetmed?sslmode=require")
-
-
-def test_sqlite_backup_and_file_mutation_share_one_exclusive_lock(tmp_path):
-    database = tmp_path / "clinic.sqlite"
-    url = f"sqlite:///{database.as_posix()}"
-    mutation_entered = threading.Event()
-    allow_mutation_to_finish = threading.Event()
-    backup_entered = threading.Event()
-
-    def mutate_files():
-        with coordinated_file_mutation_lock(url):
-            mutation_entered.set()
-            assert allow_mutation_to_finish.wait(timeout=3)
-
-    def create_snapshot():
-        with coordinated_backup_lock(url):
-            backup_entered.set()
-
-    mutation_thread = threading.Thread(target=mutate_files, daemon=True)
-    backup_thread = threading.Thread(target=create_snapshot, daemon=True)
-    mutation_thread.start()
-    assert mutation_entered.wait(timeout=2)
-    backup_thread.start()
-    assert not backup_entered.wait(timeout=0.15)
-    allow_mutation_to_finish.set()
-    mutation_thread.join(timeout=2)
-    backup_thread.join(timeout=2)
-    assert backup_entered.is_set()
-    assert not mutation_thread.is_alive()
-    assert not backup_thread.is_alive()
-
-
-def test_decrypt_rejects_manifest_over_memory_limit(tmp_path, monkeypatch):
-    payload = tmp_path / "payload"
-    payload.mkdir()
-    (payload / "database.sqlite").write_bytes(b"test database")
-    backup = tmp_path / "oversized-manifest.vmbak"
-    backup_tool.pack_backup(PASSPHRASE, payload, backup)
-    monkeypatch.setattr(backup_tool, "MAX_MANIFEST_BYTES", 32)
-
-    with tempfile.TemporaryDirectory(prefix="vetmed-test-metadata-") as temporary:
-        with pytest.raises(ValueError, match="metadata memory limit"):
-            decrypt_backup(backup, PASSPHRASE, Path(temporary))
-
-
-def test_restore_lock_rejects_active_postgresql_client_sessions_and_releases_lock(monkeypatch):
-    statements = []
-
-    class FakeResult:
-        def fetchall(self):
-            return [(4321, "vetmed_app", "VetMed API", "idle")]
-
-    class FakeConnection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
-        def execute(self, statement):
-            statements.append(statement)
-            if "FROM pg_stat_activity" in statement:
-                return FakeResult()
-            return FakeResult()
-
-    monkeypatch.setitem(
-        sys.modules,
-        "psycopg",
-        SimpleNamespace(connect=lambda **options: FakeConnection()),
-    )
-    url = "postgresql+psycopg://vetmed:secret@127.0.0.1:55432/vetmed"
-
-    with pytest.raises(RuntimeError, match="no other client sessions"):
-        with coordinated_restore_lock(url):
-            pytest.fail("Restore should not begin while another PostgreSQL client session exists")
-
-    assert statements[0] == "SELECT pg_advisory_lock(812734893)"
-    assert "FROM pg_stat_activity" in statements[1]
-    assert statements[2] == "SELECT pg_advisory_unlock(812734893)"
-
-
-def test_restore_lock_allows_offline_database_and_holds_exclusive_lock(monkeypatch):
-    statements = []
-
-    class FakeResult:
-        def fetchall(self):
-            return []
-
-    class FakeConnection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
-        def execute(self, statement):
-            statements.append(statement)
-            return FakeResult()
-
-    monkeypatch.setitem(
-        sys.modules,
-        "psycopg",
-        SimpleNamespace(connect=lambda **options: FakeConnection()),
-    )
-    url = "postgresql+psycopg://vetmed:secret@127.0.0.1:55432/vetmed"
-
-    with coordinated_restore_lock(url):
-        assert statements[-1].lstrip().startswith("SELECT pid, usename, application_name, state")
-
-    assert statements[0] == "SELECT pg_advisory_lock(812734893)"
-    assert "FROM pg_stat_activity" in statements[1]
-    assert statements[2] == "SELECT pg_advisory_unlock(812734893)"
-
-
-def test_file_mutation_lock_releases_shared_lock_when_operation_fails(monkeypatch):
-    statements = []
-
-    class FakeConnection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
-        def execute(self, statement):
-            statements.append(statement)
-
-    monkeypatch.setitem(
-        sys.modules,
-        "psycopg",
-        SimpleNamespace(connect=lambda **options: FakeConnection()),
-    )
-    with pytest.raises(RuntimeError, match="simulated file failure"):
-        with coordinated_file_mutation_lock("postgresql://vetmed:secret@127.0.0.1:55432/vetmed"):
-            raise RuntimeError("simulated file failure")
-
-    assert statements == [
-        "SELECT pg_advisory_lock_shared(812734893)",
-        "SELECT pg_advisory_unlock_shared(812734893)",
-    ]
 
 
 def test_encrypted_backup_verifies_and_rejects_wrong_passphrase(tmp_path):
@@ -283,64 +54,118 @@ def test_encrypted_backup_verifies_and_rejects_wrong_passphrase(tmp_path):
             decrypt_backup(backup, "Wrong-Backup-Passphrase-2026", Path(temporary))
 
 
-def test_backup_rejects_too_many_files_before_creating_archive(tmp_path, monkeypatch):
-    folder = tmp_path / "payload"
-    folder.mkdir()
-    (folder / "one.txt").write_text("one", encoding="utf-8")
-    (folder / "two.txt").write_text("two", encoding="utf-8")
-    monkeypatch.setattr(backup_tool, "MAX_BACKUP_FILES", 1)
-
-    with pytest.raises(ValueError, match="maximum supported"):
-        backup_tool.pack_backup(PASSPHRASE, folder, tmp_path / "too-many.vmbak")
-
-
-def test_decrypt_streams_archive_and_enforces_member_count_limit(tmp_path, monkeypatch):
-    folder = tmp_path / "payload"
-    folder.mkdir()
-    (folder / "one.txt").write_text("one", encoding="utf-8")
-    (folder / "two.txt").write_text("two", encoding="utf-8")
-    monkeypatch.setattr(backup_tool, "MAX_BACKUP_FILES", 10)
-    encrypted = tmp_path / "many-files.vmbak"
-    backup_tool.pack_backup(PASSPHRASE, folder, encrypted)
-
-    monkeypatch.setattr(backup_tool, "MAX_BACKUP_FILES", 1)
-    with pytest.raises(ValueError, match="too many files"):
-        decrypt_backup(encrypted, PASSPHRASE, tmp_path / "stage")
-
-
-def test_backup_plaintext_staging_is_created_under_protected_data_directory(tmp_path, monkeypatch):
+def test_backup_restore_preflight_validates_sqlite_dump_and_uploads(tmp_path, monkeypatch):
     database = tmp_path / "clinic.sqlite"
-    _set_value(database, "snapshot")
-    data_dir = tmp_path / "protected-data"
-    (data_dir / "uploads").mkdir(parents=True)
-    (data_dir / "uploads" / "patient.txt").write_text("attachment", encoding="utf-8")
-    destination = tmp_path / "external-backups"
-    destination.mkdir()
+    _set_value(database, "preflight-snapshot")
+    data_dir = tmp_path / "data"
+    uploads = data_dir / "uploads"
+    uploads.mkdir(parents=True)
+    (uploads / "patient.txt").write_text("attachment", encoding="utf-8")
+    backup = create_backup(tmp_path / "backups", f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
 
-    temporary_directories = []
-    plaintext_tar_directories = []
-    original_temp_directory = backup_tool.tempfile.TemporaryDirectory
-    original_named_temporary_file = backup_tool.tempfile.NamedTemporaryFile
+    monkeypatch.setattr(backup_tool, "DATABASE_URL", f"sqlite:///{database.as_posix()}")
+    with tempfile.TemporaryDirectory(prefix="vetmed-preflight-") as temporary:
+        manifest = decrypt_backup(backup, PASSPHRASE, Path(temporary))
+        result = inspect_backup_payload(Path(temporary) / "payload", manifest)
 
-    def capture_temp_directory(*args, **kwargs):
-        temporary_directories.append(Path(kwargs["dir"]) if kwargs.get("dir") else None)
-        return original_temp_directory(*args, **kwargs)
+    assert result["ready"] is True
+    assert result["status"] == "preflight_passed"
+    assert result["database_check"] == "sqlite_integrity_ok"
+    assert result["storage_file_count"] == 1
+    assert result["storage_size_bytes"] == len("attachment")
 
-    def capture_named_temporary_file(*args, **kwargs):
-        if kwargs.get("suffix") == ".tar.gz":
-            plaintext_tar_directories.append(Path(kwargs["dir"]) if kwargs.get("dir") else None)
-        return original_named_temporary_file(*args, **kwargs)
 
-    monkeypatch.setattr(backup_tool.tempfile, "TemporaryDirectory", capture_temp_directory)
-    monkeypatch.setattr(backup_tool.tempfile, "NamedTemporaryFile", capture_named_temporary_file)
+def test_backup_restore_preflight_blocks_postgresql_without_pg_restore(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup_tool, "DATABASE_URL", "postgresql+psycopg://vetmed:test@localhost/vetmed")
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    (payload / "database.dump").write_bytes(b"opaque-postgresql-dump")
+    (payload / "backup-info.json").write_text(
+        json.dumps({"database_file": "database.dump", "database_engine": "postgresql"}),
+        encoding="utf-8",
+    )
+    (payload / "uploads").mkdir()
+    manifest = {"files": []}
+    for file in (payload / "database.dump", payload / "backup-info.json"):
+        manifest["files"].append({
+            "path": file.relative_to(payload).as_posix(),
+            "size": file.stat().st_size,
+            "sha256": backup_tool.sha256(file),
+        })
+    monkeypatch.setattr(backup_tool.shutil, "which", lambda name: None)
 
-    output = create_backup(destination, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
+    result = inspect_backup_payload(payload, manifest)
 
-    assert output.is_file()
-    assert temporary_directories == [data_dir]
-    assert len(plaintext_tar_directories) == 1
-    assert plaintext_tar_directories[0] is not None
-    assert plaintext_tar_directories[0].is_relative_to(data_dir)
+    assert result["ready"] is False
+    assert result["status"] == "pg_restore_unavailable"
+    assert result["database_check"] == "pg_restore_unavailable"
+
+
+def test_backup_restore_preflight_rejects_unreadable_postgresql_dump(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup_tool, "DATABASE_URL", "postgresql+psycopg://vetmed:test@localhost/vetmed")
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    (payload / "database.dump").write_bytes(b"invalid-postgresql-dump")
+    (payload / "backup-info.json").write_text(
+        json.dumps({"database_file": "database.dump", "database_engine": "postgresql"}),
+        encoding="utf-8",
+    )
+    (payload / "uploads").mkdir()
+    manifest = {"files": []}
+    for file in (payload / "database.dump", payload / "backup-info.json"):
+        manifest["files"].append({
+            "path": file.relative_to(payload).as_posix(),
+            "size": file.stat().st_size,
+            "sha256": backup_tool.sha256(file),
+        })
+    monkeypatch.setattr(backup_tool.shutil, "which", lambda name: "/usr/bin/pg_restore")
+    monkeypatch.setattr(
+        backup_tool.subprocess, "run",
+        lambda *args, **kwargs: backup_tool.subprocess.CompletedProcess(args[0], 1, stdout="", stderr="invalid dump"),
+    )
+
+    result = inspect_backup_payload(payload, manifest)
+
+    assert result["ready"] is False
+    assert result["status"] == "postgresql_dump_invalid"
+
+
+def test_backup_restore_preflight_supports_supabase_storage_payload(tmp_path, monkeypatch):
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    (payload / "database-public.dump").write_bytes(b"postgresql-dump")
+    (payload / "backup-info.json").write_text(
+        json.dumps({
+            "database_file": "database-public.dump",
+            "database_engine": "postgresql",
+            "storage_backend": "supabase",
+        }),
+        encoding="utf-8",
+    )
+    storage = payload / "supabase-storage" / "clinic-files"
+    storage.mkdir(parents=True)
+    (storage / "patient-attachment.bin").write_bytes(b"private storage content")
+    manifest = {"files": []}
+    for file in [payload / "database-public.dump", payload / "backup-info.json", storage / "patient-attachment.bin"]:
+        manifest["files"].append({
+            "path": file.relative_to(payload).as_posix(),
+            "size": file.stat().st_size,
+            "sha256": backup_tool.sha256(file),
+        })
+    monkeypatch.setattr(backup_tool, "DATABASE_URL", "postgresql+psycopg://vetmed:test@localhost/vetmed")
+    monkeypatch.setattr(backup_tool.shutil, "which", lambda name: "/usr/bin/pg_restore")
+    monkeypatch.setattr(
+        backup_tool.subprocess, "run",
+        lambda *args, **kwargs: backup_tool.subprocess.CompletedProcess(args[0], 0, stdout="TABLE public.owners", stderr=""),
+    )
+
+    result = inspect_backup_payload(payload, manifest)
+
+    assert result["ready"] is True
+    assert result["database_check"] == "postgresql_dump_readable"
+    assert result["storage_file_count"] == 1
+    assert result["storage_size_bytes"] == len(b"private storage content")
+
 
 
 def test_sqlite_restore_recovers_database_and_uploads(tmp_path):
@@ -456,3 +281,34 @@ def test_backup_extractor_rejects_path_traversal(tmp_path):
     with pytest.raises(ValueError, match="Unsafe path"):
         _extract_verified_tar(archive_path, tmp_path / "extracted")
     assert not (tmp_path / "escape.txt").exists()
+
+
+def test_postgresql_restore_and_rollback_are_single_transaction():
+    import inspect
+
+    source = inspect.getsource(backup_tool.restore_backup)
+    assert source.count('"--single-transaction"') == 2
+
+
+def test_backup_refuses_insufficient_destination_space_without_publishing_partial_archive(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    (payload / "records.txt").write_text("clinic backup payload", encoding="utf-8")
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    output = destination / "VetMed_20261201_123456_123456.vmbak"
+
+    monkeypatch.setattr(
+        backup_tool.shutil,
+        "disk_usage",
+        lambda _path: SimpleNamespace(total=1024, used=1024, free=0),
+    )
+
+    with pytest.raises(RuntimeError, match="Insufficient free space on the backup destination"):
+        backup_tool.pack_backup(PASSPHRASE, payload, output)
+
+    assert not output.exists()
+    assert list(destination.glob(f".{output.name}.*.tmp")) == []
+

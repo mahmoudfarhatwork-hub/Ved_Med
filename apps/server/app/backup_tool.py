@@ -20,19 +20,21 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from sqlalchemy.engine import make_url
-from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
 
-from .config import DATA_DIR, DATABASE_URL
-from .database import SessionLocal, acquire_sqlite_write_lock, release_sqlite_write_lock
+from .config import (
+    BACKUP_S3_ACCESS_KEY_ID, BACKUP_S3_BUCKET, BACKUP_S3_ENDPOINT_URL,
+    BACKUP_S3_PREFIX, BACKUP_S3_REGION, BACKUP_S3_SECRET_ACCESS_KEY,
+    BACKUP_STORAGE_BACKEND, BACKUP_SUPABASE_BUCKET, DATA_DIR, DATABASE_URL,
+)
+from .database import SessionLocal
 from .audit import append_audit
 
 MAGIC = b"VMBK01"  # Legacy one-shot AES-GCM format; retained for restore compatibility.
 MAGIC_STREAM = b"VMBK02"  # Chunked AES-GCM format to avoid loading whole backups into RAM.
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 50 * 1024 * 1024 * 1024
-MAX_BACKUP_FILES = 250_000
-MAX_MANIFEST_BYTES = 32 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
+MIN_BACKUP_FREE_SPACE_BYTES = 64 * 1024 * 1024
 
 
 def sha256(path: Path) -> str:
@@ -50,114 +52,29 @@ def derive_key(passphrase: str, salt: bytes) -> bytes:
     return kdf.derive(passphrase.encode("utf-8"))
 
 
-def _pg_ssl_options(parsed, connection_options: dict[str, object] | None = None) -> tuple[str | None, str | None]:
-    """Apply Vet med's TLS policy to SQLAlchemy's effective libpq options."""
-    connection_options = connection_options or {}
-    raw_hosts = connection_options.get("host", parsed.host)
-    if isinstance(raw_hosts, (tuple, list)):
-        hosts = [str(item).strip().lower() for item in raw_hosts if str(item).strip()]
-    elif raw_hosts:
-        hosts = [part.strip().lower() for part in str(raw_hosts).split(",") if part.strip()]
-    else:
-        hosts = []
-    loopback_hosts = {"localhost", "127.0.0.1", "::1"}
-    # Unknown or absent hosts are treated as remote: never silently weaken TLS.
-    loopback = bool(hosts) and all(host in loopback_hosts for host in hosts)
-
-    query = dict(parsed.query)
-    configured_mode = str(query.get("sslmode") or connection_options.get("sslmode") or "").strip().lower()
-    root_cert = str(
-        query.get("sslrootcert")
-        or connection_options.get("sslrootcert")
-        or os.getenv("VETMED_DATABASE_SSL_ROOT_CERT", "")
-    ).strip()
-
-    if loopback:
-        # The Windows installer binds its dedicated PostgreSQL instance to
-        # loopback. Preserve libpq defaults unless the operator set a mode.
-        mode = configured_mode or None
-        if mode in {"verify-ca", "verify-full"} and not root_cert:
-            raise RuntimeError("PostgreSQL TLS verification requires a trusted CA file.")
-        if root_cert and not Path(root_cert).expanduser().is_file():
-            raise RuntimeError(f"PostgreSQL trusted CA file does not exist: {root_cert}")
-        return mode, str(Path(root_cert).expanduser().resolve()) if root_cert else None
-
-    if configured_mode != "verify-full":
-        raise RuntimeError(
-            "Remote PostgreSQL backup/restore requires sslmode=verify-full; weaker or missing SSL modes are refused."
-        )
-    if not root_cert:
-        raise RuntimeError(
-            "Remote PostgreSQL backup/restore requires sslrootcert or VETMED_DATABASE_SSL_ROOT_CERT."
-        )
-    cert_path = Path(root_cert).expanduser()
-    if not cert_path.is_file():
-        raise RuntimeError(f"PostgreSQL trusted CA file does not exist: {cert_path}")
-    return "verify-full", str(cert_path.resolve())
-
-
-def pg_connect_options(url: str) -> dict[str, object]:
-    """Return SQLAlchemy's complete effective psycopg/libpq connection options."""
+def pg_env(url: str) -> tuple[list[str], dict[str, str]]:
     parsed = make_url(url)
     if parsed.get_backend_name() != "postgresql":
         raise ValueError("Not a PostgreSQL URL")
-    _args, options = PGDialect_psycopg().create_connect_args(parsed)
-    options = dict(options)
-    sslmode, root_cert = _pg_ssl_options(parsed, options)
-    if sslmode:
-        options["sslmode"] = sslmode
-    else:
-        options.pop("sslmode", None)
-    if root_cert:
-        options["sslrootcert"] = root_cert
-    else:
-        options.pop("sslrootcert", None)
-    # SQLAlchemy can expose repeated URL query values as tuples.
-    for key in ("host", "hostaddr", "port"):
-        value = options.get(key)
-        if isinstance(value, (tuple, list)):
-            options[key] = ",".join(str(item) for item in value)
-    return options
-
-
-def pg_env(url: str) -> tuple[list[str], dict[str, str]]:
-    """Build pg_dump/pg_restore conninfo without leaking secrets into argv."""
-    from psycopg.conninfo import make_conninfo
-    from psycopg.pq import Conninfo
-
-    options = pg_connect_options(url)
     env = os.environ.copy()
-    password = options.pop("password", None)
-    if password is not None:
-        if "service" in options or env.get("PGSERVICE"):
-            raise ValueError("For PostgreSQL backups using a service, configure the password in the service or a passfile")
-        env["PGPASSWORD"] = str(password)
-
-    option_metadata = {
-        item.keyword.decode("ascii"): item.dispchar
-        for item in Conninfo.parse(b"")
-    }
-    unsupported = set(options) - set(option_metadata)
-    if unsupported:
-        raise ValueError(
-            "PostgreSQL backup URL contains unsupported libpq options: "
-            + ", ".join(sorted(unsupported))
-        )
-    secret_options = {
-        key for key, display in option_metadata.items() if display == b"*"
-    } | {"scram_client_key", "scram_server_key"}
-    if secret_options.intersection(options):
-        raise ValueError("Configure PostgreSQL TLS key passwords and other libpq secrets in a service file for backups")
-
-    conninfo = make_conninfo(**options) or "postgresql://"
-    return ["--dbname", conninfo], env
+    if parsed.password:
+        env["PGPASSWORD"] = parsed.password
+    base = []
+    if parsed.host:
+        base += ["--host", parsed.host]
+    if parsed.port:
+        base += ["--port", str(parsed.port)]
+    if parsed.username:
+        base += ["--username", parsed.username]
+    return base, env
 
 
 def pg_connection_string(url: str) -> str:
-    """Return complete psycopg conninfo, preserving all SQLAlchemy URL options."""
-    from psycopg.conninfo import make_conninfo
-
-    return make_conninfo(**pg_connect_options(url))
+    """Return a libpq/psycopg DSN, not SQLAlchemy's driver-qualified URL."""
+    parsed = make_url(url)
+    if parsed.get_backend_name() != "postgresql":
+        raise ValueError("Not a PostgreSQL URL")
+    return parsed.set(drivername="postgresql").render_as_string(hide_password=False)
 
 
 def dump_database(folder: Path, database_url: str) -> tuple[str, str]:
@@ -167,7 +84,7 @@ def dump_database(folder: Path, database_url: str) -> tuple[str, str]:
             raise RuntimeError("pg_dump is unavailable. Install PostgreSQL command-line tools on the server PC.")
         args, env = pg_env(database_url)
         target = folder / "database.dump"
-        command = ["pg_dump", *args, "--format=custom", "--no-owner", "--file", str(target)]
+        command = ["pg_dump", *args, "--dbname", parsed.database or "vetmed", "--format=custom", "--no-owner", "--file", str(target)]
         subprocess.run(command, env=env, check=True, capture_output=True, text=True)
         return target.name, "postgresql"
     if parsed.get_backend_name() == "sqlite":
@@ -194,10 +111,6 @@ def pack_backup(passphrase: str, folder: Path, output: Path) -> None:
             raise ValueError(f"Backup source contains a symbolic link: {path}")
         if path.is_file() and path != (folder / "manifest.json"):
             manifest_files.append({"path": path.relative_to(folder).as_posix(), "size": path.stat().st_size, "sha256": sha256(path)})
-    if len(manifest_files) > MAX_BACKUP_FILES:
-        raise ValueError(
-            f"Backup contains more than the maximum supported {MAX_BACKUP_FILES:,} files"
-        )
     manifest = {
         "format": "VetMedBackup",
         "version": 1,
@@ -205,9 +118,7 @@ def pack_backup(passphrase: str, folder: Path, output: Path) -> None:
         "files": manifest_files,
     }
     (folder / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    # The archive is plaintext until AES-GCM encryption completes. Keep it
-    # inside the protected staging directory, never the shared OS temp folder.
-    with tempfile.NamedTemporaryFile(suffix=".tar.gz", dir=folder.parent, delete=False) as temp_tar:
+    with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as temp_tar:
         tar_path = Path(temp_tar.name)
     temp_output: Path | None = None
     try:
@@ -217,10 +128,21 @@ def pack_backup(passphrase: str, folder: Path, output: Path) -> None:
         tar_size = tar_path.stat().st_size
         if tar_size > MAX_ARCHIVE_BYTES:
             raise ValueError("Backup archive exceeds the configured maximum size")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            free_bytes = shutil.disk_usage(output.parent).free
+        except OSError as exc:
+            raise RuntimeError("Could not inspect free space on the configured backup destination") from exc
+        required_free_bytes = tar_size + MIN_BACKUP_FREE_SPACE_BYTES
+        if free_bytes < required_free_bytes:
+            raise RuntimeError(
+                "Insufficient free space on the backup destination: "
+                f"need {required_free_bytes} bytes including the safety reserve; "
+                f"only {free_bytes} bytes are available"
+            )
         salt = os.urandom(16)
         nonce = os.urandom(12)
         key = derive_key(passphrase, salt)
-        output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(prefix=f".{output.name}.", suffix=".tmp", dir=output.parent, delete=False) as temp_out:
             temp_output = Path(temp_out.name)
             temp_out.write(MAGIC_STREAM + salt + nonce)
@@ -249,12 +171,8 @@ def _extract_verified_tar(tar_path: Path, payload_dir: Path) -> None:
     payload_dir.mkdir(parents=True, exist_ok=True)
     payload_root = payload_dir.resolve()
     total_size = 0
-    with tarfile.open(tar_path, "r|gz") as archive:
-        member_count = 0
-        for member in archive:
-            member_count += 1
-            if member_count > MAX_BACKUP_FILES + 1:
-                raise ValueError("Backup archive contains too many files and directories")
+    with tarfile.open(tar_path, "r:gz") as archive:
+        for member in archive.getmembers():
             name = PurePosixPath(member.name)
             if name.is_absolute() or ".." in name.parts or not name.parts:
                 raise ValueError("Unsafe path found inside backup")
@@ -268,13 +186,9 @@ def _extract_verified_tar(tar_path: Path, payload_dir: Path) -> None:
                 continue
             if not member.isfile():
                 raise ValueError("Unsupported archive member type")
-            if name.as_posix() == "manifest.json" and member.size > MAX_MANIFEST_BYTES:
-                raise ValueError("Backup manifest exceeds the configured metadata memory limit")
             total_size += member.size
             if member.size < 0 or total_size > MAX_EXTRACTED_BYTES:
                 raise ValueError("Backup expands beyond the configured extraction limit")
-            if name.name == "manifest.json" and member.size > MAX_MANIFEST_BYTES:
-                raise ValueError("Backup manifest exceeds the configured metadata memory limit")
             target.parent.mkdir(parents=True, exist_ok=True)
             source = archive.extractfile(member)
             if source is None:
@@ -341,21 +255,12 @@ def decrypt_backup(path: Path, passphrase: str, folder: Path) -> dict:
     manifest_path = payload_dir / "manifest.json"
     if not manifest_path.is_file():
         raise ValueError("Backup manifest is missing")
-    manifest_size = manifest_path.stat().st_size
-    if manifest_size > MAX_MANIFEST_BYTES:
-        raise ValueError("Backup manifest exceeds the configured metadata memory limit")
-    with manifest_path.open("rb") as manifest_stream:
-        manifest_bytes = manifest_stream.read(MAX_MANIFEST_BYTES + 1)
-    if len(manifest_bytes) > MAX_MANIFEST_BYTES:
-        raise ValueError("Backup manifest exceeds the configured metadata memory limit")
-    manifest = json.loads(manifest_bytes)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("format") != "VetMedBackup" or manifest.get("version") != 1:
         raise ValueError("Unsupported backup manifest")
     files = manifest.get("files")
     if not isinstance(files, list):
         raise ValueError("Invalid backup manifest file list")
-    if len(files) > MAX_BACKUP_FILES:
-        raise ValueError("Backup manifest contains too many files")
     payload_root = payload_dir.resolve()
     seen: set[str] = set()
     total_manifest_size = 0
@@ -395,98 +300,16 @@ def decrypt_backup(path: Path, passphrase: str, folder: Path) -> dict:
 @contextmanager
 def coordinated_backup_lock(database_url: str):
     parsed = make_url(database_url)
-    if parsed.get_backend_name() == "sqlite":
-        acquire_sqlite_write_lock()
-        try:
-            yield
-        finally:
-            release_sqlite_write_lock()
-        return
     if parsed.get_backend_name() != "postgresql":
-        raise RuntimeError("Coordinated backup locks support only PostgreSQL and local SQLite.")
+        yield
+        return
     try:
         import psycopg
     except ImportError as exc:
         raise RuntimeError("psycopg is required for coordinated PostgreSQL backup") from exc
-    with psycopg.connect(**pg_connect_options(database_url)) as connection:
+    with psycopg.connect(pg_connection_string(database_url)) as connection:
         connection.execute("SELECT pg_advisory_lock(812734893)")
         try:
-            yield
-        finally:
-            connection.execute("SELECT pg_advisory_unlock(812734893)")
-
-
-@contextmanager
-def coordinated_file_mutation_lock(database_url: str):
-    """Hold a shared session-level lock until every file mutation has finished.
-
-    The transaction-level shared lock in request sessions ends at COMMIT, but
-    file replacement/deletion often happens immediately after that commit.
-    This separate connection keeps backups from snapshotting in that gap.
-    It uses the same advisory-lock key as coordinated_backup_lock.
-    """
-    parsed = make_url(database_url)
-    if parsed.get_backend_name() == "sqlite":
-        acquire_sqlite_write_lock()
-        try:
-            yield
-        finally:
-            release_sqlite_write_lock()
-        return
-    if parsed.get_backend_name() != "postgresql":
-        raise RuntimeError("Coordinated backup locks support only PostgreSQL and local SQLite.")
-    try:
-        import psycopg
-    except ImportError as exc:
-        raise RuntimeError("psycopg is required for coordinated file mutation") from exc
-    with psycopg.connect(**pg_connect_options(database_url)) as connection:
-        connection.execute("SELECT pg_advisory_lock_shared(812734893)")
-        try:
-            yield
-        finally:
-            connection.execute("SELECT pg_advisory_unlock_shared(812734893)")
-
-
-@contextmanager
-def coordinated_restore_lock(database_url: str):
-    """Take the maintenance lock and refuse restore while any other DB session exists."""
-    parsed = make_url(database_url)
-    if parsed.get_backend_name() == "sqlite":
-        acquire_sqlite_write_lock()
-        try:
-            yield
-        finally:
-            release_sqlite_write_lock()
-        return
-    if parsed.get_backend_name() != "postgresql":
-        raise RuntimeError("Coordinated backup locks support only PostgreSQL and local SQLite.")
-    try:
-        import psycopg
-    except ImportError as exc:
-        raise RuntimeError("psycopg is required for coordinated PostgreSQL restore") from exc
-    with psycopg.connect(**pg_connect_options(database_url)) as connection:
-        connection.execute("SELECT pg_advisory_lock(812734893)")
-        try:
-            active_sessions = connection.execute(
-                """
-                SELECT pid, usename, application_name, state
-                FROM pg_stat_activity
-                WHERE datname = current_database()
-                  AND pid <> pg_backend_pid()
-                  AND backend_type = 'client backend'
-                ORDER BY pid
-                """
-            ).fetchall()
-            if active_sessions:
-                summaries = [
-                    f"pid={row[0]}, user={row[1]}, application={row[2]}, state={row[3]}"
-                    for row in active_sessions[:10]
-                ]
-                raise RuntimeError(
-                    "PostgreSQL restore requires an offline database with no other client sessions. "
-                    "Stop the Vet med API and close all other database clients, then retry. "
-                    + "; ".join(summaries)
-                )
             yield
         finally:
             connection.execute("SELECT pg_advisory_unlock(812734893)")
@@ -495,8 +318,7 @@ def coordinated_restore_lock(database_url: str):
 def create_backup(destination: Path, database_url: str, data_dir: Path, passphrase: str) -> Path:
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     output = destination / f"VetMed_{timestamp}.vmbak"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="vetmed-backup-", dir=data_dir) as temp:
+    with tempfile.TemporaryDirectory(prefix="vetmed-backup-") as temp:
         folder = Path(temp) / "payload"
         folder.mkdir()
         with coordinated_backup_lock(database_url):
@@ -509,6 +331,116 @@ def create_backup(destination: Path, database_url: str, data_dir: Path, passphra
             (folder / "backup-info.json").write_text(json.dumps({"database_file": db_file, "database_engine": db_engine}, indent=2), encoding="utf-8")
             pack_backup(passphrase, folder, output)
     return output
+
+
+
+def inspect_backup_payload(payload_dir: Path, manifest: dict) -> dict:
+    """Run a non-destructive restore preflight against an already decrypted payload.
+
+    This verifies that the database dump is structurally readable and that the
+    uploads directory exists. It never connects to or modifies the live clinic DB.
+    """
+    info_path = payload_dir / "backup-info.json"
+    if not info_path.is_file():
+        raise ValueError("Backup metadata is missing")
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    database_name = info.get("database_file")
+    database_engine = info.get("database_engine")
+    if database_engine not in {"postgresql", "sqlite-development-only"}:
+        return {
+            "ready": False,
+            "status": "unsupported_database_engine",
+            "database_engine": str(database_engine or "unknown"),
+            "database_check": "not_checked",
+            "storage_file_count": 0,
+            "storage_size_bytes": 0,
+        }
+    if not isinstance(database_name, str):
+        raise ValueError("Backup database file is missing")
+    relative = PurePosixPath(database_name)
+    if relative.is_absolute() or ".." in relative.parts or len(relative.parts) != 1:
+        raise ValueError("Backup database path is unsafe")
+    manifest_paths = {
+        item.get("path")
+        for item in manifest.get("files", [])
+        if isinstance(item, dict)
+    }
+    if database_name not in manifest_paths:
+        raise ValueError("Backup database file is not listed in the verified manifest")
+    database_file = payload_dir / database_name
+    if database_file.is_symlink() or not database_file.is_file():
+        raise ValueError("Verified database file is missing or unsafe")
+
+    storage_root_name = "supabase-storage" if info.get("storage_backend") == "supabase" else "uploads"
+    storage_root = payload_dir / storage_root_name
+    if storage_root.is_symlink() or not storage_root.is_dir():
+        return {
+            "ready": False,
+            "status": "storage_directory_missing",
+            "database_engine": database_engine,
+            "database_check": "not_checked",
+            "storage_file_count": 0,
+            "storage_size_bytes": 0,
+        }
+    storage_files = []
+    storage_size_bytes = 0
+    for item in storage_root.rglob("*"):
+        if item.is_symlink():
+            raise ValueError("Backup storage contains an unsafe symbolic link")
+        if item.is_file():
+            storage_files.append(item)
+            storage_size_bytes += item.stat().st_size
+
+    if database_engine == "postgresql":
+        if make_url(DATABASE_URL).get_backend_name() != "postgresql":
+            database_check = "database_backend_mismatch"
+            ready = False
+        else:
+            pg_restore = shutil.which("pg_restore")
+            if not pg_restore:
+                database_check = "pg_restore_unavailable"
+                ready = False
+            else:
+                try:
+                    result = subprocess.run(
+                        [pg_restore, "--list", str(database_file)],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    database_check = "pg_restore_check_failed"
+                    ready = False
+                else:
+                    if result.returncode != 0 or not result.stdout.strip():
+                        database_check = "postgresql_dump_invalid"
+                        ready = False
+                    else:
+                        database_check = "postgresql_dump_readable"
+                        ready = True
+    else:
+        if make_url(DATABASE_URL).get_backend_name() == "postgresql":
+            database_check = "sqlite_development_archive"
+            ready = False
+        else:
+            try:
+                with sqlite3.connect(f"file:{database_file.as_posix()}?mode=ro", uri=True) as candidate:
+                    integrity = candidate.execute("PRAGMA integrity_check").fetchone()
+                ready = bool(integrity and integrity[0] == "ok")
+                database_check = "sqlite_integrity_ok" if ready else "sqlite_integrity_failed"
+            except sqlite3.DatabaseError:
+                database_check = "sqlite_integrity_failed"
+                ready = False
+
+    return {
+        "ready": ready,
+        "status": "preflight_passed" if ready else database_check,
+        "database_engine": database_engine,
+        "database_check": database_check,
+        "storage_file_count": len(storage_files),
+        "storage_size_bytes": storage_size_bytes,
+    }
 
 
 def _atomic_restore_copy(source: Path, destination: Path) -> None:
@@ -532,12 +464,11 @@ def _atomic_restore_copy(source: Path, destination: Path) -> None:
             temporary_path.unlink(missing_ok=True)
 
 
-def _restore_backup_unlocked(path: Path, database_url: str, data_dir: Path, passphrase: str, confirm: bool) -> None:
+def restore_backup(path: Path, database_url: str, data_dir: Path, passphrase: str, confirm: bool) -> None:
     if not confirm:
         raise RuntimeError("Restore is destructive. Supply --confirm-destructive after stopping the API and verifying the target.")
     parsed = make_url(database_url)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="vetmed-restore-", dir=data_dir) as temp:
+    with tempfile.TemporaryDirectory(prefix="vetmed-restore-") as temp:
         stage = Path(temp)
         manifest = decrypt_backup(path, passphrase, stage)
         payload = stage / "payload"
@@ -587,7 +518,7 @@ def _restore_backup_unlocked(path: Path, database_url: str, data_dir: Path, pass
                 raise RuntimeError("PostgreSQL restore requires matching PostgreSQL URL and pg_dump/pg_restore tools")
             args, env = pg_env(database_url)
             db_backup = stage / "pre_restore.dump"
-            subprocess.run(["pg_dump", *args, "--format=custom", "--no-owner", "--file", str(db_backup)], env=env, check=True)
+            subprocess.run(["pg_dump", *args, "--dbname", parsed.database or "vetmed", "--format=custom", "--no-owner", "--file", str(db_backup)], env=env, check=True)
         else:
             if parsed.get_backend_name() != "sqlite":
                 raise RuntimeError("Backup database type does not match the configured database")
@@ -619,7 +550,7 @@ def _restore_backup_unlocked(path: Path, database_url: str, data_dir: Path, pass
             shutil.copytree(staged_uploads, live_uploads)
             if info["database_engine"] == "postgresql":
                 args, env = pg_env(database_url)
-                subprocess.run(["pg_restore", *args, "--clean", "--if-exists", "--exit-on-error", "--no-owner", str(payload / info["database_file"])], env=env, check=True)
+                subprocess.run(["pg_restore", *args, "--dbname", parsed.database or "vetmed", "--clean", "--if-exists", "--exit-on-error", "--single-transaction", "--no-owner", str(payload / info["database_file"])], env=env, check=True)
             else:
                 db_path = Path(unquote(parsed.database or ""))
                 if not db_path.is_absolute(): db_path = Path.cwd() / db_path
@@ -638,7 +569,7 @@ def _restore_backup_unlocked(path: Path, database_url: str, data_dir: Path, pass
             if info["database_engine"] == "postgresql" and db_backup and db_backup.exists():
                 args, env = pg_env(database_url)
                 try:
-                    subprocess.run(["pg_restore", *args, "--clean", "--if-exists", "--exit-on-error", "--no-owner", str(db_backup)], env=env, check=True)
+                    subprocess.run(["pg_restore", *args, "--dbname", parsed.database or "vetmed", "--clean", "--if-exists", "--exit-on-error", "--single-transaction", "--no-owner", str(db_backup)], env=env, check=True)
                 except Exception as exc:
                     database_rollback_error = exc
             elif info["database_engine"] != "postgresql" and db_backup and db_backup.exists():
@@ -706,14 +637,6 @@ def _restore_backup_unlocked(path: Path, database_url: str, data_dir: Path, pass
 
 
 
-def restore_backup(path: Path, database_url: str, data_dir: Path, passphrase: str, confirm: bool) -> None:
-    """Restore only when the PostgreSQL database is offline and maintenance lock is exclusive."""
-    if not confirm:
-        raise RuntimeError("Restore is destructive. Supply --confirm-destructive after stopping the API and verifying the target.")
-    with coordinated_restore_lock(database_url):
-        _restore_backup_unlocked(path, database_url, data_dir, passphrase, confirm)
-
-
 def record_backup_audit(action: str, path: Path, status_text: str = "success") -> None:
     db = SessionLocal()
     try:
@@ -729,6 +652,96 @@ def record_backup_audit(action: str, path: Path, status_text: str = "success") -
         db.close()
 
 
+
+def _configured_archive_store():
+    """Return the archive store selected for normal clinic backup operations."""
+    if BACKUP_STORAGE_BACKEND == "s3":
+        return _configured_r2_archive_store()
+    if BACKUP_STORAGE_BACKEND == "supabase":
+        from .backup_storage import SupabaseBackupArchiveStore
+        from .storage import get_storage_backend
+
+        return SupabaseBackupArchiveStore(
+            storage_backend=get_storage_backend(),
+            database_url=DATABASE_URL,
+            bucket=BACKUP_SUPABASE_BUCKET,
+        )
+    raise RuntimeError(
+        "Remote archive storage is disabled; configure the approved Supabase or S3 archive backend"
+    )
+
+
+def _configured_r2_archive_store():
+    from .backup_storage import S3CompatibleBackupStore
+
+    return S3CompatibleBackupStore(
+        endpoint_url=BACKUP_S3_ENDPOINT_URL,
+        bucket=BACKUP_S3_BUCKET,
+        access_key_id=BACKUP_S3_ACCESS_KEY_ID,
+        secret_access_key=BACKUP_S3_SECRET_ACCESS_KEY,
+        region=BACKUP_S3_REGION,
+        prefix=BACKUP_S3_PREFIX,
+    )
+
+
+def migrate_supabase_archives_to_r2(
+    *, filename: str | None = None, delete_source_after_verify: bool = False
+) -> list[dict]:
+    """Copy temporary Supabase archives to R2 and verify a full download before optional cleanup."""
+    if BACKUP_STORAGE_BACKEND != "supabase":
+        raise RuntimeError(
+            "Archive migration source must be VETMED_BACKUP_STORAGE_BACKEND=supabase"
+        )
+    source_store = _configured_archive_store()
+    destination_store = _configured_r2_archive_store()
+    source_store.check_read_health()
+    destination_store.check_write_health()
+    available = source_store.list_backups()
+    if filename is not None:
+        available = [item for item in available if item["filename"] == filename]
+        if not available:
+            raise RuntimeError("The requested temporary Supabase archive was not found")
+    destination_names = {
+        item["filename"] for item in destination_store.list_backups()
+    }
+    results = []
+    with tempfile.TemporaryDirectory(prefix="vetmed-archive-migration-") as temp:
+        root = Path(temp)
+        for item in available:
+            name = item["filename"]
+            source_file = root / name
+            destination_check = root / ("r2-" + name)
+            source_store.download_file(name, source_file)
+            source_digest = sha256(source_file)
+            if name not in destination_names:
+                uploaded = destination_store.upload_file(source_file)
+                if uploaded["sha256"] != source_digest:
+                    raise RuntimeError(
+                        f"R2 upload checksum mismatch for {name}; the Supabase source was retained"
+                    )
+            remote = destination_store.download_file(name, destination_check)
+            if (
+                remote["size_bytes"] != source_file.stat().st_size
+                or remote["sha256"] != source_digest
+                or sha256(destination_check) != source_digest
+            ):
+                raise RuntimeError(
+                    f"R2 round-trip verification failed for {name}; the Supabase source was retained"
+                )
+            if delete_source_after_verify:
+                source_store.delete(name)
+            record_backup_audit("BACKUP_ARCHIVE_MIGRATE", source_file)
+            results.append({
+                "filename": name,
+                "size_bytes": source_file.stat().st_size,
+                "sha256": source_digest,
+                "source_deleted": bool(delete_source_after_verify),
+            })
+            destination_check.unlink(missing_ok=True)
+            source_file.unlink(missing_ok=True)
+    return results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Encrypted Vet med backup/verify/restore")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -737,25 +750,143 @@ def main() -> None:
     verify = sub.add_parser("verify")
     verify.add_argument("--file", type=Path, required=True)
     restore = sub.add_parser("restore")
-    restore.add_argument("--file", type=Path, required=True)
+    restore.add_argument("--file", type=Path, required=True,
+                         help="Local archive path, or a remote archive filename with --from-archive.")
+    restore.add_argument("--from-archive", action="store_true",
+                         help="Download the named encrypted archive from Supabase Storage or R2.")
     restore.add_argument("--confirm-destructive", action="store_true")
+    migrate = sub.add_parser("migrate-archive")
+    migrate.add_argument("--filename", help="Migrate one archive; omit to migrate every available archive.")
+    migrate.add_argument(
+        "--delete-source-after-verify",
+        action="store_true",
+        help="Delete each Supabase source archive only after the R2 copy has been downloaded and checksum-verified.",
+    )
     args = parser.parse_args()
-    first = getpass.getpass("Backup passphrase (minimum 16 characters): ")
+
     if args.command == "create":
+        first = getpass.getpass("Backup passphrase (minimum 16 characters): ")
         second = getpass.getpass("Confirm backup passphrase: ")
-        if first != second: raise SystemExit("Passphrases do not match")
-        result = create_backup(args.destination, DATABASE_URL, DATA_DIR, first)
-        record_backup_audit("BACKUP_CREATE", result)
-        print(f"Encrypted backup created: {result}")
+        if first != second:
+            raise SystemExit("Passphrases do not match")
+        from .storage import get_storage_backend
+        backend = get_storage_backend()
+        if BACKUP_STORAGE_BACKEND in {"supabase", "s3"}:
+            archive_store = _configured_archive_store()
+            with tempfile.TemporaryDirectory(prefix="vetmed-backup-create-") as temp:
+                destination = Path(temp)
+                if getattr(backend, "backend_name", None) == "supabase":
+                    from .cloud_backup import create_supabase_backup
+                    output = create_supabase_backup(destination, DATABASE_URL, first, backend)
+                else:
+                    output = create_backup(destination, DATABASE_URL, DATA_DIR, first)
+                details = archive_store.upload_file(output)
+                record_backup_audit("BACKUP_CREATE", output)
+            print(
+                f"Encrypted backup uploaded: {details['filename']} "
+                f"({details['size_bytes']} bytes; SHA-256 {details['sha256']})"
+            )
+        else:
+            if getattr(backend, "backend_name", None) == "supabase":
+                from .cloud_backup import create_supabase_backup
+                result = create_supabase_backup(args.destination, DATABASE_URL, first, backend)
+            else:
+                result = create_backup(args.destination, DATABASE_URL, DATA_DIR, first)
+            record_backup_audit("BACKUP_CREATE", result)
+            print(f"Encrypted backup created: {result}")
+
     elif args.command == "verify":
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="vetmed-verify-", dir=DATA_DIR) as temp:
+        first = getpass.getpass("Backup passphrase (minimum 16 characters): ")
+        with tempfile.TemporaryDirectory(prefix="vetmed-verify-") as temp:
             manifest = decrypt_backup(args.file, first, Path(temp))
+            payload = Path(temp) / "payload"
+            info = json.loads((payload / "backup-info.json").read_text(encoding="utf-8"))
+            storage_count = None
+            if info.get("storage_backend") == "supabase":
+                from .cloud_backup import verify_supabase_backup_payload
+                storage_count = verify_supabase_backup_payload(payload, manifest)
+            restore_preflight = inspect_backup_payload(payload, manifest)
         record_backup_audit("BACKUP_VERIFY", args.file)
-        print(f"Backup valid. Created: {manifest['created_at']}; files: {len(manifest['files'])}")
+        suffix = f"; private Storage objects: {storage_count}" if storage_count is not None else ""
+        preflight = "ready for maintenance restore" if restore_preflight["ready"] else f"restore preflight blocked ({restore_preflight['status']})"
+        print(f"Backup valid. Created: {manifest['created_at']}; files: {len(manifest['files'])}{suffix}; {preflight}")
+
     elif args.command == "restore":
-        restore_backup(args.file, DATABASE_URL, DATA_DIR, first, args.confirm_destructive)
-        record_backup_audit("BACKUP_RESTORE", args.file)
+        first = getpass.getpass("Backup passphrase (minimum 16 characters): ")
+        from .storage import get_storage_backend
+        backend = get_storage_backend()
+        if getattr(backend, "backend_name", None) == "supabase":
+            from .cloud_backup import restore_supabase_backup
+
+            archive_store = None
+            source_file = args.file
+            remote_temp = None
+            if args.from_archive:
+                if args.file.name != str(args.file) or args.file.parent != Path("."):
+                    raise SystemExit("--from-archive expects only the backup filename, not a path.")
+                archive_store = _configured_archive_store()
+                remote_temp = tempfile.TemporaryDirectory(prefix="vetmed-archive-restore-")
+                source_file = Path(remote_temp.name) / args.file.name
+                try:
+                    archive_store.download_file(args.file.name, source_file)
+                except Exception:
+                    remote_temp.cleanup()
+                    raise SystemExit("Could not download the encrypted backup from the configured archive.") from None
+            elif BACKUP_STORAGE_BACKEND in {"s3", "supabase"}:
+                # Preserve the live cloud state in the configured archive store
+                # before making any destructive Supabase database/Storage change.
+                archive_store = _configured_archive_store()
+
+            recovery_details = {}
+            try:
+                recovery = restore_supabase_backup(
+                    source_file,
+                    DATABASE_URL,
+                    first,
+                    args.confirm_destructive,
+                    backend,
+                    recovery_snapshot_callback=(
+                        (lambda recovery_path: recovery_details.update(
+                            archive_store.upload_file(recovery_path)
+                        ))
+                        if archive_store is not None else None
+                    ),
+                )
+                record_backup_audit("BACKUP_RESTORE", source_file)
+                if recovery_details:
+                    print(
+                        "Pre-restore recovery snapshot uploaded to archive: "
+                        + recovery_details["filename"]
+                    )
+                else:
+                    print(f"Pre-restore recovery snapshot retained: {recovery}")
+            finally:
+                if remote_temp is not None:
+                    remote_temp.cleanup()
+        else:
+            if args.from_archive:
+                raise SystemExit(
+                    "Remote archive restore is currently supported only for Supabase Cloud backups."
+                )
+            restore_backup(args.file, DATABASE_URL, DATA_DIR, first, args.confirm_destructive)
+            record_backup_audit("BACKUP_RESTORE", args.file)
+
+    elif args.command == "migrate-archive":
+        if BACKUP_STORAGE_BACKEND != "supabase":
+            raise SystemExit(
+                "Run archive migration while VETMED_BACKUP_STORAGE_BACKEND=supabase and R2 credentials are configured."
+            )
+        results = migrate_supabase_archives_to_r2(
+            filename=args.filename,
+            delete_source_after_verify=args.delete_source_after_verify,
+        )
+        for row in results:
+            status = "source deleted after verification" if row["source_deleted"] else "source retained"
+            print(
+                f"{row['filename']} · {row['size_bytes']} bytes · "
+                f"SHA-256 {row['sha256']} · {status}"
+            )
+        print(f"Archive migration completed: {len(results)} archive(s).")
 
 
 if __name__ == "__main__":

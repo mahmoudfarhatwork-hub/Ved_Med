@@ -4,8 +4,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$PackageRoot,
     [string]$PostgresInstallRoot = (Join-Path $env:ProgramFiles 'VetMedPostgreSQL17'),
-    [string]$PostgresInstallerPath = '',
-    [switch]$ShowBootstrapToken
+    [string]$PostgresInstallerPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -73,137 +72,54 @@ function Refresh-ProcessPath {
     $env:Path = (@($machinePath, $userPath, $env:Path) | Where-Object { $_ }) -join ';'
 }
 
+function Require-Winget {
+    if (!(Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+        throw 'Microsoft App Installer (winget) is unavailable. Install or update App Installer, then run Vet med setup again.'
+    }
+}
+
 function Install-PythonRuntime {
     $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
     if ($launcher) {
-        & $launcher.Source -3.14 -c 'import sys; raise SystemExit(0 if (3,14,10) <= sys.version_info[:3] < (3,15) else 1)' *> $null
+        & $launcher.Source -3.12 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,12) else 1)' *> $null
         if ($LASTEXITCODE -eq 0) { return }
     }
 
-    # Install from the official python.org x64 installer. Its SHA-256 and
-    # Authenticode publisher are verified before the installer is executed.
-    # This avoids relying on optional Windows package-management components.
-    $pythonDownloader = Join-Path $ScriptsRoot 'download-python314-installer.ps1'
-    if (!(Test-Path -LiteralPath $pythonDownloader -PathType Leaf)) {
-        throw 'The official Python 3.14 downloader is missing from the installed Vet med server package.'
+    Require-Winget
+    Write-Host '[Vet med] Installing Python 3.12 runtime...' -ForegroundColor Cyan
+    & winget.exe install --id Python.Python.3.12 --exact --scope machine --silent --accept-source-agreements --accept-package-agreements
+    if ($LASTEXITCODE -ne 0) {
+        throw "Python 3.12 could not be installed automatically (winget exit code $LASTEXITCODE)."
     }
-
-    $pythonInstallerTemp = Join-Path $DataRoot ('python-installer-' + [guid]::NewGuid().ToString('N'))
-    $null = New-Item -ItemType Directory -Force -Path $pythonInstallerTemp
-    Set-RestrictedAcl -Path $pythonInstallerTemp -Directory
-    try {
-        Write-Host '[Vet med] Downloading the verified Python 3.14 runtime from python.org...' -ForegroundColor Cyan
-        $pythonDownload = @(& $pythonDownloader -DownloadDirectory $pythonInstallerTemp)
-        if ($pythonDownload.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$pythonDownload[0])) {
-            throw 'The Python 3.14 downloader did not return exactly one verified installer path.'
-        }
-        $pythonInstallerPath = (Resolve-Path -LiteralPath ([string]$pythonDownload[0]) -ErrorAction Stop).Path
-
-        Write-Host '[Vet med] Installing Python 3.14 runtime...' -ForegroundColor Cyan
-        $pythonInstallLog = Join-Path $pythonInstallerTemp 'python-install.log'
-        $pythonArguments = @(
-            '/quiet', '/norestart', '/log', ('"' + $pythonInstallLog + '"'),
-            'InstallAllUsers=1', 'PrependPath=1', 'Include_launcher=1',
-            'InstallLauncherAllUsers=1', 'Include_pip=1', 'Include_test=0',
-            'Include_doc=0', 'Shortcuts=0'
-        )
-        $pythonProcess = Start-Process -FilePath $pythonInstallerPath -ArgumentList $pythonArguments -Wait -PassThru
-        # 0 = success; 3010 = success with a restart pending.
-        if ($pythonProcess.ExitCode -ne 0 -and $pythonProcess.ExitCode -ne 3010) {
-            $pythonLogTail = ''
-            if (Test-Path -LiteralPath $pythonInstallLog -PathType Leaf) {
-                $pythonLogTail = (Get-Content -LiteralPath $pythonInstallLog -Tail 20 -ErrorAction SilentlyContinue) -join ' | '
-            }
-            throw "Python 3.14 could not be installed (installer exit code $($pythonProcess.ExitCode)). Log: $pythonInstallLog $pythonLogTail"
-        }
-
-        Refresh-ProcessPath
-        $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
-        if (!$launcher) {
-            throw 'Python setup finished but the Windows py launcher was not found. Restart Windows and rerun Vet med setup.'
-        }
-        & $launcher.Source -3.14 -c 'import sys; print(sys.version)'
-        if ($LASTEXITCODE -ne 0) {
-            throw 'Python 3.14 could not be started after installation.'
-        }
-    }
-    finally {
-        # Do not leave the installer executable or its logs in the clinic data directory.
-        Remove-Item -LiteralPath $pythonInstallerTemp -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    Refresh-ProcessPath
+    $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
+    if (!$launcher) { throw 'Python setup finished but the Windows py launcher was not found. Restart Windows and rerun Vet med setup.' }
+    & $launcher.Source -3.12 -c 'import sys; print(sys.version)'
+    if ($LASTEXITCODE -ne 0) { throw 'Python 3.12 could not be started after installation.' }
 }
 
 function Get-ServerIPv4 {
-    # The LAN endpoint and firewall must use the same trusted Windows network profile.
-    # Never pick an address from a Public, VPN or loopback NIC.
-    $privateProfiles = @(Get-NetConnectionProfile -ErrorAction Stop |
-        Where-Object { $_.NetworkCategory -eq 'Private' })
-    if ($privateProfiles.Count -eq 0) {
-        throw 'No active Private network profile was found. Set the clinic Ethernet/Wi-Fi network to Private in Windows Settings, then retry. Vet med will not open its LAN firewall rule on a Public network.'
+    $candidate = Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPv4DefaultGateway -and $_.IPv4Address } |
+        ForEach-Object { $_.IPv4Address } |
+        ForEach-Object { $_.IPAddress } |
+        Where-Object { $_ -and $_ -notlike '127.*' -and $_ -notlike '169.254.*' } |
+        Select-Object -First 1
+    if (!$candidate) {
+        $candidate = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.AddressState -eq 'Preferred' } |
+            Sort-Object InterfaceMetric |
+            Select-Object -ExpandProperty IPAddress -First 1
     }
-
-    $candidates = @()
-    foreach ($profile in $privateProfiles) {
-        $adapter = Get-NetAdapter -InterfaceIndex $profile.InterfaceIndex -ErrorAction SilentlyContinue |
-            Where-Object { $_.Status -eq 'Up' } |
-            Select-Object -First 1
-        if (!$adapter) { continue }
-
-        $configuration = Get-NetIPConfiguration -InterfaceIndex $profile.InterfaceIndex -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-        if (!$configuration) { continue }
-
-        $interface = Get-NetIPInterface -InterfaceIndex $profile.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-        $metric = if ($interface) { [int]$interface.InterfaceMetric } else { 9999 }
-        $hasGateway = [bool]$configuration.IPv4DefaultGateway
-
-        foreach ($address in @($configuration.IPv4Address)) {
-            $ip = [string]$address.IPAddress
-            if ([string]::IsNullOrWhiteSpace($ip) -or $ip -like '127.*' -or $ip -like '169.254.*') { continue }
-            $candidates += [pscustomobject]@{
-                IPAddress = $ip
-                InterfaceAlias = [string]$adapter.Name
-                InterfaceIndex = [int]$profile.InterfaceIndex
-                HardwareInterface = [bool]$adapter.HardwareInterface
-                HasGateway = $hasGateway
-                InterfaceMetric = $metric
-            }
-        }
-    }
-
-    if ($candidates.Count -eq 0) {
-        throw 'No active IPv4 address was found on a connected Private network adapter. Connect the clinic PC to its Private Ethernet/Wi-Fi network and retry.'
-    }
-
-    # Prefer a physical NIC with a gateway, then the lowest Windows interface metric.
-    # Virtual adapters remain a fallback for supported VM deployments.
-    $selected = $candidates | Sort-Object @{ Expression = { if ($_.HardwareInterface) { 0 } else { 1 } } }, @{ Expression = { if ($_.HasGateway) { 0 } else { 1 } } }, @{ Expression = { $_.InterfaceMetric } } | Select-Object -First 1
-    if ($candidates.Count -gt 1) {
-        Write-Warning "Multiple Private IPv4 interfaces were found. Vet med selected $($selected.InterfaceAlias) ($($selected.IPAddress)); verify this is the clinic LAN adapter and reserve this address in the router."
-    } else {
-        Write-Host "Vet med clinic LAN interface: $($selected.InterfaceAlias) ($($selected.IPAddress)). Reserve this address in the router to keep employee PCs connected." -ForegroundColor Cyan
-    }
-    $script:VetMedServerInterfaceAlias = $selected.InterfaceAlias
-    return $selected.IPAddress
+    if (!$candidate) { throw 'No active IPv4 network address was found. Connect this PC to the clinic network and retry.' }
+    return $candidate
 }
 
 function Set-RestrictedAcl([string]$Path, [switch]$Directory) {
-    # Keep access for the exact elevated setup identity as well as SYSTEM and
-    # Administrators. UAC/service-runner tokens are not always resolved through
-    # the broad Administrators group in every child process.
-    $setupIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    try {
-        $setupSid = $setupIdentity.User.Value
-    }
-    finally {
-        $setupIdentity.Dispose()
-    }
-
     if ($Directory) {
-        & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*${setupSid}:(OI)(CI)F" /T /C | Out-Null
+        & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
     } else {
-        & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' "*${setupSid}:F" | Out-Null
+        & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
     }
     if ($LASTEXITCODE -ne 0) { throw "Could not secure permissions for $Path." }
 }
@@ -224,11 +140,8 @@ $requiredSource = @(
     (Join-Path $PackageRoot 'scripts\run-api-service.ps1'),
     (Join-Path $PackageRoot 'scripts\restore-backup.ps1'),
     (Join-Path $PackageRoot 'scripts\set-backup-destination.ps1'),
-    (Join-Path $PackageRoot 'scripts\renew-lan-server-certificate.ps1'),
     (Join-Path $PackageRoot 'scripts\assert-postgres17-install-safe.ps1'),
-    (Join-Path $PackageRoot 'scripts\download-postgres17-installer.ps1'),
-    (Join-Path $PackageRoot 'scripts\download-python314-installer.ps1'),
-    (Join-Path $PackageRoot 'scripts\show-bootstrap-token.ps1')
+    (Join-Path $PackageRoot 'scripts\download-postgres17-installer.ps1')
 )
 foreach ($path in $requiredSource) {
     if (!(Test-Path -LiteralPath $path)) { throw "The installer is missing a required server component: $path" }
@@ -237,6 +150,10 @@ foreach ($path in $requiredSource) {
 New-Item -ItemType Directory -Force -Path $InstallRoot, $SecretsRoot, $DataRoot | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $InstallRoot 'apps') | Out-Null
 New-Item -ItemType Directory -Force -Path $ServerRoot, $ScriptsRoot | Out-Null
+# The API runs under the restricted LocalService identity. Clinic records,
+# uploaded medical files, logs, and credentials are not readable by standard employees.
+Set-RestrictedAcl -Path $InstallRoot -Directory
+
 $SetupLog = Join-Path $InstallRoot 'setup.log'
 trap {
     $Failure = $_
@@ -244,15 +161,6 @@ trap {
         Write-Host "[FAILED] $Failure" -ForegroundColor Red
         Stop-Transcript | Out-Null
     } catch { }
-    # After closing the transcript, restamp its DACL so the same elevated setup
-    # identity can retrieve the original failure from the acceptance harness.
-    try {
-        if (Test-Path -LiteralPath $SetupLog -PathType Leaf) {
-            Set-RestrictedAcl -Path $SetupLog
-        }
-    } catch {
-        Write-Warning "Could not reapply the protected setup-log ACL: $($_.Exception.Message)"
-    }
     exit 1
 }
 try {
@@ -262,20 +170,15 @@ catch {
     throw "Could not open the protected setup log at ${SetupLog}: $($_.Exception.Message)"
 }
 
-# Fail fast before stopping services, copying files, downloading PostgreSQL,
-# or installing Python packages. A public/untrusted network must never trigger
-# a half-installed clinic host.
-$serverIp = Get-ServerIPv4
-
 # Stop the existing API before replacing runtime files or resetting ACLs.
 $ExistingApiTask = Get-ScheduledTask -TaskName 'VetMed API' -ErrorAction SilentlyContinue
-if ($ExistingApiTask -and $ExistingApiTask.State -in @('Running', 'Queued')) {
+if ($ExistingApiTask -and $ExistingApiTask.State -eq 'Running') {
     Write-Host '[Vet med] Stopping the API before updating server files...' -ForegroundColor Cyan
     Stop-ScheduledTask -TaskName 'VetMed API'
     $ApiStopped = $false
     for ($attempt = 1; $attempt -le 30; $attempt++) {
         $CurrentApiTask = Get-ScheduledTask -TaskName 'VetMed API' -ErrorAction SilentlyContinue
-        if (!$CurrentApiTask -or $CurrentApiTask.State -notin @('Running', 'Queued')) {
+        if (!$CurrentApiTask -or $CurrentApiTask.State -ne 'Running') {
             $ApiStopped = $true
             break
         }
@@ -285,19 +188,6 @@ if ($ExistingApiTask -and $ExistingApiTask.State -in @('Running', 'Queued')) {
         throw 'The existing VetMed API did not stop within 30 seconds. Server files were not replaced.'
     }
 }
-
-# A task can report Ready after its PowerShell parent exits while a child
-# Uvicorn process remains alive. Never replace files or ACLs while TCP/8765
-# still has a listener.
-$remainingApiListeners = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
-if ($remainingApiListeners.Count -gt 0) {
-    $listenerOwners = ($remainingApiListeners | Select-Object -ExpandProperty OwningProcess -Unique) -join ', '
-    throw "A process still listens on Vet med API port 8765 (PID: $listenerOwners). Server files and ACLs were not changed."
-}
-
-# Do not change ProgramData ACLs while the API is still running. The service
-# is now stopped, so it is safe to reapply the locked-down installation ACLs.
-Set-RestrictedAcl -Path $InstallRoot -Directory
 
 Copy-Item -Path (Join-Path $PackageRoot 'apps\server\*') -Destination $ServerRoot -Recurse -Force
 Copy-Item -Path (Join-Path $PackageRoot 'scripts\*') -Destination $ScriptsRoot -Recurse -Force
@@ -367,7 +257,7 @@ if (!$service) {
     $pgSuperPassword = (Get-Content -LiteralPath $superSecretFile -Raw).Trim()
     $pgServicePassword = (Get-Content -LiteralPath $serviceSecretFile -Raw).Trim()
     if (!$pgServicePassword) { throw 'The protected PostgreSQL service-account credential is empty.' }
-    # Keep installer credentials out of the EDB installer process command line.
+    # Keep installer credentials out of the WinGet/EDB process command line.
     # The EDB option file is stored under ProgramData with SYSTEM/Admin-only ACLs
     # and is removed immediately after the installer exits.
     $postgresOptionFile = Join-Path $SecretsRoot 'postgres-install-options.ini'
@@ -472,24 +362,6 @@ if ($LASTEXITCODE -ne 0 -or $psqlClientVersion -notmatch '\(PostgreSQL\)\s+17\.'
     throw "Vet med requires PostgreSQL 17 client tools. Detected: $psqlClientVersion"
 }
 
-# Never adopt a service solely because its Windows service name matches Vet med.
-# Confirm that it runs the exact isolated pg_ctl/data directory and dedicated
-# local service identity created by this installer.
-$managedServiceDetails = Get-CimInstance -ClassName Win32_Service -Filter "Name='$PostgresServiceName'" -ErrorAction Stop
-$expectedPgCtlPath = [IO.Path]::GetFullPath((Join-Path $PostgresBin 'pg_ctl.exe'))
-$expectedDataPath = [IO.Path]::GetFullPath($PostgresDataDirectory).TrimEnd('\')
-$servicePathName = [string]$managedServiceDetails.PathName
-if (
-    $servicePathName -notmatch [regex]::Escape($expectedPgCtlPath) -or
-    $servicePathName -notmatch [regex]::Escape($expectedDataPath)
-) {
-    throw "The existing '$PostgresServiceName' service does not point to the Vet med isolated PostgreSQL installation/data directory. Refusing to adopt it. Detected service path: $servicePathName"
-}
-if ([string]$managedServiceDetails.StartName -notmatch '(?i)(^|\\)VetMedPostgres$') {
-    throw "The existing '$PostgresServiceName' service does not run as the dedicated VetMedPostgres account. Detected account: $($managedServiceDetails.StartName)"
-}
-Write-Host '[PASS] Existing PostgreSQL service identity, binary and data directory match the Vet med managed instance.' -ForegroundColor Green
-
 $pgSuperPassword = (Get-Content -LiteralPath $superSecretFile -Raw).Trim()
 if (!$pgSuperPassword) { throw 'The protected PostgreSQL setup credential is empty.' }
 if ($service.Status -ne 'Running') { Start-Service -Name $PostgresServiceName }
@@ -506,45 +378,6 @@ $serverVersionText = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postg
 if ($LASTEXITCODE -ne 0 -or !$serverVersionText -or [int]$serverVersionText -lt 170000 -or [int]$serverVersionText -ge 180000) {
     throw "Vet med requires a PostgreSQL 17 server. Detected server_version_num: $serverVersionText"
 }
-$serverDataDirectoryText = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc 'SHOW data_directory').Trim()
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($serverDataDirectoryText)) {
-    throw 'Could not read the PostgreSQL data_directory. Refusing to modify a database whose storage location is not verified.'
-}
-$expectedDataPath = [IO.Path]::GetFullPath($PostgresDataDirectory).TrimEnd('\')
-$actualDataPath = [IO.Path]::GetFullPath($serverDataDirectoryText).TrimEnd('\')
-if ($actualDataPath -ine $expectedDataPath) {
-    throw "The PostgreSQL server at port $PostgresPort uses data directory '$actualDataPath', not the Vet med managed directory '$expectedDataPath'. Refusing to alter it."
-}
-$serverPortText = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc 'SHOW port').Trim()
-if ($LASTEXITCODE -ne 0 -or $serverPortText -cne "$PostgresPort") {
-    throw "The PostgreSQL cluster is configured for port '$serverPortText', not Vet med's dedicated port $PostgresPort."
-}
-
-# PostgreSQL is a server-side dependency, not a LAN service. Explicitly bind it
-# to IPv4 loopback even if an EDB installer or a later config edit changed the
-# upstream listen_addresses default.
-$listenAddresses = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc 'SHOW listen_addresses').Trim()
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($listenAddresses)) {
-    throw 'Could not inspect PostgreSQL listen_addresses. Refusing to continue with an unverified database network binding.'
-}
-if ($listenAddresses -cne '127.0.0.1') {
-    Invoke-Psql -Arguments @('-h','127.0.0.1','-p',"$PostgresPort",'-U','postgres','-d','postgres','-v','ON_ERROR_STOP=1','-c',"ALTER SYSTEM SET listen_addresses = '127.0.0.1'")
-    Restart-Service -Name $PostgresServiceName -ErrorAction Stop
-    $databaseReady = $false
-    for ($attempt = 1; $attempt -le 60; $attempt++) {
-        & $pgReady -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres *> $null
-        if ($LASTEXITCODE -eq 0) { $databaseReady = $true; break }
-        Start-Sleep -Seconds 2
-    }
-    if (!$databaseReady) {
-        throw 'PostgreSQL did not restart after enforcing its loopback-only listener.'
-    }
-    $listenAddresses = (& $Psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc 'SHOW listen_addresses').Trim()
-    if ($LASTEXITCODE -ne 0 -or $listenAddresses -cne '127.0.0.1') {
-        throw "PostgreSQL listen_addresses is not loopback-only after restart (found '$listenAddresses')."
-    }
-}
-Write-Host '[PASS] PostgreSQL is restricted to 127.0.0.1; LAN clients must use the HTTPS API.' -ForegroundColor Green
 
 if (!(Test-Path $appSecretFile)) {
     [IO.File]::WriteAllText($appSecretFile, (New-Secret), [Text.Encoding]::ASCII)
@@ -593,7 +426,7 @@ if ($dbExistsExitCode -ne 0) {
     throw "Could not check the Vet med database (psql exit code $dbExistsExitCode): $dbExistsDetails"
 }
 # A fresh PostgreSQL cluster has no vetmed database yet. An empty psql
-# result is expected; join first so PowerShell 5.1 never calls Trim() on $null.
+# result is therefore expected and must not be .Trim()'d as a null value.
 $dbExists = ($dbExistsOutput -join [Environment]::NewLine).Trim()
 if ($dbExists -ne '1') {
     & (Join-Path $PostgresBin 'createdb.exe') -h 127.0.0.1 -p $PostgresPort -U postgres -O vetmed vetmed
@@ -656,8 +489,9 @@ $runtimeDdlStderr = ''
 $runtimeDdlProcess = $null
 $env:PGPASSWORD = $runtimePassword
 try {
-    # Windows PowerShell 5.1 can promote expected native stderr to a terminating
-    # error under ErrorActionPreference=Stop. Capture the denial through .NET.
+    # Use ProcessStartInfo instead of PowerShell's native-command pipeline:
+    # Windows PowerShell 5.1 promotes native stderr to a terminating ErrorRecord
+    # under ErrorActionPreference=Stop even though this denial is expected.
     $runtimeDdlCommand = 'CREATE TABLE public.vetmed_runtime_ddl_must_fail (id INTEGER)'
     $runtimeDdlStartInfo = New-Object System.Diagnostics.ProcessStartInfo
     $runtimeDdlStartInfo.FileName = $Psql
@@ -694,13 +528,13 @@ $env:PGPASSWORD = ''
 
 Install-PythonRuntime
 Refresh-ProcessPath
-$pythonPath = (& py.exe -3.14 -c 'import sys; print(sys.executable)').Trim()
-if ($LASTEXITCODE -ne 0 -or !(Test-Path $pythonPath)) { throw 'Could not locate the Python 3.14 executable.' }
+$pythonPath = (& py.exe -3.12 -c 'import sys; print(sys.executable)').Trim()
+if ($LASTEXITCODE -ne 0 -or !(Test-Path $pythonPath)) { throw 'Could not locate the Python 3.12 executable.' }
 
 $backupDirectory = $null
 $systemDrive = $env:SystemDrive.TrimEnd('\')
 $secondaryDrive = Get-CimInstance Win32_LogicalDisk |
-    Where-Object { $_.DriveType -in @(2, 3) -and $_.DeviceID -ne $systemDrive -and $_.FileSystem -eq 'NTFS' -and $_.FreeSpace -gt 2GB } |
+    Where-Object { $_.DriveType -in @(2, 3) -and $_.DeviceID -ne $systemDrive -and $_.FreeSpace -gt 2GB } |
     Sort-Object DriveType |
     Select-Object -First 1
 if ($secondaryDrive) {
@@ -709,7 +543,37 @@ if ($secondaryDrive) {
 }
 
 $databasePassword = [Uri]::EscapeDataString($runtimePassword)
-# Build a Local-only service environment.
+$syncCredentialKeyFile = Join-Path $SecretsRoot 'sync-credential.key'
+if (!(Test-Path -LiteralPath $syncCredentialKeyFile -PathType Leaf)) {
+    $syncRng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $syncKeyBytes = New-Object byte[] 32
+        $syncRng.GetBytes($syncKeyBytes)
+        $syncCredentialKey = [Convert]::ToBase64String($syncKeyBytes).Replace('+', '-').Replace('/', '_')
+    }
+    finally {
+        $syncRng.Dispose()
+    }
+    [IO.File]::WriteAllText($syncCredentialKeyFile, $syncCredentialKey, [Text.Encoding]::ASCII)
+    Set-RestrictedAcl -Path $syncCredentialKeyFile
+}
+$syncCredentialKey = (Get-Content -LiteralPath $syncCredentialKeyFile -Raw).Trim()
+if ($syncCredentialKey -notmatch '^[A-Za-z0-9_-]{43}=$') {
+    throw 'The protected sync credential key has an invalid length or suffix.'
+}
+try {
+    $decodedSyncCredentialKey = [Convert]::FromBase64String($syncCredentialKey.Replace('-', '+').Replace('_', '/'))
+}
+catch {
+    throw 'The protected sync credential key is not valid URL-safe Base64.'
+}
+if ($decodedSyncCredentialKey.Length -ne 32) {
+    throw 'The protected sync credential key must decode to exactly 32 bytes.'
+}
+
+# Build a complete Local-only service environment. Cloud credentials and automatic
+# peer transport are deliberately absent from this edition; the encrypted sync key
+# remains provisioned so the Hybrid feature can be re-enabled in a later edition.
 $environmentLines = @(
     'VETMED_ENV=production',
     'VETMED_CLINIC_NAME=Vet med Veterinary Clinic',
@@ -717,82 +581,31 @@ $environmentLines = @(
     "VETMED_DATA_DIR=$DataRoot",
     'VETMED_STORAGE_BACKEND=local',
     'VETMED_BACKUP_STORAGE_BACKEND=local',
-    "VETMED_DATABASE_URL=postgresql+psycopg://vetmed_app:$databasePassword@127.0.0.1:$PostgresPort/vetmed"
+    "VETMED_DATABASE_URL=postgresql+psycopg://vetmed_app:$databasePassword@127.0.0.1:$PostgresPort/vetmed",
+    "VETMED_SYNC_CREDENTIAL_KEY=$syncCredentialKey",
+    'VETMED_SYNC_TRANSPORT_ENABLED=false'
 )
 if ($backupDirectory) { $environmentLines += "VETMED_BACKUP_DIR=$backupDirectory" }
 [IO.File]::WriteAllLines($EnvironmentFile, $environmentLines, (New-Object System.Text.UTF8Encoding($false)))
 Set-RestrictedAcl -Path $EnvironmentFile
 
-$VenvDirectory = Join-Path $ServerRoot '.venv'
-$VenvPython = Join-Path $VenvDirectory 'Scripts\python.exe'
-$rebuildVenv = $false
-if (Test-Path -LiteralPath $VenvPython -PathType Leaf) {
-    # The API task was stopped before setup began. Rebuild only the disposable
-    # Python environment when an older release left a different interpreter.
-    # Clinic records, PostgreSQL data and uploaded files are stored elsewhere.
-    $existingPythonVersion = ''
-    try {
-        # Avoid embedded quotes inside a PowerShell native argument: Windows
-        # command-line parsing can strip them before Python receives the code.
-        $existingPythonVersionOutput = @(& $VenvPython -c 'import sys; print(chr(46).join(map(str, sys.version_info[:3])))' 2>&1)
-        $existingPythonExitCode = $LASTEXITCODE
-        if ($existingPythonExitCode -eq 0 -and $existingPythonVersionOutput.Count -gt 0) {
-            $existingPythonVersion = ($existingPythonVersionOutput -join '').Trim()
-        }
-    }
-    catch {
-        $existingPythonExitCode = 1
-    }
-    if (
-        $existingPythonExitCode -ne 0 -or
-        [string]::IsNullOrWhiteSpace($existingPythonVersion) -or
-        [version]$existingPythonVersion -lt [version]'3.14.10' -or
-        [version]$existingPythonVersion -ge [version]'3.15.0'
-    ) {
-        Write-Host "[Vet med] Rebuilding the Python environment (existing interpreter: '$existingPythonVersion'; required: 3.14.10 or newer 3.14)..." -ForegroundColor Cyan
-        $rebuildVenv = $true
-    }
-}
-if ($rebuildVenv -and (Test-Path -LiteralPath $VenvDirectory)) {
-    Remove-Item -LiteralPath $VenvDirectory -Recurse -Force
-    if (Test-Path -LiteralPath $VenvDirectory) {
-        throw 'The previous Python environment could not be removed safely. Clinic data was not changed.'
-    }
-}
-if (!(Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
-    Write-Host '[Vet med] Creating the Python 3.14 API environment...' -ForegroundColor Cyan
-    & $pythonPath -m venv $VenvDirectory
-    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
-        throw 'Could not create the Vet med Python 3.14 environment.'
-    }
-}
-$venvVersionOutput = @(& $VenvPython -c 'import sys; print(chr(46).join(map(str, sys.version_info[:3])))' 2>&1)
-$venvVersionExitCode = $LASTEXITCODE
-$venvVersion = ''
-if ($venvVersionExitCode -eq 0 -and $venvVersionOutput.Count -gt 0) {
-    $venvVersion = ($venvVersionOutput -join '').Trim()
-}
-if ($venvVersionExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($venvVersion)) {
-    $versionDetails = ($venvVersionOutput -join [Environment]::NewLine).Trim()
-    throw "Could not read the Vet med Python environment version (exit code $venvVersionExitCode). $versionDetails"
-}
-& $VenvPython -c 'import sys; raise SystemExit(0 if (3,14,10) <= sys.version_info[:3] < (3,15) else 1)' *> $null
-$venvVersionExitCode = $LASTEXITCODE
-if ($venvVersionExitCode -ne 0) {
-    throw "The Vet med API environment must run Python 3.14.10 or newer 3.14 (detected '$venvVersion')."
+$VenvPython = Join-Path $ServerRoot '.venv\Scripts\python.exe'
+if (!(Test-Path $VenvPython)) {
+    Write-Host '[Vet med] Installing the API runtime and dependencies...' -ForegroundColor Cyan
+    & $pythonPath -m venv (Join-Path $ServerRoot '.venv')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the Vet med Python environment.' }
 }
 & $VenvPython -m pip install --disable-pip-version-check --upgrade pip
 if ($LASTEXITCODE -ne 0) { throw 'Could not prepare pip for the Vet med API.' }
 & $VenvPython -m pip install --disable-pip-version-check -r (Join-Path $ServerRoot 'requirements.txt')
 if ($LASTEXITCODE -ne 0) { throw 'Could not install the Vet med API dependencies.' }
 
+$serverIp = Get-ServerIPv4
 $certDirectory = Join-Path $ServerRoot 'certs'
 $serverCertificate = Join-Path $certDirectory 'vetmed-server.crt.pem'
 $serverKey = Join-Path $certDirectory 'vetmed-server.key.pem'
 $rootCertificate = Join-Path $certDirectory 'vetmed-root-ca.crt.pem'
 $rootKey = Join-Path $certDirectory 'vetmed-root-ca.key.pem'
-# Keep a persistent public DER copy beside the server certificate. It contains
-# no private key; the CA signing key remains protected and is never shared with clients.
 $rootDerCertificate = Join-Path $certDirectory 'vetmed-root-ca.cer'
 $certificateFiles = @($serverCertificate, $serverKey, $rootCertificate, $rootKey)
 $certificatePresent = @($certificateFiles | ForEach-Object { Test-Path -LiteralPath $_ -PathType Leaf })
@@ -820,80 +633,14 @@ destination.write_bytes(certificate.public_bytes(Encoding.DER))
 & $VenvPython -c $exportRootCertificate $rootCertificate $rootDerCertificate
 if ($LASTEXITCODE -ne 0 -or !(Test-Path $rootDerCertificate)) { throw 'Could not export the public clinic CA certificate for Windows trust.' }
 
-$certificateSetupIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-try {
-    $certificateSetupSid = $certificateSetupIdentity.User.Value
-}
-finally {
-    $certificateSetupIdentity.Dispose()
-}
-# Protect the certificate directory and assign the required identities explicitly.
-# Apply file ACLs individually rather than relying on inheritance for the public
-# CA or private key files on a freshly created Windows directory.
-$certificateSystemDirectoryAce = '*S-1-5-18:(OI)(CI)F'
-$certificateAdministratorsDirectoryAce = '*S-1-5-32-544:(OI)(CI)F'
-$certificateSetupDirectoryAce = "*${certificateSetupSid}:(OI)(CI)F"
-$certificateDirectoryAclOutput = @(
-    & icacls.exe $certDirectory /inheritance:r /grant:r `
-        $certificateSystemDirectoryAce `
-        $certificateAdministratorsDirectoryAce `
-        $certificateSetupDirectoryAce 2>&1
-)
-$certificateDirectoryAclExitCode = $LASTEXITCODE
-if ($certificateDirectoryAclExitCode -ne 0) {
-    throw "Could not secure the local certificate directory (icacls exit $certificateDirectoryAclExitCode): $($certificateDirectoryAclOutput -join ' ')"
-}
-
-$certificateFilePaths = @(
-    $serverCertificate,
-    $serverKey,
-    $rootCertificate,
-    $rootKey,
-    $rootDerCertificate
-)
-$certificateSystemFileAce = '*S-1-5-18:F'
-$certificateAdministratorsFileAce = '*S-1-5-32-544:F'
-$certificateSetupFileAce = "*${certificateSetupSid}:F"
-foreach ($certificateFilePath in $certificateFilePaths) {
-    if (!(Test-Path -LiteralPath $certificateFilePath -PathType Leaf)) {
-        throw "A required certificate file is missing before ACL hardening: $certificateFilePath"
-    }
-    $certificateFileAclOutput = @(
-        & icacls.exe $certificateFilePath /inheritance:r /grant:r `
-            $certificateSystemFileAce `
-            $certificateAdministratorsFileAce `
-            $certificateSetupFileAce 2>&1
-    )
-    $certificateFileAclExitCode = $LASTEXITCODE
-    if ($certificateFileAclExitCode -ne 0) {
-        throw "Could not secure certificate file $certificateFilePath (icacls exit $certificateFileAclExitCode): $($certificateFileAclOutput -join ' ')"
-    }
-}
-
-# Verify the exact setup identity can still read the public trust anchor after
-# the private certificate directory ACLs have been applied.
-$rootCertificateReadProbe = $null
-try {
-    $rootCertificateReadProbe = [IO.File]::Open(
-        $rootDerCertificate,
-        [IO.FileMode]::Open,
-        [IO.FileAccess]::Read,
-        [IO.FileShare]::Read
-    )
-    if ($rootCertificateReadProbe.Length -le 0) {
-        throw 'The public clinic CA certificate is empty after export.'
-    }
-}
-catch {
-    throw "The setup identity '$certificateSetupSid' cannot read the public clinic CA after certificate ACL hardening: $($_.Exception.ToString())"
-}
-finally {
-    if ($rootCertificateReadProbe) { $rootCertificateReadProbe.Dispose() }
-}
-# Trust the public clinic CA in the machine-wide Windows root store so the
-# server process and every employee account on this PC use the same trust anchor.
-# The shared module verifies CA constraints, the exact thumbprint and DER bytes.
+& icacls.exe $certDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not secure the local certificate private keys.' }
+# Install the public clinic CA into the machine-wide Root store. Use the
+# managed X509Store API instead of certutil so Windows PowerShell 5.1 cannot
+# hide native stderr or lose the original failure details.
 $caCertificate = $null
+$rootStore = $null
+$rootStoreOpened = $false
 try {
     $caCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($rootDerCertificate)
     $basicConstraints = $caCertificate.Extensions |
@@ -904,16 +651,37 @@ try {
         throw 'The generated clinic root certificate is not marked as a CA certificate.'
     }
 
+    $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+        [System.Security.Cryptography.X509Certificates.StoreName]::Root,
+        [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine
+    )
+    $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+    $rootStoreOpened = $true
 
-    Import-Module (Join-Path $PSScriptRoot 'VetMedCertificateTrust.psm1') -Force -ErrorAction Stop
-    $null = Install-VetMedRootCertificate -CertificatePath $rootDerCertificate -ExpectedThumbprint $caCertificate.Thumbprint
-
+    $trustedCertificates = $rootStore.Certificates.Find(
+        [System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,
+        $caCertificate.Thumbprint,
+        $false
+    )
+    if ($trustedCertificates.Count -eq 0) {
+        $rootStore.Add($caCertificate)
+        $trustedCertificates = $rootStore.Certificates.Find(
+            [System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,
+            $caCertificate.Thumbprint,
+            $false
+        )
+    }
+    if ($trustedCertificates.Count -eq 0) {
+        throw 'Windows did not retain the clinic root certificate after the import operation.'
+    }
+    Write-Host "[Vet med] Clinic CA is trusted in LocalMachine\\Root (thumbprint $($caCertificate.Thumbprint))." -ForegroundColor Green
 }
 catch {
-    $trustError = $_.Exception.ToString()
-    throw "Could not trust the local Vet med HTTPS certificate in LocalMachine\Root: $trustError"
+    $trustError = $_.Exception.GetBaseException().Message
+    throw "Could not trust the local Vet med HTTPS certificate in LocalMachine\\Root: $trustError"
 }
 finally {
+    if ($rootStoreOpened -and $rootStore) { $rootStore.Close() }
     if ($caCertificate) { $caCertificate.Dispose() }
 }
 
@@ -937,59 +705,8 @@ try {
     $joinPackage = Join-Path $joinDirectory 'VetMed-Clinic-Join.zip'
     Compress-Archive -Path (Join-Path $joinWork '*') -DestinationPath $joinPackage -Force
     if (!(Test-Path $joinPackage -PathType Leaf)) { throw 'Could not create the employee PC join package.' }
-    # Grant the current elevated installer identity explicitly as well as the
-    # machine administrators and standard Users groups. Do not rely on group
-    # membership/UAC token expansion when operating under a service runner.
-    $setupIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    try {
-        $setupUserSid = $setupIdentity.User.Value
-    }
-    finally {
-        $setupIdentity.Dispose()
-    }
-    $systemAce = '*S-1-5-18:(OI)(CI)F'
-    $administratorsAce = '*S-1-5-32-544:(OI)(CI)F'
-    $usersDirectoryAce = '*S-1-5-32-545:(OI)(CI)RX'
-    $currentUserDirectoryAce = "*$($setupUserSid):(OI)(CI)F"
-    $directoryAclOutput = @(& icacls.exe $joinDirectory /inheritance:r /grant:r $systemAce $administratorsAce $usersDirectoryAce $currentUserDirectoryAce 2>&1)
-    $directoryAclExitCode = $LASTEXITCODE
-    if ($directoryAclExitCode -ne 0) {
-        throw "Could not set clinic join directory permissions (icacls exit $directoryAclExitCode): $($directoryAclOutput -join ' ')"
-    }
-
-    $systemFileAce = '*S-1-5-18:F'
-    $administratorsFileAce = '*S-1-5-32-544:F'
-    $usersFileAce = '*S-1-5-32-545:R'
-    $currentUserFileAce = "*$($setupUserSid):F"
-    $fileAclOutput = @(& icacls.exe $joinPackage /inheritance:r /grant:r $systemFileAce $administratorsFileAce $usersFileAce $currentUserFileAce 2>&1)
-    $fileAclExitCode = $LASTEXITCODE
-    if ($fileAclExitCode -ne 0) {
-        throw "Could not set explicit clinic join ZIP permissions (icacls exit $fileAclExitCode): $($fileAclOutput -join ' ')"
-    }
-
-    # Verify that the exact process identity can open the completed ZIP before
-    # calculating its checksum or presenting it to the clinic operator.
-    $joinPackageReadProbe = $null
-    try {
-        $joinPackageReadProbe = [IO.File]::Open(
-            $joinPackage,
-            [IO.FileMode]::Open,
-            [IO.FileAccess]::Read,
-            [IO.FileShare]::Read
-        )
-        if ($joinPackageReadProbe.Length -le 0) {
-            throw 'The clinic join ZIP is empty.'
-        }
-    }
-    catch {
-        $packageAcl = (Get-Acl -LiteralPath $joinPackage -ErrorAction SilentlyContinue | Format-List Owner,AccessToString | Out-String).Trim()
-        $directoryAcl = (Get-Acl -LiteralPath $joinDirectory -ErrorAction SilentlyContinue | Format-List Owner,AccessToString | Out-String).Trim()
-        throw "The current installer identity '$setupUserSid' cannot read the completed clinic join ZIP '$joinPackage'. File ACL: $packageAcl Directory ACL: $directoryAcl Original error: $($_.Exception.ToString())"
-    }
-    finally {
-        if ($joinPackageReadProbe) { $joinPackageReadProbe.Dispose() }
-    }
-
+    & icacls.exe $joinDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set safe read-only permissions on the public clinic join package.' }
     $joinPackageHash = (Get-FileHash -LiteralPath $joinPackage -Algorithm SHA256).Hash
     $caHash = (Get-FileHash -LiteralPath $rootDerCertificate -Algorithm SHA256).Hash.ToUpperInvariant()
     $caPin = $caHash.Substring($caHash.Length - 16)
@@ -1006,14 +723,14 @@ finally {
 
 $hostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 $hostsText = if (Test-Path $hostsFile) { Get-Content -LiteralPath $hostsFile -Raw } else { '' }
-$hostsText = [regex]::Replace($hostsText, '(?im)^\s*\d{1,3}(?:\.\d{1,3}){3}\s+vetmed\.local(?:\s+.*)?$', '')
+$hostsText = [regex]::Replace($hostsText, '(?im)^\s*\d{1,3}(?:\.\d{1,3}){3}\s+vetmed\.local\s*$', '')
 $hostsText = $hostsText.TrimEnd() + [Environment]::NewLine + "127.0.0.1 vetmed.local" + [Environment]::NewLine
 [IO.File]::WriteAllText($hostsFile, $hostsText, (New-Object System.Text.UTF8Encoding($false)))
 ipconfig.exe /flushdns *> $null
 
 Get-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -ErrorAction SilentlyContinue |
     Remove-NetFirewallRule -ErrorAction SilentlyContinue
-New-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 -Profile Private -InterfaceAlias $script:VetMedServerInterfaceAlias -RemoteAddress LocalSubnet | Out-Null
+New-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 -Profile Private -RemoteAddress LocalSubnet | Out-Null
 
 Write-Host '[Vet med] Registering and starting the clinic API...' -ForegroundColor Cyan
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptsRoot 'install-api-task.ps1') -EnvFile 'apps/server/.env'
@@ -1038,40 +755,15 @@ for _ in range(180):
 print(f"Local API did not become ready after a 6-minute probe: {last}", file=sys.stderr)
 raise SystemExit(1)
 '@
-$probePath = Join-Path $env:TEMP ("VetMed-Readiness-" + [guid]::NewGuid().ToString('N') + '.py')
-try {
-    # Pass the probe as a file. Windows PowerShell 5.1 can strip nested quotes
-    # when forwarding a multiline -c argument to a native executable.
-    [IO.File]::WriteAllText($probePath, $probe, (New-Object System.Text.UTF8Encoding($false)))
-    & $VenvPython $probePath
-    if ($LASTEXITCODE -ne 0) { throw 'Vet med server setup completed, but the API readiness check failed.' }
-}
-finally {
-    Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
-}
+& $VenvPython -c $probe
+if ($LASTEXITCODE -ne 0) { throw 'Vet med server setup completed, but the API readiness check failed.' }
 
 Write-Host ''
 Write-Host '[READY] Vet med local server is installed and running.' -ForegroundColor Green
 Write-Host "Clinic server address: https://vetmed.local:8765"
 Write-Host "LAN address for this PC: $serverIp"
 Write-Host "Database: PostgreSQL 17 on localhost:$PostgresPort"
+Write-Host 'The desktop app will now show the one-time manager registration screen.'
 Write-Host 'Only this PC is configured as the clinic host. Other PCs must join this host, not create separate clinic databases.'
 if (!$backupDirectory) { Write-Warning 'No separate data drive was found. Automatic backup is disabled until a separate backup destination is configured.' }
-
-# The bootstrap token is a one-time secret. Stop the protected transcript before
-# displaying it so the token is never written to setup.log or ordinary logs.
 Stop-Transcript | Out-Null
-if ($ShowBootstrapToken) {
-    $bootstrapTokenFile = Join-Path $DataRoot 'bootstrap.token'
-    if (Test-Path -LiteralPath $bootstrapTokenFile -PathType Leaf) {
-        $bootstrapTokenScript = Join-Path $ScriptsRoot 'show-bootstrap-token.ps1'
-        if (!(Test-Path -LiteralPath $bootstrapTokenScript -PathType Leaf)) {
-            throw 'The one-time manager token display helper is missing from the installed server scripts.'
-        }
-        Write-Host ''
-        Write-Host '[VET MED] Copy the one-time manager token from this PowerShell window.' -ForegroundColor Yellow
-        & $bootstrapTokenScript -WaitForCopy
-    } else {
-        Write-Host '[INFO] The one-time manager token has already been consumed. Use the existing manager login.' -ForegroundColor Cyan
-    }
-}

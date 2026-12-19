@@ -2,25 +2,11 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
+from typing import Literal
+import uuid
 import re
 from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
-
-def _is_valid_email_shape(value: str) -> bool:
-    """Validate basic email structure in linear time without regex backtracking."""
-    if not value or any(character.isspace() for character in value):
-        return False
-    if value.count("@") != 1:
-        return False
-    local_part, domain = value.split("@", 1)
-    return bool(
-        local_part
-        and domain
-        and "." in domain
-        and not domain.startswith(".")
-        and not domain.endswith(".")
-    )
 
 
 class ORMModel(BaseModel):
@@ -39,7 +25,7 @@ class BackupPassphraseIn(BaseModel):
 
 
 class BootstrapIn(BaseModel):
-    token: str
+    token: str = Field(default="", max_length=256)
     username: str = Field(min_length=3, max_length=80)
     full_name: str = Field(min_length=2, max_length=160)
     password: str = Field(min_length=12, max_length=256)
@@ -311,7 +297,7 @@ class OwnerCreate(BaseModel):
         if value is None or not value.strip():
             return None
         value = value.strip()
-        if len(value) > 160 or not _is_valid_email_shape(value):
+        if len(value) > 160 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
             raise ValueError("Invalid email address")
         return value
 
@@ -968,7 +954,7 @@ class ClinicProfileUpdate(BaseModel):
         if value is None or not value.strip():
             return None
         value = value.strip()
-        if not _is_valid_email_shape(value):
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
             raise ValueError("Invalid email address")
         return value
 
@@ -980,3 +966,136 @@ class ClinicProfileUpdate(BaseModel):
         value = value.strip()
         return value or None
 
+
+
+class InvoiceStockReturnLineIn(BaseModel):
+    invoice_item_id: int = Field(ge=1)
+    source_movement_id: int = Field(ge=1)
+    quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
+    condition: Literal[
+        "unopened_intact",
+        "opened_or_damaged",
+        "temperature_excursion",
+        "expired",
+    ]
+    disposition: Literal["restock", "quarantine", "discard"]
+
+    @model_validator(mode="after")
+    def require_safe_restock_condition(self):
+        if self.disposition == "restock" and self.condition != "unopened_intact":
+            raise ValueError("Only unopened, intact items may be returned to sellable stock")
+        return self
+
+
+class InvoiceStockReturnIn(BaseModel):
+    idempotency_key: str = Field(min_length=16, max_length=64)
+    reason: str = Field(min_length=3, max_length=500)
+    lines: list[InvoiceStockReturnLineIn] = Field(min_length=1, max_length=100)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def validate_stock_return_idempotency_key(cls, value: str) -> str:
+        value = value.strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{16,64}", value):
+            raise ValueError("idempotency_key must contain 16-64 safe ASCII characters")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def non_blank_stock_return_reason(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("reason must contain at least three characters")
+        return value
+
+    @model_validator(mode="after")
+    def unique_original_movements(self):
+        movement_ids = [line.source_movement_id for line in self.lines]
+        if len(movement_ids) != len(set(movement_ids)):
+            raise ValueError("A return request cannot include the same original stock movement twice")
+        return self
+
+
+class SyncPeerCreateIn(BaseModel):
+    peer_node_uid: str = Field(min_length=36, max_length=36)
+    display_name: str = Field(min_length=2, max_length=120)
+    allow_push: bool = True
+    allow_pull: bool = True
+
+    @field_validator("peer_node_uid")
+    @classmethod
+    def valid_peer_node_uid(cls, value: str) -> str:
+        try:
+            return str(uuid.UUID(value))
+        except ValueError as exc:
+            raise ValueError("peer_node_uid must be a UUID") from exc
+
+    @field_validator("display_name")
+    @classmethod
+    def non_blank_peer_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("display_name cannot be blank")
+        return value
+
+    @model_validator(mode="after")
+    def require_a_direction(self):
+        if not self.allow_push and not self.allow_pull:
+            raise ValueError("At least one sync direction must be enabled")
+        return self
+
+
+class SyncPeerConnectionIn(BaseModel):
+    remote_base_url: str = Field(min_length=8, max_length=512)
+    outbound_token: str = Field(min_length=32, max_length=512)
+
+    @field_validator("remote_base_url", "outbound_token", mode="before")
+    @classmethod
+    def strip_peer_connection_values(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class SyncPeerTransportIn(BaseModel):
+    enabled: bool
+
+
+class SyncEventIn(BaseModel):
+    source_event_id: int = Field(ge=1)
+    event_uid: str = Field(min_length=36, max_length=36)
+    source_node_uid: str = Field(min_length=36, max_length=36)
+    entity_type: str = Field(min_length=1, max_length=80)
+    sync_uid: str = Field(min_length=36, max_length=36)
+    revision: int = Field(ge=1)
+    operation: Literal["upsert", "delete"]
+    payload: dict
+    occurred_at: datetime
+
+    @field_validator("event_uid", "source_node_uid", "sync_uid")
+    @classmethod
+    def valid_event_uuid(cls, value: str) -> str:
+        try:
+            return str(uuid.UUID(value))
+        except ValueError as exc:
+            raise ValueError("Sync event identifiers must be UUIDs") from exc
+
+    @field_validator("occurred_at")
+    @classmethod
+    def event_timestamp_must_be_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("Sync event timestamp must include a timezone")
+        return value
+
+
+class SyncInboxBatchIn(BaseModel):
+    events: list[SyncEventIn] = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def unique_increasing_source_ids(self):
+        ids = [event.source_event_id for event in self.events]
+        if len(ids) != len(set(ids)) or ids != sorted(ids):
+            raise ValueError("Sync source event IDs must be unique and increasing")
+        return self
+
+
+class SyncAckIn(BaseModel):
+    last_event_id: int = Field(ge=0)

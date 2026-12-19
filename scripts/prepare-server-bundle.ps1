@@ -26,7 +26,6 @@ Copy-Item -LiteralPath (Join-Path $ServerSource 'requirements.txt') -Destination
 $BundledScripts = Join-Path $Destination 'scripts'
 New-Item -ItemType Directory -Force -Path $BundledScripts | Out-Null
 $ScriptNames = @(
-    'VetMedCertificateTrust.psm1',
     'first-run-local-server.ps1',
     'install-api-task.ps1',
     'load-server-env.ps1',
@@ -35,11 +34,8 @@ $ScriptNames = @(
     'join-clinic.ps1',
     'restore-backup.ps1',
     'set-backup-destination.ps1',
-    'renew-lan-server-certificate.ps1',
     'assert-postgres17-install-safe.ps1',
-    'download-postgres17-installer.ps1',
-    'download-python314-installer.ps1',
-    'show-bootstrap-token.ps1'
+    'download-postgres17-installer.ps1'
 )
 foreach ($Name in $ScriptNames) {
     $Source = Join-Path $ScriptsSource $Name

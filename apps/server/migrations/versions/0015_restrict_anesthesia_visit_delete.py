@@ -16,7 +16,11 @@ depends_on = None
 def upgrade():
     dialect = op.get_bind().dialect.name
     if dialect == "postgresql":
-        op.drop_constraint("anesthesia_records_visit_id_fkey", "anesthesia_records", type_="foreignkey")
+        op.drop_constraint(
+            "anesthesia_records_visit_id_fkey",
+            "anesthesia_records",
+            type_="foreignkey",
+        )
         op.create_foreign_key(
             "anesthesia_records_visit_id_fkey",
             "anesthesia_records",
@@ -32,7 +36,11 @@ def upgrade():
 def downgrade():
     dialect = op.get_bind().dialect.name
     if dialect == "postgresql":
-        op.drop_constraint("anesthesia_records_visit_id_fkey", "anesthesia_records", type_="foreignkey")
+        op.drop_constraint(
+            "anesthesia_records_visit_id_fkey",
+            "anesthesia_records",
+            type_="foreignkey",
+        )
         op.create_foreign_key(
             "anesthesia_records_visit_id_fkey",
             "anesthesia_records",

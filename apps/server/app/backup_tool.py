@@ -408,7 +408,7 @@ def coordinated_backup_lock(database_url: str):
         import psycopg
     except ImportError as exc:
         raise RuntimeError("psycopg is required for coordinated PostgreSQL backup") from exc
-    with psycopg.connect(**pg_connect_options(database_url)) as connection:
+    with psycopg.connect(pg_connection_string(database_url)) as connection:
         connection.execute("SELECT pg_advisory_lock(812734893)")
         try:
             yield
@@ -439,7 +439,7 @@ def coordinated_file_mutation_lock(database_url: str):
         import psycopg
     except ImportError as exc:
         raise RuntimeError("psycopg is required for coordinated file mutation") from exc
-    with psycopg.connect(**pg_connect_options(database_url)) as connection:
+    with psycopg.connect(pg_connection_string(database_url)) as connection:
         connection.execute("SELECT pg_advisory_lock_shared(812734893)")
         try:
             yield
@@ -464,7 +464,7 @@ def coordinated_restore_lock(database_url: str):
         import psycopg
     except ImportError as exc:
         raise RuntimeError("psycopg is required for coordinated PostgreSQL restore") from exc
-    with psycopg.connect(**pg_connect_options(database_url)) as connection:
+    with psycopg.connect(pg_connection_string(database_url)) as connection:
         connection.execute("SELECT pg_advisory_lock(812734893)")
         try:
             active_sessions = connection.execute(

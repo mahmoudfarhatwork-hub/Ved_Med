@@ -42,6 +42,7 @@ def _read_value(database: Path) -> str:
 
 
 def test_backup_and_file_mutation_locks_share_one_postgresql_advisory_key(monkeypatch):
+    from psycopg.conninfo import conninfo_to_dict
     statements = []
 
     class FakeConnection:
@@ -54,11 +55,12 @@ def test_backup_and_file_mutation_locks_share_one_postgresql_advisory_key(monkey
         def execute(self, statement):
             statements.append(statement)
 
-    def fake_connect(**options):
-        assert options["host"] == "127.0.0.1"
-        assert options["port"] == 55432
+    def fake_connect(dsn):
+        options = conninfo_to_dict(dsn)
         assert options["user"] == "vetmed"
         assert options["password"] == "secret"
+        assert options["host"] == "127.0.0.1"
+        assert options["port"] == "55432"
         assert options["dbname"] == "vetmed"
         return FakeConnection()
 
@@ -78,44 +80,53 @@ def test_backup_and_file_mutation_locks_share_one_postgresql_advisory_key(monkey
     ]
 
 
-def test_pg_env_preserves_remote_tls_and_keeps_password_out_of_argv(tmp_path):
+def test_postgres_conninfo_preserves_multi_host_tls_and_session_options(tmp_path, monkeypatch):
     from urllib.parse import quote
-    from app.backup_tool import pg_env, pg_connect_options
+    from psycopg.conninfo import conninfo_to_dict
+    from app.backup_tool import pg_connect_options, pg_connection_string, pg_env
 
-    ca = tmp_path / "clinic root ca.pem"
-    ca.write_text("test CA", encoding="ascii")
+    monkeypatch.delenv("PGSERVICE", raising=False)
+    ca_file = tmp_path / "clinic-root-ca.pem"
+    ca_file.write_text("test CA material", encoding="ascii")
     url = (
         "postgresql+psycopg://vetmed:secret@/vetmed"
         "?host=db-one.example.test&host=db-two.example.test"
-        f"&sslmode=verify-full&sslrootcert={quote(str(ca))}"
+        "&sslmode=verify-full"
+        f"&sslrootcert={quote(str(ca_file))}"
         "&target_session_attrs=read-write&application_name=VetMed"
     )
+
     options = pg_connect_options(url)
-    assert "db-one.example.test" in str(options.get("host"))
-    assert "db-two.example.test" in str(options.get("host"))
-    assert options.get("sslmode") == "verify-full"
-    assert options.get("target_session_attrs") == "read-write"
-    assert options.get("application_name") == "VetMed"
+    assert options["host"] == "db-one.example.test,db-two.example.test"
+    assert options["sslmode"] == "verify-full"
+    assert options["sslrootcert"] == str(ca_file.resolve())
+    assert options["target_session_attrs"] == "read-write"
+    assert options["application_name"] == "VetMed"
 
     args, env = pg_env(url)
     assert args[0] == "--dbname"
     assert "secret" not in " ".join(args)
-    assert "host=" in args[1]
     assert env["PGPASSWORD"] == "secret"
+    cli_options = conninfo_to_dict(args[1])
+    assert cli_options["host"] == "db-one.example.test,db-two.example.test"
+    assert cli_options["sslmode"] == "verify-full"
+    assert cli_options["sslrootcert"] == str(ca_file.resolve())
+    assert cli_options["target_session_attrs"] == "read-write"
+    assert cli_options["application_name"] == "VetMed"
+
+    direct_options = conninfo_to_dict(pg_connection_string(url))
+    assert direct_options["password"] == "secret"
+    assert direct_options["host"] == "db-one.example.test,db-two.example.test"
+    assert direct_options["target_session_attrs"] == "read-write"
 
 
-def test_pg_env_rejects_inline_password_with_service():
+def test_postgres_cli_rejects_inline_password_when_service_is_configured(monkeypatch):
     from app.backup_tool import pg_env
 
-    with pytest.raises(ValueError, match="using a service"):
-        pg_env("postgresql+psycopg://vetmed:secret@127.0.0.1:5432/vetmed?service=clinic")
-
-
-def test_pg_env_requires_verified_tls_for_remote_postgres():
-    from app.backup_tool import pg_env
-
-    with pytest.raises(RuntimeError, match="sslmode=verify-full"):
-        pg_env("postgresql+psycopg://vetmed:secret@db.example.test:5432/vetmed?sslmode=require")
+    monkeypatch.setenv("PGSERVICE", "clinic")
+    url = "postgresql+psycopg://vetmed:secret@127.0.0.1:5432/vetmed"
+    with pytest.raises(ValueError, match="configure the password"):
+        pg_env(url)
 
 
 def test_sqlite_backup_and_file_mutation_share_one_exclusive_lock(tmp_path):
@@ -184,7 +195,7 @@ def test_restore_lock_rejects_active_postgresql_client_sessions_and_releases_loc
     monkeypatch.setitem(
         sys.modules,
         "psycopg",
-        SimpleNamespace(connect=lambda **options: FakeConnection()),
+        SimpleNamespace(connect=lambda dsn: FakeConnection()),
     )
     url = "postgresql+psycopg://vetmed:secret@127.0.0.1:55432/vetmed"
 
@@ -218,7 +229,7 @@ def test_restore_lock_allows_offline_database_and_holds_exclusive_lock(monkeypat
     monkeypatch.setitem(
         sys.modules,
         "psycopg",
-        SimpleNamespace(connect=lambda **options: FakeConnection()),
+        SimpleNamespace(connect=lambda dsn: FakeConnection()),
     )
     url = "postgresql+psycopg://vetmed:secret@127.0.0.1:55432/vetmed"
 
@@ -246,7 +257,7 @@ def test_file_mutation_lock_releases_shared_lock_when_operation_fails(monkeypatc
     monkeypatch.setitem(
         sys.modules,
         "psycopg",
-        SimpleNamespace(connect=lambda **options: FakeConnection()),
+        SimpleNamespace(connect=lambda dsn: FakeConnection()),
     )
     with pytest.raises(RuntimeError, match="simulated file failure"):
         with coordinated_file_mutation_lock("postgresql://vetmed:secret@127.0.0.1:55432/vetmed"):

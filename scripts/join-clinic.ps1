@@ -86,30 +86,9 @@ try {
         throw 'The clinic certificate verification code did not match. No certificate or network settings were changed.'
     }
 
-    Write-Host '[Vet med] Trusting the verified clinic CA in LocalMachine\Root for all Windows users...' -ForegroundColor Cyan
-    $caCertificate = $null
-    try {
-        $caCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($CaFile)
-        $basicConstraints = $caCertificate.Extensions |
-            Where-Object { $_.Oid.Value -eq '2.5.29.19' } |
-            Select-Object -First 1
-        if (!$basicConstraints -or
-            -not ([System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]$basicConstraints).CertificateAuthority) {
-            throw 'The verified clinic certificate is not marked as a CA certificate.'
-        }
-
-    
-        Import-Module (Join-Path $PSScriptRoot 'VetMedCertificateTrust.psm1') -Force -ErrorAction Stop
-        $null = Install-VetMedRootCertificate -CertificatePath $CaFile -ExpectedThumbprint $caCertificate.Thumbprint
-        Write-Host "[PASS] Clinic CA is trusted in LocalMachine\Root for all Windows users (thumbprint $($caCertificate.Thumbprint))." -ForegroundColor Green
-    }
-    catch {
-        $trustError = $_.Exception.ToString()
-        throw "Windows could not trust the verified clinic root certificate in LocalMachine\Root: $trustError"
-    }
-    finally {
-        if ($caCertificate) { $caCertificate.Dispose() }
-    }
+    Write-Host '[Vet med] Installing the verified clinic CA certificate...' -ForegroundColor Cyan
+    & certutil.exe -addstore -f Root $CaFile
+    if ($LASTEXITCODE -ne 0) { throw 'Windows could not install the verified clinic root certificate.' }
 
     $HostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
     $HostsText = if (Test-Path $HostsFile) { Get-Content -LiteralPath $HostsFile -Raw } else { '' }

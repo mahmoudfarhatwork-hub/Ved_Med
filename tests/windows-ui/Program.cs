@@ -1,27 +1,12 @@
 using System.Diagnostics;
 using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
-using FlaUI.Core.Definitions;
 using FlaUI.UIA3;
-using System.Text;
 
 if (args.Length != 1 || !File.Exists(args[0]))
 {
     Console.Error.WriteLine("Usage: FlaUI.Smoke.exe <installed-app-exe>");
     return 2;
-}
-
-static string NormalizeAccessibleName(string? value)
-{
-    if (string.IsNullOrWhiteSpace(value))
-    {
-        return string.Empty;
-    }
-
-    return string.Join(
-        " ",
-        value.Normalize(NormalizationForm.FormKC)
-            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 }
 
 var appPath = Path.GetFullPath(args[0]);
@@ -38,7 +23,7 @@ AutomationElement? loginButton = null;
 AutomationElement? productHeading = null;
 var observedTitles = new HashSet<string>(StringComparer.Ordinal);
 
-while (deadline.Elapsed < TimeSpan.FromSeconds(60))
+while (deadline.Elapsed < TimeSpan.FromSeconds(40))
 {
     try
     {
@@ -53,12 +38,8 @@ while (deadline.Elapsed < TimeSpan.FromSeconds(60))
                 Console.WriteLine($"[INFO] Observed top-level window: {title}");
             }
 
-            var descendants = candidate.FindAllDescendants();
-            var candidateLoginButton = descendants.FirstOrDefault(element =>
-                element.ControlType == ControlType.Button &&
-                NormalizeAccessibleName(element.Name).Contains("تسجيل الدخول", StringComparison.Ordinal));
-            var candidateProductHeading = descendants.FirstOrDefault(element =>
-                NormalizeAccessibleName(element.Name).Contains("Vet med", StringComparison.OrdinalIgnoreCase));
+            var candidateLoginButton = candidate.FindFirstDescendant(cf => cf.ByName("تسجيل الدخول"));
+            var candidateProductHeading = candidate.FindFirstDescendant(cf => cf.ByName("Vet med"));
             if (candidateLoginButton is not null && candidateProductHeading is not null)
             {
                 window = candidate;

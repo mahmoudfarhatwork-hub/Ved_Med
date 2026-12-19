@@ -10,7 +10,6 @@ from io import BytesIO
 import re
 import uuid
 from contextlib import asynccontextmanager
-from functools import wraps
 from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -25,20 +24,12 @@ from sqlalchemy.orm import Session, joinedload
 from .database import SessionLocal
 
 from .audit import append_audit, verify_audit_chain
-from .backup_tool import (
-    acquire_sqlite_write_lock,
-    release_sqlite_write_lock,
-    coordinated_backup_lock,
-    coordinated_file_mutation_lock,
-    create_backup as create_encrypted_backup,
-    decrypt_backup,
-    sha256 as backup_sha256,
-)
+from .backup_tool import create_backup as create_encrypted_backup, decrypt_backup, sha256 as backup_sha256
 from .config import (
     APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
 )
-from .database import Base, SQLITE_VISIT_ANESTHESIA_GUARD, engine, get_db
+from .database import Base, engine, get_db
 from .models import (
     AnesthesiaObservation, AnesthesiaRecord, Attachment, AuthSession, AuditEvent, CashbookEntry,
     Diagnosis, DiagnosticTest, Expense, FollowUp, Hospitalization, InventoryAdjustment, InventoryBatch,
@@ -56,7 +47,7 @@ from .schemas import (
 from .schema_guard import assert_database_schema_current
 from .security import (
     get_current_user, hash_password, issue_session, login_throttled,
-    record_login_attempt, require_permission, token_digest, verify_password, _utc_datetime,
+    record_login_attempt, require_permission, token_digest, verify_password,
 )
 from .models import utcnow
 
@@ -137,7 +128,6 @@ async def lifespan(application: FastAPI):
             db.commit()
         with engine.begin() as connection:
             if engine.dialect.name == "sqlite":
-                connection.exec_driver_sql(SQLITE_VISIT_ANESTHESIA_GUARD)
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS cashbook_entries_no_update BEFORE UPDATE ON cashbook_entries BEGIN SELECT RAISE(ABORT, 'cashbook_entries are append-only'); END")
@@ -409,22 +399,6 @@ def list_backups(user: User = Depends(require_permission("backups.view"))):
     }
 
 
-def _commit_backup_audit(db: Session, request: Request, user: User, action: str,
-                        entity_id: str | None = None, new_value=None) -> None:
-    # Backup creation itself holds the shared SQLite lock while it snapshots the
-    # database and uploads. Reacquire it for the audit transaction after that
-    # snapshot lock is released, so the chain append is serialized with all API writes.
-    sqlite_locked = DATABASE_URL.startswith("sqlite")
-    if sqlite_locked:
-        acquire_sqlite_write_lock()
-    try:
-        log_event(db, request, user, action, "backup", entity_id, new_value=new_value)
-        db.commit()
-    finally:
-        if sqlite_locked:
-            release_sqlite_write_lock()
-
-
 @app.post("/api/backups")
 def create_backup_route(
     payload: BackupPassphraseIn,
@@ -436,10 +410,12 @@ def create_backup_route(
     try:
         output = create_encrypted_backup(BACKUP_DIR, DATABASE_URL, DATA_DIR, payload.passphrase)
     except Exception as exc:
-        _commit_backup_audit(db, request, user, "BACKUP_CREATE_FAILED", new_value={"error_type": type(exc).__name__})
+        log_event(db, request, user, "BACKUP_CREATE_FAILED", "backup", new_value={"error_type": type(exc).__name__})
+        db.commit()
         raise HTTPException(503, "Backup creation failed. Check the server configuration and keep the clinic database unchanged") from exc
     details = {"size_bytes": output.stat().st_size, "sha256": backup_sha256(output)}
-    _commit_backup_audit(db, request, user, "BACKUP_CREATE", output.name, details)
+    log_event(db, request, user, "BACKUP_CREATE", "backup", output.name, new_value=details)
+    db.commit()
     return {"filename": output.name, **details, "modified_at": datetime.fromtimestamp(output.stat().st_mtime, timezone.utc)}
 
 
@@ -455,35 +431,28 @@ def verify_backup_route(
     if not _BACKUP_FILENAME_PATTERN.fullmatch(filename):
         raise HTTPException(422, "Invalid backup filename")
     path = BACKUP_DIR / filename
+    if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
+        raise HTTPException(404, "Backup file not found")
     try:
-        # Serialize verification with backup creation and file mutations. The
-        # SQLite request dependency is deliberately exempt for this exact route,
-        # so the audit write below can acquire the request lock after this one
-        # has been released without recursively taking a non-reentrant Lock.
-        with coordinated_backup_lock(DATABASE_URL):
-            if path.is_symlink() or not path.is_file() or path.resolve().parent != BACKUP_DIR.resolve():
-                raise HTTPException(404, "Backup file not found")
-            DATA_DIR.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="vetmed-verify-", dir=DATA_DIR) as temp:
-                manifest = decrypt_backup(path, payload.passphrase, Path(temp))
-                info_path = Path(temp) / "payload" / "backup-info.json"
-                info = json.loads(info_path.read_text(encoding="utf-8"))
-            result = {
-                "valid": True,
-                "created_at": manifest.get("created_at"),
-                "file_count": len(manifest.get("files", [])),
-                "database_engine": info.get("database_engine"),
-                "size_bytes": path.stat().st_size,
-                "sha256": backup_sha256(path),
-            }
-    except HTTPException:
-        raise
+        with tempfile.TemporaryDirectory(prefix="vetmed-verify-") as temp:
+            manifest = decrypt_backup(path, payload.passphrase, Path(temp))
+            info_path = Path(temp) / "payload" / "backup-info.json"
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+        result = {
+            "valid": True,
+            "created_at": manifest.get("created_at"),
+            "file_count": len(manifest.get("files", [])),
+            "database_engine": info.get("database_engine"),
+            "size_bytes": path.stat().st_size,
+            "sha256": backup_sha256(path),
+        }
     except Exception as exc:
-        _commit_backup_audit(db, request, user, "BACKUP_VERIFY_FAILED", filename, {"error_type": type(exc).__name__})
+        log_event(db, request, user, "BACKUP_VERIFY_FAILED", "backup", filename, new_value={"error_type": type(exc).__name__})
+        db.commit()
         raise HTTPException(422, "Backup verification failed. Check the passphrase and file integrity") from exc
-    _commit_backup_audit(db, request, user, "BACKUP_VERIFY", filename, {"sha256": result["sha256"], "file_count": result["file_count"]})
+    log_event(db, request, user, "BACKUP_VERIFY", "backup", filename, new_value={"sha256": result["sha256"], "file_count": result["file_count"]})
+    db.commit()
     return result
-
 
 
 def _lock_clinic_profile_for_invoice_snapshot(db: Session) -> None:
@@ -607,7 +576,7 @@ def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
         record_login_attempt(db, username, ip, False)
         db.commit()
         raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
-    user = db.scalar(select(User).where(func.lower(User.username) == username.lower()).with_for_update().execution_options(populate_existing=True))
+    user = db.scalar(select(User).where(func.lower(User.username) == username.lower()))
     ok = bool(user and user.is_active and verify_password(user.password_hash, payload.password))
     record_login_attempt(db, username, ip, ok)
     if not ok:
@@ -628,31 +597,13 @@ def change_password(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    # Serialize password rotation against new logins. On PostgreSQL the row lock
-    # prevents a login that verified the old hash from committing a fresh session
-    # after this transaction revokes every previous session.
-    user = db.scalar(
-        select(User).where(User.id == user.id).with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    if not user or not user.is_active:
-        raise HTTPException(401, "Account is no longer active")
     if not verify_password(user.password_hash, payload.current_password):
         raise HTTPException(400, "Current password is incorrect")
     if payload.current_password == payload.new_password:
         raise HTTPException(422, "New password must be different from the current password")
 
     was_required = user.must_change_password
-    request_session = request.state.session
-    current_session = db.scalar(
-        select(AuthSession).where(
-            AuthSession.id == request_session.id,
-            AuthSession.user_id == user.id,
-            AuthSession.revoked_at.is_(None),
-        ).with_for_update().execution_options(populate_existing=True)
-    )
-    if current_session is None:
-        raise HTTPException(401, "Session expired or revoked")
+    current_session = request.state.session
     user.password_hash = hash_password(payload.new_password)
     user.must_change_password = False
     db.query(AuthSession).filter(
@@ -776,9 +727,6 @@ def disable_user(user_id: int, request: Request, user: User = Depends(require_pe
     if target.is_admin and not user.is_primary_admin:
         raise HTTPException(403, "Only the primary administrator can disable another administrator")
     target.is_active = False
-    # Flush the inactive state while holding the user row lock so a concurrent
-    # login observes the disabled account before it can issue a new session.
-    db.flush()
     db.query(AuthSession).filter(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None)).update({"revoked_at": utcnow()})
     log_event(db, request, user, "USER_DISABLED", "user", user_id, old_value=True, new_value=False)
     db.commit()
@@ -792,10 +740,7 @@ def reset_user_password(user_id: int, payload: dict, request: Request, user: Use
     password = payload.get("new_password") if isinstance(payload, dict) else None
     if not isinstance(password, str) or len(password) < 12 or len(password) > 256:
         raise HTTPException(422, "New password must contain 12 to 256 characters")
-    target = db.scalar(
-        select(User).where(User.id == user_id).with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    target = db.get(User, user_id)
     if not target:
         raise HTTPException(404, "User not found")
     if target.is_primary_admin:
@@ -3328,33 +3273,9 @@ def discharge_pet(hospitalization_id: int, payload: DischargeIn, request: Reques
 
 
 def _lock_file_storage_for_backup(db: Session) -> None:
-    """Coordinate DB row changes with the exclusive PostgreSQL backup lock."""
+    """Coordinate local-file changes with the exclusive PostgreSQL backup lock."""
     if db.get_bind().dialect.name == "postgresql":
         db.execute(sql_text("SELECT pg_advisory_xact_lock_shared(812734893)"))
-
-
-def _coordinate_file_mutation(function):
-    """Keep a session-level shared advisory lock for the entire file lifecycle."""
-    if asyncio.iscoroutinefunction(function):
-        @wraps(function)
-        async def async_wrapper(*args, **kwargs):
-            if DATABASE_URL.startswith("sqlite"):
-                # Acquire the process-wide lock off the event loop, then hold it
-                # across awaits so concurrent uploads cannot race a SQLite backup.
-                await asyncio.to_thread(acquire_sqlite_write_lock)
-                try:
-                    return await function(*args, **kwargs)
-                finally:
-                    release_sqlite_write_lock()
-            with coordinated_file_mutation_lock(DATABASE_URL):
-                return await function(*args, **kwargs)
-        return async_wrapper
-
-    @wraps(function)
-    def sync_wrapper(*args, **kwargs):
-        with coordinated_file_mutation_lock(DATABASE_URL):
-            return function(*args, **kwargs)
-    return sync_wrapper
 
 
 PROFILE_IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
@@ -3403,7 +3324,6 @@ def _validate_profile_image(file: UploadFile, content: bytes) -> tuple[str, str,
         raise HTTPException(413, "Processed image exceeds 5 MB")
     return suffix, expected_type, clean
 
-@_coordinate_file_mutation
 async def _store_profile_photo(
     *, file: UploadFile, owner_id: int | None, pet_id: int | None,
     request: Request, user: User, db: Session,
@@ -3450,7 +3370,6 @@ async def _store_profile_photo(
     return {"id": photo.id, "sha256": digest, "size_bytes": len(content), "content_type": content_type}
 
 
-@_coordinate_file_mutation
 async def _store_user_profile_photo(*, user_id: int, file: UploadFile, request: Request, actor: User, db: Session) -> dict:
     target = db.get(User, user_id)
     if not target:
@@ -3524,7 +3443,6 @@ def download_user_photo(user_id: int, request: Request, user: User = Depends(req
 
 
 @app.delete("/api/users/{user_id}/photo")
-@_coordinate_file_mutation
 def delete_user_photo(user_id: int, request: Request, user: User = Depends(require_permission("users.manage")), db: Session = Depends(get_db)):
     if not user.is_admin:
         request.state.denied_permission = "users.manage"
@@ -3612,7 +3530,6 @@ ALLOWED_ATTACHMENT_TYPES = {
 MAX_ATTACHMENT_SIZE = 25 * 1024 * 1024
 
 
-@_coordinate_file_mutation
 def _delete_entity_profile_photo(*, photo: ProfilePhoto, entity_type: str, entity_id: int,
                                   request: Request, user: User, db: Session) -> dict:
     stored = photo.stored_name
@@ -3658,7 +3575,6 @@ def delete_pet_photo(pet_id: int, request: Request,
 
 
 @app.post("/api/pets/{pet_id}/attachments")
-@_coordinate_file_mutation
 async def upload_attachment(
     pet_id: int, request: Request, file: UploadFile = File(...), visit_id: int | None = None,
     user: User = Depends(require_permission("attachments.create")), db: Session = Depends(get_db),
@@ -3706,7 +3622,6 @@ async def upload_attachment(
 
 
 @app.delete("/api/attachments/{attachment_id}")
-@_coordinate_file_mutation
 def delete_attachment(attachment_id: int, request: Request, user: User = Depends(require_permission("attachments.delete")), db: Session = Depends(get_db)):
     row = db.get(Attachment, attachment_id)
     if not row:
@@ -3766,45 +3681,18 @@ def update_visit(visit_id: int, payload: VisitCreate, request: Request, user: Us
 @app.delete("/api/visits/{visit_id}")
 def delete_visit(visit_id: int, request: Request, user: User = Depends(require_permission("visits.delete")), db: Session = Depends(get_db)):
     row = ensure_visit_scope(db, user, visit_id)
-    # Lock the parent before checking child rows. PostgreSQL FK checks for
-    # concurrent child inserts take a conflicting key-share lock.
-    if db.get_bind().dialect.name == "postgresql":
-        db.execute(select(Visit.id).where(Visit.id == row.id).with_for_update()).scalar_one()
     linked = sum([
         db.scalar(select(func.count()).select_from(VitalSign).where(VitalSign.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(Diagnosis).where(Diagnosis.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(Prescription).where(Prescription.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(DiagnosticTest).where(DiagnosticTest.visit_id == row.id)) or 0,
         db.scalar(select(func.count()).select_from(ProcedureRecord).where(ProcedureRecord.visit_id == row.id)) or 0,
-        db.scalar(select(func.count()).select_from(Vaccination).where(Vaccination.visit_id == row.id)) or 0,
-        db.scalar(select(func.count()).select_from(FollowUp).where(FollowUp.visit_id == row.id)) or 0,
-        db.scalar(select(func.count()).select_from(Attachment).where(Attachment.visit_id == row.id)) or 0,
     ])
     if linked:
-        raise HTTPException(409, "This visit has linked clinical records or attachments. Remove them through their own workflows first; the visit has been preserved.")
-    invoice_count = db.scalar(
-        select(func.count()).select_from(Invoice).where(Invoice.visit_id == row.id)
-    ) or 0
-    if invoice_count:
-        raise HTTPException(409, "This visit has linked financial invoices and cannot be deleted. Archive the patient record instead.")
-    anesthesia_count = db.scalar(
-        select(func.count()).select_from(AnesthesiaRecord).where(AnesthesiaRecord.visit_id == row.id)
-    ) or 0
-    if anesthesia_count:
-        raise HTTPException(409, "This visit has anesthesia records. Delete them only through the anesthesia workflow with its required permission; the visit has been preserved.")
-    try:
-        _delete_record(db, request, user, row, "visit")
-    except IntegrityError as exc:
-        # Database constraints / the SQLite trigger are the final guard if a
-        # linked row appears after the pre-check. Roll back the audit write too.
-        db.rollback()
-        request.state.audit_event_written = False
-        if db.scalar(select(func.count()).select_from(Invoice).where(Invoice.visit_id == visit_id)):
-            raise HTTPException(409, "This visit has a linked invoice and cannot be deleted.") from exc
-        if db.scalar(select(func.count()).select_from(AnesthesiaRecord).where(AnesthesiaRecord.visit_id == visit_id)):
-            raise HTTPException(409, "This visit has anesthesia records and cannot be deleted.") from exc
-        raise
+        raise HTTPException(409, "Delete linked clinical records before deleting this visit. The visit has been preserved.")
+    _delete_record(db, request, user, row, "visit")
     return {"ok": True}
+
 
 @app.put("/api/vitals/{vital_id}")
 def update_vital(vital_id: int, payload: VitalIn, request: Request, user: User = Depends(require_permission("vitals.edit")), db: Session = Depends(get_db)):
@@ -4119,37 +4007,28 @@ def _redact_inventory_audit_value(value):
     return value
 
 
-_AUDIT_PATIENT_ENTITY_PERMISSIONS = {
-    "visit": "visits.view",
-    "vital_sign": "vitals.view",
-    "diagnosis": "diagnoses.view",
-    "prescription": "prescriptions.view",
-    "vaccination": "vaccinations.view",
-    "followup": "followups.view",
-    "diagnostic_test": "diagnostics.view",
-    "procedure": "procedures.view",
-    "anesthesia_record": "anesthesia.view",
-    "anesthesia_observation": "anesthesia.view",
-    "hospitalization": "hospitalization.view",
-    "attachment": "attachments.view",
-    "pet_medical_record": "reports.view",
-}
-
-
 def _audit_event_visible_to(row: AuditEvent, permissions: set[str]) -> bool:
-    """Apply the source module and parent patient permissions to audit diffs.
+    """Apply the source module's view permission before exposing audit diffs.
 
     Audit access is not a back door around clinical/financial permissions: old/new
     values can contain the exact private field that a caller is otherwise unable
     to read through the normal API.
     """
-    patient_permission = _AUDIT_PATIENT_ENTITY_PERMISSIONS.get(row.entity_type)
-    if patient_permission is not None:
-        # The audit row can outlive the source record.
-        return "pets.view" in permissions and patient_permission in permissions
     entity_permission = {
         "owner": "owners.view",
         "pet": "pets.view",
+        "visit": "visits.view",
+        "vital_sign": "vitals.view",
+        "diagnosis": "diagnoses.view",
+        "prescription": "prescriptions.view",
+        "vaccination": "vaccinations.view",
+        "followup": "followups.view",
+        "diagnostic_test": "diagnostics.view",
+        "procedure": "procedures.view",
+        "anesthesia_record": "anesthesia.view",
+        "anesthesia_observation": "anesthesia.view",
+        "hospitalization": "hospitalization.view",
+        "attachment": "attachments.view",
         "profile_photo": "attachments.view",
         "invoice": "finance.view",
         "expense": "expenses.view",
@@ -4166,22 +4045,12 @@ def _audit_event_visible_to(row: AuditEvent, permissions: set[str]) -> bool:
         "user": "users.view",
         "session": "users.view",
         "user_profile_photo": "users.view",
+        "pet_medical_record": "reports.view",
     }
     if row.entity_type == "clinic":
         return bool({"clinic.view", "clinic.manage"} & permissions)
     needed = entity_permission.get(row.entity_type)
     if needed is None or needed not in permissions:
-        return False
-    # Clinical module permissions never bypass the parent patient-access gate
-    # used by the corresponding APIs (ensure_parent_pet_view/ensure_visit_scope).
-    patient_scoped_entities = {
-        "pet", "visit", "vital_sign", "diagnosis", "prescription", "vaccination",
-        "followup", "diagnostic_test", "procedure", "anesthesia_record",
-        "anesthesia_observation", "hospitalization", "attachment", "pet_medical_record",
-    }
-    if row.entity_type in patient_scoped_entities and "pets.view" not in permissions:
-        return False
-    if row.entity_type == "visit" and row.action == "VIEW_ANESTHESIA" and "anesthesia.view" not in permissions:
         return False
     if row.entity_type == "pet" and (row.field_name == "medical_history" or row.action == "VIEW_HISTORY"):
         return "medical_history.view" in permissions
@@ -4247,8 +4116,8 @@ def audit_events(
             "entity_id": row.entity_id, "field_name": field_name,
             "old_value": old_value, "new_value": new_value,
             "device_id": row.device_id, "ip_address": row.ip_address,
-            "occurred_at": row.occurred_at, "previous_hash": row.previous_hash if user.is_admin else None,
-            "event_hash": row.event_hash if user.is_admin else None,
+            "occurred_at": row.occurred_at, "previous_hash": row.previous_hash,
+            "event_hash": row.event_hash,
         })
     return result
 
@@ -4264,33 +4133,17 @@ async def audit_event_stream(
         raise HTTPException(status_code=403, detail="Administrator access required")
 
     session_factory = getattr(request.app.state, "test_session_factory", SessionLocal)
-    stream_session_id = getattr(getattr(request.state, "session", None), "id", None)
-    stream_user_id = user.id
-    if stream_session_id is None:
-        raise HTTPException(status_code=401, detail="Authenticated session is unavailable")
 
     async def generate_events():
         cursor = max(after_id, 0)
         while not await request.is_disconnected():
             with session_factory() as stream_db:
-                stream_session = stream_db.get(AuthSession, stream_session_id)
-                stream_user = stream_db.get(User, stream_user_id)
-                now = utcnow()
-                if (
-                    stream_session is None
-                    or stream_session.revoked_at is not None
-                    or _utc_datetime(stream_session.expires_at) <= _utc_datetime(now)
-                    or stream_user is None
-                    or not stream_user.is_active
-                    or not stream_user.is_admin
-                ):
-                    return
                 entries = stream_db.execute(
                     select(AuditEvent, User.username, User.full_name)
                     .outerjoin(User, AuditEvent.actor_user_id == User.id)
                     .where(AuditEvent.id > cursor)
                     .order_by(AuditEvent.id.asc())
-                    .limit(1)
+                    .limit(100)
                 ).all()
 
             if entries:

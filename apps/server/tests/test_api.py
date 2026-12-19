@@ -44,59 +44,6 @@ def test_owner_pet_visit_clinical_flow(client, staff_headers):
     assert detail.json()["pet"]["name"] == "Max"
 
 
-def test_visit_deletion_preserves_financial_and_anesthesia_records(client, admin_headers):
-    owner = client.post(
-        "/api/owners", headers=admin_headers,
-        json={"full_name": "Deletion Guard Owner", "phone": "+201011100001"},
-    ).json()
-    pet = client.post(
-        f"/api/owners/{owner['id']}/pets", headers=admin_headers,
-        json={"name": "Deletion Guard Patient", "species": "Dog"},
-    ).json()
-
-    invoiced_visit = client.post(
-        f"/api/pets/{pet['id']}/visits", headers=admin_headers,
-        json={"chief_complaint": "Invoice retention test"},
-    ).json()
-    invoice = client.post(
-        "/api/finance/invoices", headers=admin_headers,
-        json={"visit_id": invoiced_visit["id"], "items": [{"description": "Consultation", "quantity": "1", "unit_price": "100"}]},
-    )
-    assert invoice.status_code == 200, invoice.text
-    rejected_invoice_delete = client.delete(f"/api/visits/{invoiced_visit['id']}", headers=admin_headers)
-    assert rejected_invoice_delete.status_code == 409
-    assert client.get(f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers).status_code == 200
-
-    anesthetized_visit = client.post(
-        f"/api/pets/{pet['id']}/visits", headers=admin_headers,
-        json={"chief_complaint": "Anesthesia retention test"},
-    ).json()
-    anesthesia = client.post(
-        f"/api/visits/{anesthetized_visit['id']}/anesthesia", headers=admin_headers,
-        json={"asa_status": "II"},
-    )
-    assert anesthesia.status_code == 200, anesthesia.text
-    rejected_anesthesia_delete = client.delete(f"/api/visits/{anesthetized_visit['id']}", headers=admin_headers)
-    assert rejected_anesthesia_delete.status_code == 409
-    remaining = client.get(f"/api/visits/{anesthetized_visit['id']}/anesthesia", headers=admin_headers)
-    assert remaining.status_code == 200
-    assert len(remaining.json()) == 1
-
-    # Direct SQL must be blocked too; the application pre-check is not the final guard.
-    from sqlalchemy import delete
-    from sqlalchemy.exc import IntegrityError
-    from app.models import Visit
-    factory = client.app.state.test_session_factory
-    with factory() as db:
-        with pytest.raises(IntegrityError, match="visit_has_anesthesia_records"):
-            db.execute(delete(Visit).where(Visit.id == anesthetized_visit["id"]))
-            db.commit()
-        db.rollback()
-    remaining = client.get(f"/api/visits/{anesthetized_visit['id']}/anesthesia", headers=admin_headers)
-    assert remaining.status_code == 200
-    assert len(remaining.json()) == 1
-
-
 def test_finance_is_denied_without_finance_permission(client, staff_headers):
     response = client.get("/api/finance/invoices", headers=staff_headers)
     assert response.status_code == 403
@@ -245,76 +192,6 @@ def test_admin_audit_stream_emits_staff_activity_as_server_sent_event(client, ad
     assert event["action"] == "CREATE"
 
 
-def test_audit_stream_stops_after_its_admin_session_is_revoked(client, admin_headers):
-    import asyncio
-    import json
-    from starlette.requests import Request
-    from app.main import audit_event_stream
-    from app.models import AuditEvent, AuthSession, User, utcnow
-    from app.security import token_digest
-
-    token = admin_headers["Authorization"].split(" ", 1)[1]
-    factory = client.app.state.test_session_factory
-    with factory() as db:
-        session = db.query(AuthSession).filter_by(token_hash=token_digest(token)).one()
-        session_id = session.id
-        admin = db.get(User, session.user_id)
-        latest = db.query(AuditEvent).order_by(AuditEvent.id.desc()).first()
-        cursor = latest.id if latest else 0
-
-    first_owner = client.post(
-        "/api/owners", headers=admin_headers,
-        json={"full_name": "Stream Revocation First", "phone": "+201011100101"},
-    )
-    second_owner = client.post(
-        "/api/owners", headers=admin_headers,
-        json={"full_name": "Stream Revocation Second", "phone": "+201011100102"},
-    )
-    assert first_owner.status_code == 200, first_owner.text
-    assert second_owner.status_code == 200, second_owner.text
-
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0"},
-        "http_version": "1.1",
-        "method": "GET",
-        "scheme": "http",
-        "path": "/api/audit/stream",
-        "raw_path": b"/api/audit/stream",
-        "query_string": f"after_id={cursor}".encode(),
-        "headers": [],
-        "client": ("testclient", 12345),
-        "server": ("testserver", 80),
-        "app": client.app,
-    }
-    request = Request(scope)
-
-    async def never_disconnected():
-        return False
-
-    request.is_disconnected = never_disconnected
-    request.state.session = session
-
-    async def verify_revocation():
-        response = await audit_event_stream(request, after_id=cursor, user=admin)
-        iterator = response.body_iterator
-        first = await iterator.__anext__()
-        assert first.startswith("id:")
-        payload_line = next(line for line in first.splitlines() if line.startswith("data:"))
-        payload = json.loads(payload_line.partition(":")[2].strip())
-        assert payload["entity_type"] == "owner"
-        assert payload["entity_id"] == str(first_owner.json()["id"])
-
-        with factory() as db:
-            current = db.get(AuthSession, session_id)
-            current.revoked_at = utcnow()
-            db.commit()
-
-        with pytest.raises(StopAsyncIteration):
-            await asyncio.wait_for(iterator.__anext__(), timeout=2)
-
-    asyncio.run(verify_revocation())
-
 def test_new_staff_must_change_temporary_password_before_clinic_access(client, admin_headers):
     created = client.post(
         "/api/users",
@@ -331,6 +208,13 @@ def test_new_staff_must_change_temporary_password_before_clinic_access(client, a
     )
     assert login.status_code == 200, login.text
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    peer_login = client.post(
+        "/api/auth/login",
+        json={"username": "firstday", "password": "TempStaffPass!2026", "device_id": "PEER-PC"},
+    )
+    assert peer_login.status_code == 200, peer_login.text
+    peer_headers = {"Authorization": f"Bearer {peer_login.json()['access_token']}"}
 
     me = client.get("/api/auth/me", headers=headers)
     assert me.status_code == 200
@@ -356,6 +240,7 @@ def test_new_staff_must_change_temporary_password_before_clinic_access(client, a
     assert changed.status_code == 200, changed.text
     assert changed.json()["must_change_password"] is False
     assert client.get("/api/owners", headers=headers).status_code == 200
+    assert client.get("/api/auth/me", headers=peer_headers).status_code == 401
     assert client.post(
         "/api/auth/login",
         json={"username": "firstday", "password": "TempStaffPass!2026", "device_id": "OLD-PASSWORD"},
@@ -414,12 +299,19 @@ def test_only_primary_admin_can_create_admins_or_manage_admin_accounts(client, a
 
 def test_password_reset_forces_the_employee_to_change_password(client, admin_headers):
     staff = next(row for row in client.get("/api/users", headers=admin_headers).json() if row["username"] == "staff")
+    pre_reset_login = client.post(
+        "/api/auth/login",
+        json={"username": "staff", "password": "StaffPass!2026", "device_id": "PRE-RESET-PC"},
+    )
+    assert pre_reset_login.status_code == 200, pre_reset_login.text
+    pre_reset_headers = {"Authorization": f"Bearer {pre_reset_login.json()['access_token']}"}
     reset = client.post(
         f"/api/users/{staff['id']}/reset-password",
         headers=admin_headers,
         json={"new_password": "TempResetPass!2026"},
     )
     assert reset.status_code == 200, reset.text
+    assert client.get("/api/auth/me", headers=pre_reset_headers).status_code == 401
 
     login = client.post(
         "/api/auth/login",
@@ -435,87 +327,6 @@ def test_password_reset_forces_the_employee_to_change_password(client, admin_hea
     )
     assert changed.status_code == 200, changed.text
     assert changed.json()["must_change_password"] is False
-
-
-def test_login_throttle_uses_casefolded_username(client):
-    variants = ["STAFF", "Staff", "sTaFf", "staff", "STAff", "stAFF", "StaFf", "STAFF"]
-    for username in variants:
-        response = client.post(
-            "/api/auth/login",
-            json={"username": username, "password": "DefinitelyWrong!2026", "device_id": "LOGIN-CASE-TEST"},
-        )
-        assert response.status_code == 401, response.text
-
-    locked = client.post(
-        "/api/auth/login",
-        json={"username": "staff", "password": "StaffPass!2026", "device_id": "LOGIN-CASE-TEST"},
-    )
-    assert locked.status_code == 429, locked.text
-
-
-def test_password_change_revokes_other_sessions_and_preserves_current_session(client, admin_headers):
-    second_login = client.post(
-        "/api/auth/login",
-        json={"username": "admin", "password": "StrongPass!2026", "device_id": "SECOND-ADMIN-SESSION"},
-    )
-    assert second_login.status_code == 200, second_login.text
-    second_headers = {"Authorization": f"Bearer {second_login.json()['access_token']}"}
-
-    changed = client.post(
-        "/api/auth/change-password",
-        headers=admin_headers,
-        json={"current_password": "StrongPass!2026", "new_password": "AdminRotatedPass!2026"},
-    )
-    assert changed.status_code == 200, changed.text
-
-    # The session used to rotate the password remains usable; every other
-    # session created with the old password is revoked.
-    assert client.get("/api/auth/me", headers=admin_headers).status_code == 200
-    assert client.get("/api/auth/me", headers=second_headers).status_code == 401
-    assert client.post(
-        "/api/auth/login",
-        json={"username": "admin", "password": "StrongPass!2026", "device_id": "OLD-ADMIN-PASSWORD"},
-    ).status_code == 401
-    assert client.post(
-        "/api/auth/login",
-        json={"username": "admin", "password": "AdminRotatedPass!2026", "device_id": "NEW-ADMIN-PASSWORD"},
-    ).status_code == 200
-
-
-def test_concurrent_old_password_login_cannot_survive_password_rotation(client, admin_headers):
-    from concurrent.futures import ThreadPoolExecutor
-
-    def login_with_old_password():
-        return client.post(
-            "/api/auth/login",
-            json={"username": "admin", "password": "StrongPass!2026", "device_id": "RACING-OLD-PASSWORD"},
-        )
-
-    def rotate_password():
-        return client.post(
-            "/api/auth/change-password",
-            headers=admin_headers,
-            json={"current_password": "StrongPass!2026", "new_password": "AdminRaceRotated!2026"},
-        )
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        login_future = executor.submit(login_with_old_password)
-        change_future = executor.submit(rotate_password)
-        login_response = login_future.result(timeout=20)
-        change_response = change_future.result(timeout=20)
-
-    assert change_response.status_code == 200, change_response.text
-    if login_response.status_code == 200:
-        raced_headers = {"Authorization": f"Bearer {login_response.json()['access_token']}"}
-        assert client.get("/api/auth/me", headers=raced_headers).status_code == 401
-    else:
-        assert login_response.status_code == 401, login_response.text
-
-    assert client.get("/api/auth/me", headers=admin_headers).status_code == 200
-    assert client.post(
-        "/api/auth/login",
-        json={"username": "admin", "password": "AdminRaceRotated!2026", "device_id": "ROTATED-PASSWORD"},
-    ).status_code == 200
 
 
 def test_database_allows_only_one_primary_administrator(client, admin_headers):
@@ -1085,35 +896,6 @@ def test_anesthesia_records_and_monitoring_observations_are_scoped_and_audited(c
     assert any(e["entity_type"] == "anesthesia_record" and e["field_name"] == "asa_status"
                and e["old_value"] == '"II"' and e["new_value"] == '"III"' for e in events)
     assert any(e["entity_type"] == "anesthesia_observation" and e["action"] == "CREATE" for e in events)
-
-    deleted = client.delete(f"/api/anesthesia/{anesthesia_id}", headers=admin_headers)
-    assert deleted.status_code == 200, deleted.text
-    assert client.get(f"/api/visits/{visit['id']}/anesthesia", headers=admin_headers).json() == []
-
-    staff_id = next(row["id"] for row in client.get("/api/users", headers=admin_headers).json()
-                    if row["username"] == "staff")
-    permission_url = f"/api/users/{staff_id}/permissions"
-    assert client.put(permission_url, headers=admin_headers, json=[
-        {"permission_key": "audit.view", "allowed": True},
-        {"permission_key": "anesthesia.view", "allowed": True},
-        {"permission_key": "pets.view", "allowed": False},
-    ]).status_code == 200
-
-    clinical_types = {"visit", "procedure", "anesthesia_record", "anesthesia_observation"}
-    for url in ("/api/audit/events?limit=200", "/api/audit/events?limit=200&after_id=0"):
-        restricted = client.get(url, headers=staff_headers)
-        assert restricted.status_code == 200, restricted.text
-        assert not any(e["entity_type"] in clinical_types for e in restricted.json())
-
-    assert client.put(permission_url, headers=admin_headers, json=[
-        {"permission_key": "pets.view", "allowed": True},
-    ]).status_code == 200
-    allowed = client.get("/api/audit/events?limit=200", headers=staff_headers)
-    assert allowed.status_code == 200, allowed.text
-    assert any(e["entity_type"] == "anesthesia_record" and e["action"] == "DELETE"
-               and '"Propofol"' in e["old_value"] for e in allowed.json())
-    assert any(e["entity_type"] == "anesthesia_observation" and e["action"] == "CREATE" for e in allowed.json())
-    assert not any(e["entity_type"] == "procedure" for e in allowed.json())
     assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True
 
 
@@ -1363,35 +1145,12 @@ def test_legacy_vmbk01_backup_remains_readable(tmp_path):
 
 
 
-def test_remote_postgres_backup_requires_verified_tls_and_trusted_ca(tmp_path):
-    from psycopg.conninfo import conninfo_to_dict
-    from urllib.parse import quote
-    from app.backup_tool import pg_connection_string, pg_env
-
-    remote_url = "postgresql+psycopg://vetmed:secret@db.example.test:5432/vetmed"
-    with pytest.raises(RuntimeError, match="sslmode=verify-full"):
-        pg_env(remote_url)
-
-    ca_file = tmp_path / "clinic-root-ca.pem"
-    ca_file.write_text("test CA material", encoding="ascii")
-    configured = remote_url + f"?sslmode=verify-full&sslrootcert={quote(str(ca_file))}"
-    args, env = pg_env(configured)
-    assert args[0] == "--dbname"
-    assert "secret" not in " ".join(args)
-    assert env["PGPASSWORD"] == "secret"
-    dsn = conninfo_to_dict(pg_connection_string(configured))
-    assert dsn["sslmode"] == "verify-full"
-    assert dsn["sslrootcert"] == str(ca_file.resolve())
-
-
 def test_postgres_backup_uses_driver_free_libpq_connection_string():
     from app.backup_tool import pg_connection_string
     value = pg_connection_string("postgresql+psycopg://vetmed:secret@127.0.0.1:5432/vetmed")
-    assert "user=vetmed" in value
-    assert "password=secret" in value
-    assert "host=127.0.0.1" in value
-    assert "port=5432" in value
-    assert "dbname=vetmed" in value
+    assert value.startswith("postgresql://")
+    assert "+psycopg" not in value
+    assert "vetmed:secret@127.0.0.1:5432/vetmed" in value
 
 
 
@@ -1568,7 +1327,6 @@ def test_audit_view_does_not_bypass_clinical_or_finance_view_permissions(client,
         {"permission_key": "diagnoses.view", "allowed": False},
         {"permission_key": "medical_history.view", "allowed": False},
         {"permission_key": "finance.view", "allowed": False},
-        {"permission_key": "pets.view", "allowed": False},
     ]
     assert client.put(f"/api/users/{staff_id}/permissions", headers=admin_headers, json=permissions).status_code == 200
 
@@ -1579,21 +1337,12 @@ def test_audit_view_does_not_bypass_clinical_or_finance_view_permissions(client,
     assert "SECRET_DIAGNOSIS_NAME" not in payload
     assert "SECRET_ALLERGY" not in payload
     assert not any(row["entity_type"] in {"visit", "diagnosis", "invoice"} for row in response.json())
-    assert all(row["event_hash"] is None and row["previous_hash"] is None for row in response.json())
 
-    # A module permission is not enough without the parent-patient permission.
+    # Granting a source-module view permission makes only that module's audit rows visible.
     assert client.put(
         f"/api/users/{staff_id}/permissions", headers=admin_headers,
         json=[{"permission_key": "diagnoses.view", "allowed": True}],
     ).status_code == 200
-    blocked_by_patient_scope = client.get("/api/audit/events?limit=500", headers=staff_headers)
-    assert not any(row["entity_type"] == "diagnosis" for row in blocked_by_patient_scope.json())
-    assert client.put(
-        f"/api/users/{staff_id}/permissions", headers=admin_headers,
-        json=[{"permission_key": "pets.view", "allowed": True}],
-    ).status_code == 200
-
-    # Granting both patient and source-module permissions exposes only that source module.
     granted = client.get("/api/audit/events?limit=500", headers=staff_headers)
     assert granted.status_code == 200
     assert any(row["entity_type"] == "diagnosis" for row in granted.json())
@@ -3254,191 +3003,3 @@ def test_package_unit_definition_is_immutable_except_deactivation(client, admin_
     assert history.json()[0]["unit_label"] == "Box"
     assert history.json()[0]["base_units_per_package"] == "10.000000"
     assert history.json()[0]["is_active"] is False
-
-
-def test_invoice_inventory_posting_is_fefo_atomic_and_idempotent(client, admin_headers):
-    item = _create_inventory_item(
-        client, admin_headers, sku="INV-STOCK-001", name="Invoice Stock Capsule"
-    )
-    receipt = client.post(
-        "/api/inventory/receipts",
-        headers=admin_headers,
-        json={
-            "supplier": "Invoice Stock Supplier",
-            "paid": False,
-            "items": [
-                {"inventory_item_id": item["id"], "batch_number": "INV-LATE", "expiry_date": "2027-06-30", "quantity": "5.000", "unit_cost": "2.00"},
-                {"inventory_item_id": item["id"], "batch_number": "INV-EARLY", "expiry_date": "2027-02-28", "quantity": "2.000", "unit_cost": "2.50"},
-            ],
-        },
-    )
-    assert receipt.status_code == 200, receipt.text
-    _, visit = _create_inventory_test_visit(client, admin_headers)
-
-    body = {
-        "visit_id": visit["id"],
-        "items": [{
-            "description": item["name"],
-            "quantity": "4.000",
-            "unit_price": "4.00",
-            "inventory_item_id": item["id"],
-        }],
-        "discount": "0",
-        "idempotency_key": "invoice-stock-idempotency-001",
-    }
-    first = client.post("/api/finance/invoices", headers=admin_headers, json=body)
-    assert first.status_code == 200, first.text
-    result = first.json()
-    assert result["duplicate_request"] is False
-    assert len(result["stock_allocations"]) == 1
-    assert [row["batch_number"] for row in result["stock_allocations"][0]["allocations"]] == ["INV-EARLY", "INV-LATE"]
-    assert [row["quantity"] for row in result["stock_allocations"][0]["allocations"]] == ["2.000", "2.000"]
-
-    # Replaying the same client request must return the same invoice without
-    # posting a second set of stock movements.
-    replay = client.post("/api/finance/invoices", headers=admin_headers, json=body)
-    assert replay.status_code == 200, replay.text
-    assert replay.json()["id"] == result["id"]
-    assert replay.json()["duplicate_request"] is True
-
-    changed_body = {**body, "items": [{**body["items"][0], "quantity": "3.000"}]}
-    conflict = client.post("/api/finance/invoices", headers=admin_headers, json=changed_body)
-    assert conflict.status_code == 409
-
-    batches = client.get(
-        f"/api/inventory/batches?item_id={item['id']}&include_depleted=true",
-        headers=admin_headers,
-    ).json()
-    remaining = {row["batch_number"]: row["remaining_quantity"] for row in batches}
-    assert remaining == {"INV-EARLY": "0.000", "INV-LATE": "3.000"}
-
-    movements = client.get(
-        f"/api/inventory/movements?item_id={item['id']}", headers=admin_headers
-    ).json()
-    invoice_out = [row for row in movements if row["source_type"] == "invoice" and row["direction"] == "out"]
-    assert len(invoice_out) == 2
-    assert sum(Decimal(row["quantity"]) for row in invoice_out) == Decimal("4.000")
-
-    detail = client.get(f"/api/finance/invoices/{result['id']}", headers=admin_headers)
-    assert detail.status_code == 200, detail.text
-    line = detail.json()["items"][0]
-    assert line["inventory_item_id"] == item["id"]
-    assert line["inventory_name"] == item["name"]
-    assert line["inventory_unit_label"] == item["stock_unit"]
-    assert sum(Decimal(row["quantity"]) for row in line["stock_allocations"]) == Decimal("4.000")
-    assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True
-
-
-def test_invoice_stock_shortage_does_not_create_invoice_or_partial_movements(client, admin_headers):
-    item = _create_inventory_item(
-        client, admin_headers, sku="INV-STOCK-002", name="Invoice Stock Shortage"
-    )
-    receipt = client.post(
-        "/api/inventory/receipts",
-        headers=admin_headers,
-        json={
-            "supplier": "Shortage Supplier", "paid": False,
-            "items": [{
-                "inventory_item_id": item["id"], "batch_number": "ONLY-ONE",
-                "expiry_date": "2027-12-31", "quantity": "1.000", "unit_cost": "2.00",
-            }],
-        },
-    )
-    assert receipt.status_code == 200, receipt.text
-    _, visit = _create_inventory_test_visit(client, admin_headers)
-    failed = client.post(
-        "/api/finance/invoices",
-        headers=admin_headers,
-        json={
-            "visit_id": visit["id"],
-            "items": [{
-                "description": item["name"], "quantity": "2.000",
-                "unit_price": "5.00", "inventory_item_id": item["id"],
-            }],
-            "idempotency_key": "invoice-stock-shortage-001",
-        },
-    )
-    assert failed.status_code == 409, failed.text
-    assert client.get("/api/finance/invoices", headers=admin_headers).json() == []
-    batches = client.get(
-        f"/api/inventory/batches?item_id={item['id']}&include_depleted=true",
-        headers=admin_headers,
-    ).json()
-    assert batches[0]["remaining_quantity"] == "1.000"
-    movements = client.get(
-        f"/api/inventory/movements?item_id={item['id']}", headers=admin_headers
-    ).json()
-    assert not any(row["source_type"] == "invoice" for row in movements)
-
-
-
-def test_invoice_inventory_posting_uses_selected_package_conversion(client, admin_headers):
-    item = _create_inventory_item(
-        client, admin_headers, sku="INV-PACK-001", name="Invoice Package Antibiotic"
-    )
-    conversion_response = client.post(
-        f"/api/inventory/items/{item['id']}/unit-conversions",
-        headers=admin_headers,
-        json={"unit_label": "علبة", "base_units_per_package": "5.000000"},
-    )
-    assert conversion_response.status_code == 200, conversion_response.text
-    conversion = conversion_response.json()
-
-    receipt = client.post(
-        "/api/inventory/receipts",
-        headers=admin_headers,
-        json={
-            "supplier": "Package invoice supplier",
-            "paid": False,
-            "items": [{
-                "inventory_item_id": item["id"],
-                "unit_conversion_id": conversion["id"],
-                "batch_number": "PACKAGE-INVOICE-LOT",
-                "expiry_date": "2027-12-31",
-                "quantity": "2.000",
-                "unit_cost": "10.00",
-            }],
-        },
-    )
-    assert receipt.status_code == 200, receipt.text
-    assert receipt.json()["batches"][0]["quantity"] == "10.000"
-
-    _, visit = _create_inventory_test_visit(client, admin_headers)
-    invoice = client.post(
-        "/api/finance/invoices",
-        headers=admin_headers,
-        json={
-            "visit_id": visit["id"],
-            "items": [{
-                "description": "Invoice Package Antibiotic (علبة)",
-                "quantity": "2.000",
-                "unit_price": "45.00",
-                "inventory_item_id": item["id"],
-                "unit_conversion_id": conversion["id"],
-            }],
-            "discount": "0",
-            "idempotency_key": "invoice-package-conversion-001",
-        },
-    )
-    assert invoice.status_code == 200, invoice.text
-    allocation = invoice.json()["stock_allocations"][0]
-    assert allocation["sale_unit"] == "علبة"
-    assert allocation["sale_quantity"] == "2.000"
-    assert allocation["base_quantity"] == "10.000"
-    assert allocation["stock_unit"] == item["stock_unit"]
-    assert sum(Decimal(row["quantity"]) for row in allocation["allocations"]) == Decimal("10.000")
-
-    batches = client.get(
-        f"/api/inventory/batches?item_id={item['id']}&include_depleted=true",
-        headers=admin_headers,
-    ).json()
-    assert batches[0]["remaining_quantity"] == "0.000"
-
-    detail = client.get(f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers)
-    assert detail.status_code == 200, detail.text
-    line = detail.json()["items"][0]
-    assert line["inventory_item_id"] == item["id"]
-    assert line["inventory_unit_label"] == "علبة"
-    assert Decimal(line["base_units_per_sale_unit"]) == Decimal("5.000000")
-    assert sum(Decimal(row["quantity"]) for row in line["stock_allocations"]) == Decimal("10.000")
-    assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True

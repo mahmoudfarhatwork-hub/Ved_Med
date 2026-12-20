@@ -68,6 +68,15 @@ class LoginAttempt(Base):
     attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+Index("ix_login_attempts_ip_attempted_at", LoginAttempt.ip_address, LoginAttempt.attempted_at)
+Index(
+    "ix_login_attempts_username_ip_attempted_at",
+    LoginAttempt.username,
+    LoginAttempt.ip_address,
+    LoginAttempt.attempted_at,
+)
+
+
 class Owner(Base):
     __tablename__ = "owners"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

@@ -8,7 +8,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from .config import SESSION_TTL_HOURS
@@ -110,20 +110,47 @@ def require_permission(permission_key: str):
     return dependency
 
 
+LOGIN_ATTEMPT_WINDOW = timedelta(minutes=15)
+
+
+def prune_login_attempts(db: Session, now: datetime | None = None) -> int:
+    """Delete expired throttle rows so the login history cannot grow forever."""
+    cutoff = (now or datetime.now(timezone.utc)) - LOGIN_ATTEMPT_WINDOW
+    result = db.execute(delete(LoginAttempt).where(LoginAttempt.attempted_at < cutoff))
+    return int(result.rowcount or 0)
+
+
 def record_login_attempt(db: Session, username: str, ip: str, succeeded: bool) -> None:
-    db.add(LoginAttempt(username=normalize_username(username)[:80], ip_address=ip[:64], succeeded=succeeded))
+    # Successful sign-ins are already represented in the append-only audit log.
+    # This table exists only to count failed attempts within the throttle window.
+    if succeeded:
+        return
+    db.add(LoginAttempt(
+        username=normalize_username(username)[:80],
+        ip_address=ip[:64],
+        succeeded=False,
+    ))
 
 
-def login_throttled(db: Session, username: str, ip: str) -> bool:
-    since = datetime.now(timezone.utc) - timedelta(minutes=15)
+def login_throttled(db: Session, username: str, ip: str, now: datetime | None = None) -> bool:
+    since = (now or datetime.now(timezone.utc)) - LOGIN_ATTEMPT_WINDOW
+    normalized = normalize_username(username)[:80]
+    normalized_ip = ip[:64]
     conditions = (
         LoginAttempt.succeeded.is_(False),
         LoginAttempt.attempted_at >= since,
     )
-    by_user_and_ip = db.scalar(select(__import__("sqlalchemy").func.count()).select_from(LoginAttempt).where(
-        LoginAttempt.username == normalize_username(username)[:80], LoginAttempt.ip_address == ip[:64], *conditions,
-    )) or 0
-    by_ip = db.scalar(select(__import__("sqlalchemy").func.count()).select_from(LoginAttempt).where(
-        LoginAttempt.ip_address == ip, *conditions,
-    )) or 0
+    by_user_and_ip = db.scalar(
+        select(func.count()).select_from(LoginAttempt).where(
+            LoginAttempt.username == normalized,
+            LoginAttempt.ip_address == normalized_ip,
+            *conditions,
+        )
+    ) or 0
+    by_ip = db.scalar(
+        select(func.count()).select_from(LoginAttempt).where(
+            LoginAttempt.ip_address == normalized_ip,
+            *conditions,
+        )
+    ) or 0
     return by_user_and_ip >= 8 or by_ip >= 25

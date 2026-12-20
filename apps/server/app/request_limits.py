@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import re
 
-from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
+
+
+class _RequestBodyTooLarge(Exception):
+    pass
 
 
 class RequestBodyLimitMiddleware:
@@ -68,10 +71,17 @@ class RequestBodyLimitMiddleware:
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > max_bytes:
-                    raise HTTPException(
-                        status_code=413,
-                        detail="Request body exceeds the configured maximum size",
-                    )
+                    raise _RequestBodyTooLarge()
             return message
 
-        await self.app(scope, limited_receive, send)
+        try:
+            await self.app(scope, limited_receive, send)
+        except _RequestBodyTooLarge:
+            # User middleware runs outside Starlette's ExceptionMiddleware.
+            # Convert the internal signal to a response here; raising HTTPException
+            # from this layer would escape as a 500 instead of becoming a 413.
+            response = JSONResponse(
+                {"detail": "Request body exceeds the configured maximum size"},
+                status_code=413,
+            )
+            await response(scope, receive, send)

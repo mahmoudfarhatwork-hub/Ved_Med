@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 
-from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
 from app.request_limits import RequestBodyLimitMiddleware
@@ -22,8 +21,11 @@ def _run_asgi_request(body_messages, headers=(), limit=10, path="/upload", path_
                 if not message.get("more_body", False):
                     break
             response = JSONResponse({"received": len(body)}, status_code=200)
-        except HTTPException as exc:
-            response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+        except Exception as exc:
+            if exc.__class__.__name__ == "_RequestBodyTooLarge":
+                response = JSONResponse({"detail": "Request body exceeds the configured maximum size"}, status_code=413)
+            else:
+                raise
         await response(scope, receive, send)
 
     messages = iter(body_messages)

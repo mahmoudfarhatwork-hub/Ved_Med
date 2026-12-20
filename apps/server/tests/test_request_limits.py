@@ -12,20 +12,14 @@ def _run_asgi_request(body_messages, headers=(), limit=10, path="/upload", path_
 
     async def downstream(scope, receive, send):
         body = bytearray()
-        try:
-            while True:
-                message = await receive()
-                if message["type"] == "http.disconnect":
-                    break
-                body.extend(message.get("body", b""))
-                if not message.get("more_body", False):
-                    break
-            response = JSONResponse({"received": len(body)}, status_code=200)
-        except Exception as exc:
-            if exc.__class__.__name__ == "_RequestBodyTooLarge":
-                response = JSONResponse({"detail": "Request body exceeds the configured maximum size"}, status_code=413)
-            else:
-                raise
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                break
+            body.extend(message.get("body", b""))
+            if not message.get("more_body", False):
+                break
+        response = JSONResponse({"received": len(body)}, status_code=200)
         await response(scope, receive, send)
 
     messages = iter(body_messages)

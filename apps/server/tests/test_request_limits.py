@@ -8,7 +8,7 @@ from starlette.responses import JSONResponse
 from app.request_limits import RequestBodyLimitMiddleware
 
 
-def _run_asgi_request(body_messages, headers=(), limit=10):
+def _run_asgi_request(body_messages, headers=(), limit=10, path="/upload"):
     reads = 0
 
     async def downstream(scope, receive, send):
@@ -42,15 +42,15 @@ def _run_asgi_request(body_messages, headers=(), limit=10):
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",
-        "path": "/upload",
-        "raw_path": b"/upload",
+        "path": path,
+        "raw_path": path.encode("ascii"),
         "query_string": b"",
         "root_path": "",
         "headers": list(headers),
         "client": ("127.0.0.1", 12345),
         "server": ("testserver", 80),
     }
-    middleware = RequestBodyLimitMiddleware(downstream, max_bytes=limit)
+    middleware = RequestBodyLimitMiddleware(downstream, path_limits={r"/upload": limit})
     asyncio.run(middleware(scope, receive, send))
     status = next(item["status"] for item in sent if item["type"] == "http.response.start")
     response_body = b"".join(
@@ -85,3 +85,35 @@ def test_accepts_body_at_exact_limit():
     ])
     assert status == 200
     assert b'"received":10' in body
+
+
+
+def test_limit_is_scoped_to_configured_upload_routes():
+    status, body, _ = _run_asgi_request(
+        [{"type": "http.request", "body": b"x" * 11, "more_body": False}],
+        headers=[(b"content-length", b"11")],
+        path="/api/pets/42/attachments",
+    )
+    assert status == 200
+
+    status, body, reads = _run_asgi_request(
+        [{"type": "http.request", "body": b"x" * 11, "more_body": False}],
+        headers=[(b"content-length", b"11")],
+        path="/upload",
+    )
+    assert status == 413
+    assert reads == 0
+
+
+def test_profile_photo_route_uses_its_own_smaller_limit():
+    middleware = RequestBodyLimitMiddleware(
+        lambda scope, receive, send: None,
+        path_limits={
+            r"/api/pets/\\d+/attachments": 26,
+            r"/api/(?:owners|pets|users)/\\d+/photo": 6,
+        },
+    )
+    scope = {"method": "POST", "path": "/api/pets/7/photo"}
+    assert middleware._limit_for(scope) == 6
+    assert middleware._limit_for({"method": "POST", "path": "/api/pets/7/attachments"}) == 26
+    assert middleware._limit_for({"method": "GET", "path": "/api/pets/7/attachments"}) is None

@@ -1,21 +1,39 @@
 from __future__ import annotations
 
+import re
+
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
 
 class RequestBodyLimitMiddleware:
-    """Reject oversized HTTP bodies before multipart parsing can spool them to disk."""
+    """Reject oversized upload bodies before multipart parsing can spool them."""
 
-    def __init__(self, app, max_bytes: int) -> None:
-        if not isinstance(max_bytes, int) or max_bytes <= 0:
-            raise ValueError("max_bytes must be a positive integer")
+    def __init__(self, app, path_limits: dict[str, int]) -> None:
         self.app = app
-        self.max_bytes = max_bytes
-        self._detail = "Request body exceeds the configured maximum size"
+        self.path_limits = tuple(
+            (re.compile(pattern), limit)
+            for pattern, limit in path_limits.items()
+        )
+        if any(not isinstance(limit, int) or limit <= 0 for _, limit in self.path_limits):
+            raise ValueError("Every request body limit must be a positive integer")
+
+    def _limit_for(self, scope) -> int | None:
+        if scope.get("method") != "POST":
+            return None
+        path = scope.get("path", "")
+        for pattern, limit in self.path_limits:
+            if pattern.fullmatch(path):
+                return limit
+        return None
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        max_bytes = self._limit_for(scope)
+        if max_bytes is None:
             await self.app(scope, receive, send)
             return
 
@@ -34,8 +52,11 @@ class RequestBodyLimitMiddleware:
                 response = JSONResponse({"detail": "Invalid Content-Length header"}, status_code=400)
                 await response(scope, receive, send)
                 return
-            if int(raw_length) > self.max_bytes:
-                response = JSONResponse({"detail": self._detail}, status_code=413)
+            if int(raw_length) > max_bytes:
+                response = JSONResponse(
+                    {"detail": "Request body exceeds the configured maximum size"},
+                    status_code=413,
+                )
                 await response(scope, receive, send)
                 return
 
@@ -46,10 +67,11 @@ class RequestBodyLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_bytes:
-                    # FastAPI/Starlette's ExceptionMiddleware converts this into
-                    # a 413 response; multipart parsing is aborted at the limit.
-                    raise HTTPException(status_code=413, detail=self._detail)
+                if received > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Request body exceeds the configured maximum size",
+                    )
             return message
 
         await self.app(scope, limited_receive, send)

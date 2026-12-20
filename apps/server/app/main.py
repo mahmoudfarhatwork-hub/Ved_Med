@@ -160,8 +160,12 @@ async def lifespan(application: FastAPI):
 
 
 MAX_ATTACHMENT_SIZE = 25 * 1024 * 1024
-# Allow bounded multipart headers/fields in addition to one maximum-size attachment.
-MAX_REQUEST_BODY_BYTES = MAX_ATTACHMENT_SIZE + 1024 * 1024
+MAX_PROFILE_IMAGE_SIZE = 5 * 1024 * 1024
+MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+REQUEST_BODY_LIMITS = {
+    r"/api/pets/\d+/attachments": MAX_ATTACHMENT_SIZE + MULTIPART_OVERHEAD_BYTES,
+    r"/api/(?:owners|pets|users)/\d+/photo": MAX_PROFILE_IMAGE_SIZE + MULTIPART_OVERHEAD_BYTES,
+}
 
 app = FastAPI(
     title="Vet med API", version="0.4.21", description="LAN-first veterinary clinic management API", lifespan=lifespan,
@@ -171,7 +175,7 @@ app = FastAPI(
 )
 # Register the body limiter before CORS so CORS remains the outer middleware and
 # adds the expected headers to early 400/413 responses.
-app.add_middleware(RequestBodyLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
+app.add_middleware(RequestBodyLimitMiddleware, path_limits=REQUEST_BODY_LIMITS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"],
@@ -3372,9 +3376,6 @@ def _coordinate_file_mutation(function):
 
 
 PROFILE_IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
-MAX_PROFILE_IMAGE_SIZE = 5 * 1024 * 1024
-
-
 def _validate_profile_image(file: UploadFile, content: bytes) -> tuple[str, str, bytes]:
     suffix = Path(file.filename or "").suffix.lower()
     expected_type = PROFILE_IMAGE_TYPES.get(suffix)

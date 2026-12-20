@@ -8,7 +8,7 @@ from starlette.responses import JSONResponse
 from app.request_limits import RequestBodyLimitMiddleware
 
 
-def _run_asgi_request(body_messages, headers=(), limit=10, path="/upload"):
+def _run_asgi_request(body_messages, headers=(), limit=10, path="/upload", path_limits=None):
     reads = 0
 
     async def downstream(scope, receive, send):
@@ -50,7 +50,10 @@ def _run_asgi_request(body_messages, headers=(), limit=10, path="/upload"):
         "client": ("127.0.0.1", 12345),
         "server": ("testserver", 80),
     }
-    middleware = RequestBodyLimitMiddleware(downstream, path_limits={r"/upload": limit})
+    middleware = RequestBodyLimitMiddleware(
+        downstream,
+        path_limits=path_limits if path_limits is not None else {r"/upload": limit},
+    )
     asyncio.run(middleware(scope, receive, send))
     status = next(item["status"] for item in sent if item["type"] == "http.response.start")
     response_body = b"".join(
@@ -105,15 +108,39 @@ def test_limit_is_scoped_to_configured_upload_routes():
     assert reads == 0
 
 
-def test_profile_photo_route_uses_its_own_smaller_limit():
+def test_actual_upload_routes_have_separate_body_limits():
+    from app.main import (
+        MAX_ATTACHMENT_SIZE,
+        MAX_PROFILE_IMAGE_SIZE,
+        MULTIPART_OVERHEAD_BYTES,
+        REQUEST_BODY_LIMITS,
+    )
+
     middleware = RequestBodyLimitMiddleware(
         lambda scope, receive, send: None,
-        path_limits={
-            r"/api/pets/\\d+/attachments": 26,
-            r"/api/(?:owners|pets|users)/\\d+/photo": 6,
-        },
+        path_limits=REQUEST_BODY_LIMITS,
     )
-    scope = {"method": "POST", "path": "/api/pets/7/photo"}
-    assert middleware._limit_for(scope) == 6
-    assert middleware._limit_for({"method": "POST", "path": "/api/pets/7/attachments"}) == 26
+    assert middleware._limit_for({"method": "POST", "path": "/api/pets/7/attachments"}) == (
+        MAX_ATTACHMENT_SIZE + MULTIPART_OVERHEAD_BYTES
+    )
+    for path in ("/api/pets/7/photo", "/api/owners/3/photo", "/api/users/2/photo"):
+        assert middleware._limit_for({"method": "POST", "path": path}) == (
+            MAX_PROFILE_IMAGE_SIZE + MULTIPART_OVERHEAD_BYTES
+        )
     assert middleware._limit_for({"method": "GET", "path": "/api/pets/7/attachments"}) is None
+    assert middleware._limit_for({"method": "POST", "path": "/api/owners/7"}) is None
+
+
+def test_actual_attachment_route_rejects_declared_oversize_without_reading_body():
+    from app.main import MAX_ATTACHMENT_SIZE, MULTIPART_OVERHEAD_BYTES, REQUEST_BODY_LIMITS
+
+    request_limit = MAX_ATTACHMENT_SIZE + MULTIPART_OVERHEAD_BYTES
+    status, body, reads = _run_asgi_request(
+        [{"type": "http.request", "body": b"x", "more_body": False}],
+        headers=[(b"content-length", str(request_limit + 1).encode("ascii"))],
+        path="/api/pets/42/attachments",
+        path_limits=REQUEST_BODY_LIMITS,
+    )
+    assert status == 413
+    assert b"maximum size" in body
+    assert reads == 0

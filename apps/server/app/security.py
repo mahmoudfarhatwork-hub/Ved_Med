@@ -8,7 +8,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from .config import SESSION_TTL_HOURS
@@ -111,6 +111,31 @@ def require_permission(permission_key: str):
 
 
 LOGIN_ATTEMPT_WINDOW = timedelta(minutes=15)
+
+
+def acquire_login_throttle_locks(db: Session, username: str, ip: str) -> None:
+    """Serialize throttle checks by account and client IP on PostgreSQL."""
+    if db.get_bind().dialect.name != "postgresql":
+        return
+
+    normalized = normalize_username(username)[:80]
+    normalized_ip = ip[:64]
+    lock_values = {
+        ("login-user", normalized),
+        ("login-ip", normalized_ip),
+    }
+    keys = {
+        int.from_bytes(
+            hashlib.sha256(f"{namespace}:{value}".encode("utf-8")).digest()[:8],
+            byteorder="big",
+            signed=True,
+        )
+        for namespace, value in lock_values
+    }
+    # Every login takes the same two locks in a stable order, preventing
+    # deadlocks while closing the count-then-insert race across workers.
+    for lock_key in sorted(keys):
+        db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": lock_key})
 
 
 def prune_login_attempts(db: Session, now: datetime | None = None) -> int:

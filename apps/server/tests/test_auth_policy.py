@@ -129,3 +129,37 @@ def test_expired_login_attempts_are_pruned_on_the_next_login(client):
     with factory() as db:
         count = db.scalar(select(func.count()).select_from(LoginAttempt)) or 0
     assert count == 0
+
+
+
+def test_postgres_login_throttle_locks_are_stable_and_cover_account_and_ip():
+    from app.security import acquire_login_throttle_locks
+
+    class Dialect:
+        name = "postgresql"
+
+    class Bind:
+        dialect = Dialect()
+
+    class FakeSession:
+        def __init__(self):
+            self.lock_keys = []
+
+        def get_bind(self):
+            return Bind()
+
+        def execute(self, statement, parameters):
+            self.lock_keys.append(parameters["lock_key"])
+
+    first = FakeSession()
+    acquire_login_throttle_locks(first, "Desk-User", "192.0.2.45")
+    assert len(first.lock_keys) == 2
+    assert first.lock_keys == sorted(first.lock_keys)
+
+    same_account = FakeSession()
+    acquire_login_throttle_locks(same_account, "dEsK-uSeR", "192.0.2.46")
+    same_ip = FakeSession()
+    acquire_login_throttle_locks(same_ip, "another-user", "192.0.2.45")
+
+    assert set(first.lock_keys).intersection(same_account.lock_keys)
+    assert set(first.lock_keys).intersection(same_ip.lock_keys)

@@ -56,6 +56,7 @@ from .schemas import (
 from .schema_guard import assert_database_schema_current
 from .security import (
     get_current_user, hash_password, issue_session, login_throttled, prune_login_attempts,
+    acquire_login_throttle_locks,
     record_login_attempt, require_permission, token_digest, verify_password, _utc_datetime,
 )
 from .request_limits import RequestBodyLimitMiddleware
@@ -611,6 +612,9 @@ def bootstrap(payload: BootstrapIn, request: Request, db: Session = Depends(get_
 def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
     _, ip = request_context(request)
     username = payload.username.strip()
+    # Serialize account/IP checks before pruning and counting. PostgreSQL uses
+    # transaction advisory locks; SQLite is already serialized by get_db().
+    acquire_login_throttle_locks(db, username, ip)
     # Keep only the active throttle window. A blocked request must not create
     # another row, otherwise repeated 429s can grow the table without bound.
     prune_login_attempts(db)

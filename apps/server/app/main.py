@@ -55,9 +55,11 @@ from .schemas import (
 )
 from .schema_guard import assert_database_schema_current
 from .security import (
-    get_current_user, hash_password, issue_session, login_throttled,
+    get_current_user, hash_password, issue_session, login_throttled, prune_login_attempts,
+    acquire_login_throttle_locks,
     record_login_attempt, require_permission, token_digest, verify_password, _utc_datetime,
 )
+from .request_limits import RequestBodyLimitMiddleware
 from .models import utcnow
 
 @asynccontextmanager
@@ -157,12 +159,23 @@ async def lifespan(application: FastAPI):
     yield
 
 
+MAX_ATTACHMENT_SIZE = 25 * 1024 * 1024
+MAX_PROFILE_IMAGE_SIZE = 5 * 1024 * 1024
+MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+REQUEST_BODY_LIMITS = {
+    r"/api/pets/\d+/attachments": MAX_ATTACHMENT_SIZE + MULTIPART_OVERHEAD_BYTES,
+    r"/api/(?:owners|pets|users)/\d+/photo": MAX_PROFILE_IMAGE_SIZE + MULTIPART_OVERHEAD_BYTES,
+}
+
 app = FastAPI(
     title="Vet med API", version="0.4.21", description="LAN-first veterinary clinic management API", lifespan=lifespan,
     docs_url=None if APP_ENV == "production" else "/docs",
     redoc_url=None if APP_ENV == "production" else "/redoc",
     openapi_url=None if APP_ENV == "production" else "/openapi.json",
 )
+# Register the body limiter before CORS so CORS remains the outer middleware and
+# adds the expected headers to early 400/413 responses.
+app.add_middleware(RequestBodyLimitMiddleware, path_limits=REQUEST_BODY_LIMITS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"],
@@ -603,14 +616,19 @@ def bootstrap(payload: BootstrapIn, request: Request, db: Session = Depends(get_
 def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
     _, ip = request_context(request)
     username = payload.username.strip()
+    # Serialize account/IP checks before pruning and counting. PostgreSQL uses
+    # transaction advisory locks; SQLite is already serialized by get_db().
+    acquire_login_throttle_locks(db, username, ip)
+    # Keep only the active throttle window. A blocked request must not create
+    # another row, otherwise repeated 429s can grow the table without bound.
+    prune_login_attempts(db)
     if login_throttled(db, username, ip):
-        record_login_attempt(db, username, ip, False)
         db.commit()
         raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
     user = db.scalar(select(User).where(func.lower(User.username) == username.lower()).with_for_update().execution_options(populate_existing=True))
     ok = bool(user and user.is_active and verify_password(user.password_hash, payload.password))
-    record_login_attempt(db, username, ip, ok)
     if not ok:
+        record_login_attempt(db, username, ip, False)
         if user:
             log_event(db, request, user, "LOGIN_FAILED", "user", user.id)
         db.commit()
@@ -3358,9 +3376,6 @@ def _coordinate_file_mutation(function):
 
 
 PROFILE_IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
-MAX_PROFILE_IMAGE_SIZE = 5 * 1024 * 1024
-
-
 def _validate_profile_image(file: UploadFile, content: bytes) -> tuple[str, str, bytes]:
     suffix = Path(file.filename or "").suffix.lower()
     expected_type = PROFILE_IMAGE_TYPES.get(suffix)
@@ -3609,9 +3624,6 @@ ALLOWED_ATTACHMENT_TYPES = {
     ".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
     ".png": "image/png", ".webp": "image/webp", ".txt": "text/plain", ".csv": "text/csv",
 }
-MAX_ATTACHMENT_SIZE = 25 * 1024 * 1024
-
-
 @_coordinate_file_mutation
 def _delete_entity_profile_photo(*, photo: ProfilePhoto, entity_type: str, entity_id: int,
                                   request: Request, user: User, db: Session) -> dict:

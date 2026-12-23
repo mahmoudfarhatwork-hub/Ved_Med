@@ -8,7 +8,7 @@ Vet med is built around a longitudinal medical record for every animal, linked t
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist.
 
-> **Release status (9 December 2026):** `v0.4.20` remains the latest published Windows installer. Source version `0.4.21` is in `main` as an unreleased candidate. PR #26 (Local V1: Windows first-run server provisioning, client joining, and atomic invoice-to-inventory posting) was merged on 9 December, but this newer source head has not yet passed a complete exact-commit acceptance run. The primary repository intentionally has no GitHub Actions workflows; the agreed CI test target is the secondary repository `mahmoudfarhatwork-hub/Ved_Med`, with passing evidence required before moving a tested commit back to this primary repository. Production acceptance remains pending; use dummy data only until every release gate passes.
+> **Release status (24 December 2026):** `v0.4.20` remains the latest published Windows installer; the canonical `main` tree is a V1 software-release candidate. Its matching source tree passed 11/11 automated acceptance jobs (239/239 backend tests on Python 3.12 and 239/239 on Python 3.14, PostgreSQL 17, encrypted backup/restore, frontend build/audits and Windows installer checks). The successful run was executed in the source repository; the canonical repository's own rerun is still blocked before runner allocation. Clinic-specific pilots, clinic-owner approval and real patient data are explicitly not required for software completion. See [`BUILD_STATUS.md`](BUILD_STATUS.md) and [`docs/maintenance/VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md`](docs/maintenance/VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md).
 
 ## What is implemented
 
@@ -42,20 +42,20 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 - WhatsApp opens a conversation only; the application does not send messages automatically.
 - Print invokes the browser/WebView print dialog and is audit-logged. Dedicated clinic-branded A4 PDF templates are still pending.
 
-## Not finished / not accepted for production
+## Remaining software work
 
-- Latest published Windows installer: `v0.4.20`.
-- PR #12 supplier-credit settlement is merged and included in the published `v0.4.20` release.
-- The project is not production-certified. Windows CI is not a clinic-PC acceptance test.
-- Still required before real clinic data: PostgreSQL staging migration and physical-media restore drill; multi-PC LAN and concurrent-write/restart recovery tests; Windows service account, TLS, firewall and filesystem ACL validation; role-isolation checks with real staff accounts; printer/PDF acceptance; backup retention/off-site copy and clinic-owner approval; code signing and privacy/retention review.
+- Latest published Windows installer: `v0.4.20`; the current `main` source is a V1 release candidate, not yet a published installer.
+- Canonical Actions must complete on the exact release candidate. A runner-allocation failure is not a code failure, but it is not a passing test either.
+- PR #16 login-throttling hardening remains Draft pending canonical PostgreSQL concurrency/migration tests. Older PRs with competing Alembic revision IDs must be reconciled before merge.
+- Complete the security/code review, static analysis, secret scanning, native-dependency review, documented coverage threshold and longer concurrency/recovery tests.
+- Re-run clean Windows installer lifecycle tests and isolated two-client LAN tests using disposable VMs and synthetic data.
+- Finish the UI/localization/accessibility review, backup-restore failure tests, release manifest/changelog and signing verification.
+- Clinic-specific field trials, clinic-owner approval, printers/peripherals and live clinical operations are **not software completion requirements**.
 - PR #21 package-unit conversions are merged into source candidate `0.4.21`, but are not included in the published `v0.4.20` installer.
-- PR #26 Local V1 is merged into `main`, but invoice-to-inventory posting and first-run/client-join deployment remain release-candidate paths until backend, PostgreSQL concurrency, migration and clean Windows end-to-end tests pass on the exact current SHA.
-- Cloud sync and local-to-cloud failover are not implemented. No completed Supabase or Cloudflare R2 integration is present. Encrypted local backup/restore exists; cloud backup, sync, recovery and failover require their own design and acceptance.
-- The Android remote-management application (manager dashboard over the cloud) is a planned Vet_Med V2 feature; it is not implemented in the current desktop release.
-- Google sign-in and phone OTP are intentionally excluded; account access remains username/password provisioned by the clinic administrator. Owner/clinic phone and email fields remain contact information only.
+- Cloud sync, local-to-cloud failover and the Android remote-management application remain separate V2 scope.
+- Google sign-in and phone OTP are intentionally excluded; account access remains username/password provisioned by the administrator.
 - Destructive restore remains an offline maintenance operation; in-app backup listing, creation and integrity verification are implemented.
-- PR #23 (primary administrator and first-login password policy) was merged into `main` on 5 December 2026. Its earlier run #179 is historical and must not be used as the current release status.
-- Duplicate owner/pet merge, consent/emergency workflows, species-specific clinical decision support, branded PDF/receipt templates and English/LTR localization remain incomplete.
+- Duplicate owner/pet merge, consent/emergency workflows, species-specific clinical decision support, branded PDF/receipt templates and English/LTR localization remain items to review against the accepted V1 scope.
 
 
 ## Repository layout

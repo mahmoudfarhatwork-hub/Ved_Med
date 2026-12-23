@@ -301,10 +301,10 @@ jobs:
   windows-installer-first-run:
     name: Windows NSIS build, install, launch, uninstall and first-run
     runs-on: windows-2022
+    # Installer acceptance runs independently; the release gate still requires the audit.
     needs:
       - frontend-quality
       - backend-tests
-      - dependency-audit
       - postgres-17-acceptance
       - postgres-concurrency
       - postgres-backup-restore

@@ -1,93 +1,94 @@
-# Vet_Med — Build & Acceptance Status
+# Vet_Med — Software Build & Acceptance Status
 
-**Snapshot:** 23 December 2026  
+**Snapshot:** 24 December 2026  
 **Canonical repository:** `mahmoudfarhatwork-hub/Ved_Med`  
 **Main commit:** `8c906dfe0716057df7e554848f886c13f41937e3`  
 **Main tree:** `426d7938aa723bbc8e82ecc75ab1951c87a54cc9`  
-**V1 automated source acceptance:** PASS (11/11 jobs)  
+**Best verified V1 source tree:** matches canonical `main`  
+**Source automated acceptance:** PASS (11/11 jobs)  
 **Canonical-repository CI rerun:** BLOCKED before runner allocation  
-**Real-clinic field acceptance:** PENDING  
-**Decision:** V1 is an automated-acceptance candidate, not approved to replace the clinic's existing system or to process real patient records yet.
+**Clinic-specific field acceptance:** OUT OF SCOPE — not a completion gate  
+**Decision:** Strong V1 software candidate. Final software release readiness remains subject to the open security follow-up, canonical CI, and the software QA gates below.
 
-## 1. Canonical repository and provenance
+## 1. Version-selection rule
 
-- The canonical repository is `mahmoudfarhatwork-hub/Ved_Med`.
-- PR #15 imported and merged the verified V1 readiness source tree from `veterinarydev-png/Ved_Med`.
-- Canonical merge PR: [#15 — Import verified Vet_Med V1 readiness snapshot](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/15).
-- Source PR: [veterinarydev-png/Ved_Med#40](https://github.com/veterinarydev-png/Ved_Med/pull/40).
+The selected version is not automatically the branch with the newest commit date. The canonical baseline is the strongest verified combination of:
+- complete business functionality and coherent workflows;
+- security and data-integrity behavior;
+- test coverage and successful reproducible builds;
+- Windows installation, startup, upgrade and removal behavior;
+- interface completeness, accessibility and maintainability.
+
+Feature branches are not considered superior merely because they are newer or contain more files. A branch must prove that it improves the product without dropping existing functionality or weakening verified behavior.
+
+## 2. Canonical repository and provenance
+
+- Canonical repository: `mahmoudfarhatwork-hub/Ved_Med`.
+- PR [#15 — Import verified Vet_Med V1 readiness snapshot](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/15) merged the selected V1 source tree.
+- Source: [veterinarydev-png/Ved_Med#40](https://github.com/veterinarydev-png/Ved_Med/pull/40).
 - Source commit: `868075cecaeb447def4de03b348002cdfed022f0`.
-- The source PR #40 head tree and canonical `main` tree were compared and are identical: `426d7938aa723bbc8e82ecc75ab1951c87a54cc9`.
-- Canonical PR #15 merge commit: `8c906dfe0716057df7e554848f886c13f41937e3`.
-- No force-push was used. The source repository and its PR history were retained as provenance.
+- Source PR #40 tree and canonical `main` tree were verified identical: `426d7938aa723bbc8e82ecc75ab1951c87a54cc9`.
+- Canonical merge commit: `8c906dfe0716057df7e554848f886c13f41937e3`.
+- No force-push was used; source repositories and their histories remain intact.
 
-## 2. Automated acceptance evidence
+## 3. Automated acceptance evidence
 
-The exact source commit whose complete tree now matches canonical `main` passed the full acceptance workflow:
+The selected source tree passed:
+- [Source Actions run #50796213062](https://github.com/veterinarydev-png/Ved_Med/actions/runs/50796213062): **11/11 jobs succeeded**.
+- Backend regression: **239/239 tests** on Python 3.12 and **239/239** on Python 3.14.
+- Frontend TypeScript/typecheck/production build and npm dependency audit.
+- Python dependency audit.
+- PostgreSQL 17 migrations, append-only ledger checks and restricted runtime-role isolation.
+- PostgreSQL 17 inventory/finance concurrency.
+- PostgreSQL 17 encrypted backup and restore.
+- Windows Server 2025 protection against overwriting an unrelated PostgreSQL installation.
+- Windows NSIS installer build, install, launch, uninstall and clean first-run provisioning.
 
-- [Source Actions run #50796213062](https://github.com/veterinarydev-png/Ved_Med/actions/runs/50796213062)
-- Result: **11/11 jobs succeeded**.
-- Backend regression: **239/239 passed on Python 3.12** and **239/239 passed on Python 3.14**.
-- Frontend TypeScript/typecheck/production build and npm dependency audit: passed.
-- Python dependency audit: passed.
-- PostgreSQL 17 migrations, immutable-ledger checks and restricted runtime-role isolation: passed.
-- PostgreSQL 17 inventory/finance concurrency: passed.
-- PostgreSQL 17 encrypted backup and restore: passed.
-- Windows Server 2025 unrelated-PostgreSQL protection: passed.
-- Windows NSIS installer build, install, launch, uninstall and clean first-run provisioning: passed.
-- Aggregate V1 acceptance gate: passed.
-
-This evidence applies to the same file tree now on canonical `main`, but the successful run was executed from the source repository, not from the canonical account.
+The passed run was executed in the source repository. Its source tree matches canonical `main`, but this is not a substitute for a successful workflow run inside the canonical repository.
 
 ### Canonical CI status
 
-The canonical repository's PR #15 workflow attempt (#51390280746) failed before allocating any runner. Every job reported `runner_id=0` and an empty steps list. This is an Actions runner-allocation/infrastructure blockage, **not a test failure**, but it also means the canonical repository itself has not yet completed a fresh run.
+Canonical PR #15 workflow attempt #51390280746 failed before runner allocation: jobs reported `runner_id=0` and had no executed steps. This is an infrastructure blockage, not a code-test failure. A successful canonical run is still required.
 
-## 3. Current security follow-up — not merged
+## 4. Security follow-up — not merged
 
-PR [#16 — Serialize login throttling and prevent 429 attempt growth](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/16) is intentionally Draft.
+PR [#16 — Serialize login throttling and prevent 429 attempt growth](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/16) remains Draft.
 
 It proposes:
-- PostgreSQL transaction advisory locks around account/IP throttle checks.
-- No login-attempt rows for successful logins.
-- No extra rows for requests already blocked with HTTP 429.
-- Pruning of failed-attempt rows outside the 15-minute throttle window.
-- Composite indexes and Alembic migration `0017_login_attempt_throttle_indexes`, following current `0016_login_attempt_ip_index`.
+- PostgreSQL transaction advisory locks around account/IP throttle checks;
+- no login-attempt rows for successful logins or requests already blocked with HTTP 429;
+- bounded cleanup of expired failed-attempt rows;
+- supporting indexes and migration `0017_login_attempt_throttle_indexes`.
 
-Why it remains unmerged:
-- Its canonical CI attempt (#51393798224) also failed before runner allocation (`runner_id=0`, no steps).
-- The proposed migration and the live-login concurrency behavior still need real PostgreSQL 17 tests on this branch.
-- PR #11 staff-role work and old PR #14 both contain competing Alembic revision `0016` definitions. Do not merge either old PR as-is.
+Do not merge it until its migration chain, concurrency behavior and regression tests pass on the canonical repository. Older PRs #11 and #14 contain competing Alembic revision definitions; they must be reconciled rather than merged as-is.
 
-## 4. Installer and release status
+## 5. Remaining software-release gates
 
-- The successful source run #50796213062 produced artifact `vet-med-v1-installer-97` (Artifact ID `17435054347`).
-- The artifact is a CI candidate from the same tree as canonical `main`; it is not a published release.
-- The repository currently has draft test-build releases only; no published production release is established by this audit.
-- Code signing/publisher identity must be checked on the exact candidate installer before distribution. A SHA-256 checksum proves integrity, not publisher identity.
+The following are software-quality requirements, not clinic deployment requirements:
 
-## 5. Remaining software-review limits
+1. Run the full workflow successfully from the canonical repository on the exact release candidate.
+2. Complete independent review of authentication, permissions, audit integrity, uploads, backup/restore, migrations and error handling.
+3. Resolve and test the login-throttling follow-up and any migration conflicts.
+4. Add or verify static-analysis/security scanning, dependency review for native components, and a documented coverage threshold.
+5. Run longer concurrency/load and restart/recovery tests using synthetic data.
+6. Validate installation, first launch, upgrade/repair, uninstall and data-preservation behavior in clean Windows virtual machines.
+7. Validate two-client LAN behavior in isolated test machines or VMs, including permission boundaries, concurrent updates, disconnect/reconnect and server restart.
+8. Restore encrypted backups in a separate disposable environment and verify the database, attachment files, audit history and integrity checks.
+9. Complete Arabic RTL/English LTR, keyboard accessibility, responsive layout, visual consistency and critical user-flow review.
+10. Produce a versioned release artifact with checksum, manifest, changelog and verified signing status. A checksum proves integrity, not publisher identity.
 
-The 11-job workflow is substantial, but it is not a complete line-by-line audit of every legacy source file. Current evidence does not prove:
-- a full static-analysis/security suite such as CodeQL/SAST across all application code;
-- a documented coverage threshold;
-- long-duration load/soak behavior;
-- full production threat-model review or external penetration test.
+Use [VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md](VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md) to record evidence. Use synthetic data only.
 
-npm/pip audits do not cover all backend application logic or native dependencies.
+## 6. Explicitly excluded
 
-## 6. Real-clinic field acceptance — still mandatory
+These are **not** required to declare the software build complete:
+- a real clinic pilot or parallel clinic deployment;
+- clinic-owner, doctor or receptionist sign-off;
+- testing on a real clinic's hardware or peripherals;
+- real patient data or operational clinical records.
 
-GitHub-hosted CI cannot prove the following. Keep the clinic's existing system as the source of truth until these are completed with synthetic/test records and signed off:
-
-1. Install and restart on the actual server PC and each intended client PC.
-2. Validate the real two-PC private LAN: concurrent edits, temporary disconnection/reconnection, server restart and recovery.
-3. Restore an encrypted backup to physically separate media/device and verify records **and all attachments**.
-4. Validate the clinic's printers/peripherals and actual doctor/reception workflows.
-5. Run a controlled parallel period while the existing system remains authoritative.
-6. Obtain clinic-owner/doctor sign-off before switching the clinic's primary system.
-
-Use [VET_MED_FIELD_ACCEPTANCE_CHECKLIST.md](VET_MED_FIELD_ACCEPTANCE_CHECKLIST.md). Do not commit real patient-identifying data to GitHub issues, test fixtures or Actions artifacts.
+The project can be completed and released as software without claiming that a particular clinic has deployed or approved it. Any later real-world deployment decision is separate from this repository's engineering completion.
 
 ## 7. V2 boundary
 
-Cloud/hybrid synchronization, remote management and Android are separate V2 scope. They are not included in this V1 automated acceptance statement.
+Cloud/hybrid synchronization, remote management and Android remain separate V2 scope. They are not prerequisites for completing the local Windows V1 software.

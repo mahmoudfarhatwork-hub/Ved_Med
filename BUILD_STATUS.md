@@ -1,100 +1,93 @@
 # Vet_Med — Build & Acceptance Status
 
-**Snapshot:** 20 December 2026  
-**Source candidate:** `0.4.21`  
-**Latest published installer:** `v0.4.20`  
-**Automated V1 acceptance:** PASS  
+**Snapshot:** 23 December 2026  
+**Canonical repository:** `mahmoudfarhatwork-hub/Ved_Med`  
+**Main commit:** `8c906dfe0716057df7e554848f886c13f41937e3`  
+**Main tree:** `426d7938aa723bbc8e82ecc75ab1951c87a54cc9`  
+**V1 automated source acceptance:** PASS (11/11 jobs)  
+**Canonical-repository CI rerun:** BLOCKED before runner allocation  
 **Real-clinic field acceptance:** PENDING  
-**Decision:** Do not replace the clinic's existing system yet. The automated software gates passed; physical LAN, external-media restore, actual clinic hardware, and doctor sign-off remain untested.
+**Decision:** V1 is an automated-acceptance candidate, not approved to replace the clinic's existing system or to process real patient records yet.
 
-## Repository state
+## 1. Canonical repository and provenance
 
-- Primary repository: `veterinarydev-png/Ved_Med`.
-- Main branch baseline: `1c72be72a49ec9de3204d87f523fb50dbf1ef1e8`.
-- All review changes are isolated on `audit/v1-readiness-2026-12-20`; main has not been modified or merged.
-- The branch adds `.github/workflows/vetmed-v1-acceptance.yml`, the hardening fixes, migrations, test updates, and the audit/history documents.
-- The secondary test mirror is not used for this acceptance run.
+- The canonical repository is `mahmoudfarhatwork-hub/Ved_Med`.
+- PR #15 imported and merged the verified V1 readiness source tree from `veterinarydev-png/Ved_Med`.
+- Canonical merge PR: [#15 — Import verified Vet_Med V1 readiness snapshot](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/15).
+- Source PR: [veterinarydev-png/Ved_Med#40](https://github.com/veterinarydev-png/Ved_Med/pull/40).
+- Source commit: `868075cecaeb447def4de03b348002cdfed022f0`.
+- The source PR #40 head tree and canonical `main` tree were compared and are identical: `426d7938aa723bbc8e82ecc75ab1951c87a54cc9`.
+- Canonical PR #15 merge commit: `8c906dfe0716057df7e554848f886c13f41937e3`.
+- No force-push was used. The source repository and its PR history were retained as provenance.
 
-## Pull request
+## 2. Automated acceptance evidence
 
-- PR #40: [V1 readiness audit: security hardening and automated acceptance](https://github.com/veterinarydev-png/Ved_Med/pull/40).
-- State: open, mergeable, not merged.
-- Head branch: `audit/v1-readiness-2026-12-20` (see PR #40 for the live SHA); base main SHA: `1c72be72a49ec9de3204d87f523fb50dbf1ef1e8`.
-- 22 changed files; the live commit count is shown on PR #40. Main remains unchanged until review/merge.
+The exact source commit whose complete tree now matches canonical `main` passed the full acceptance workflow:
 
-## Automated acceptance evidence
+- [Source Actions run #50796213062](https://github.com/veterinarydev-png/Ved_Med/actions/runs/50796213062)
+- Result: **11/11 jobs succeeded**.
+- Backend regression: **239/239 passed on Python 3.12** and **239/239 passed on Python 3.14**.
+- Frontend TypeScript/typecheck/production build and npm dependency audit: passed.
+- Python dependency audit: passed.
+- PostgreSQL 17 migrations, immutable-ledger checks and restricted runtime-role isolation: passed.
+- PostgreSQL 17 inventory/finance concurrency: passed.
+- PostgreSQL 17 encrypted backup and restore: passed.
+- Windows Server 2025 unrelated-PostgreSQL protection: passed.
+- Windows NSIS installer build, install, launch, uninstall and clean first-run provisioning: passed.
+- Aggregate V1 acceptance gate: passed.
 
-Run: [#50688119398](https://github.com/veterinarydev-png/Ved_Med/actions/runs/50688119398)  
-Result: **success — all 11 jobs passed**.  
-Workflow event SHA and reviewed PR head: `6c9c796be9d05867d0330a8fc4ba70c1cbd32601`. Windows job and full workflow completed successfully on this PR revision.
+This evidence applies to the same file tree now on canonical `main`, but the successful run was executed from the source repository, not from the canonical account.
 
-| Gate | Result |
-|---|---|
-| Backend tests, Python 3.12 | 231/231 passed |
-| Backend tests, Python 3.14 | 231/231 passed |
-| Deprecation warnings treated as errors | Passed |
-| Frontend TypeScript + production build | Passed |
-| npm audit | Passed |
-| pip-audit | Passed |
-| SQLite migrations | Passed |
-| PostgreSQL 17 migrations through Alembic head 0016 | Passed |
-| PostgreSQL runtime-role isolation | Passed |
-| PostgreSQL inventory/finance concurrency | Passed |
-| Encrypted PostgreSQL backup and restore | Passed |
-| Windows Server 2025 protection of unrelated PostgreSQL installations | Passed |
-| Windows Server 2022 NSIS build | Passed |
-| Windows install, launch, UI smoke and uninstall | Passed |
-| Clean Windows first-run PostgreSQL 17/API/TLS provisioning | Passed |
-| Final V1 automated acceptance gate | Passed |
+### Canonical CI status
 
-The Windows first-run test also verified a standard non-admin user could trust the LocalMachine root CA and complete HTTPS health checks on localhost and the server LAN address.
+The canonical repository's PR #15 workflow attempt (#51390280746) failed before allocating any runner. Every job reported `runner_id=0` and an empty steps list. This is an Actions runner-allocation/infrastructure blockage, **not a test failure**, but it also means the canonical repository itself has not yet completed a fresh run.
 
-## Candidate installer
+## 3. Current security follow-up — not merged
 
-- Artifact: `vet-med-v1-installer-15.zip`, Artifact ID `17391383719`.
-- [Open the successful Actions run](https://github.com/veterinarydev-png/Ved_Med/actions/runs/50686135217).
-- Artifact ZIP size: 2,074,366 bytes; GitHub retention until 27 December 2026.
-- Installer: `Vet med_0.4.21_x64-setup.exe`.
-- Installer size: 2,092,441 bytes.
-- Build time: `2026-12-20T22:31:21.8178380+00:00`.
-- API origin: `https://vetmed.local:8765`.
-- Installer SHA-256: `959647E2FEC7FFC14357DFEB1A8DD2EEC84759FB498920F47452F5494A496C72`.
-- Manifest SHA-256: `2d8c099e13a9fdb63b7fb31c85992a7672d1a8e432cca13c5b8ab9fdbfd68386`.
-- Code signing: **not configured**. The SHA-256 proves file integrity only, not publisher identity.
+PR [#16 — Serialize login throttling and prevent 429 attempt growth](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/16) is intentionally Draft.
 
-This is a CI candidate artifact, not a published GitHub Release. The latest published installer remains v0.4.20.
+It proposes:
+- PostgreSQL transaction advisory locks around account/IP throttle checks.
+- No login-attempt rows for successful logins.
+- No extra rows for requests already blocked with HTTP 429.
+- Pruning of failed-attempt rows outside the 15-minute throttle window.
+- Composite indexes and Alembic migration `0017_login_attempt_throttle_indexes`, following current `0016_login_attempt_ip_index`.
 
-## Additional review scope and exclusions
+Why it remains unmerged:
+- Its canonical CI attempt (#51393798224) also failed before runner allocation (`runner_id=0`, no steps).
+- The proposed migration and the live-login concurrency behavior still need real PostgreSQL 17 tests on this branch.
+- PR #11 staff-role work and old PR #14 both contain competing Alembic revision `0016` definitions. Do not merge either old PR as-is.
 
-This run verifies the 11 jobs in the V1 acceptance workflow on the PR head SHA above. It is not a complete line-by-line audit of every legacy source file in the repository. This PR changes 22 files; source, tests, workflow, migration and documents were reviewed in the PR scope.
+## 4. Installer and release status
 
-The current workflow does not run dedicated CodeQL/SAST, secret-scanning, Rust `cargo audit`, measured coverage thresholds, or a long-duration load/soak test. Do not interpret npm/pip audits as coverage for Rust or application source code.
+- The successful source run #50796213062 produced artifact `vet-med-v1-installer-97` (Artifact ID `17435054347`).
+- The artifact is a CI candidate from the same tree as canonical `main`; it is not a published release.
+- The repository currently has draft test-build releases only; no published production release is established by this audit.
+- Code signing/publisher identity must be checked on the exact candidate installer before distribution. A SHA-256 checksum proves integrity, not publisher identity.
 
-## Fixes made during this review
+## 5. Remaining software-review limits
 
-- Upgraded vulnerable/outdated dependencies: cryptography 50, Pillow 13, Vite 6.4.6; npm and Python dependency audits now pass.
-- Replaced deprecated `asyncio.iscoroutinefunction` use with `inspect.iscoroutinefunction` for Python 3.14.
-- Updated the Windows installer contract test to target the actual V1 acceptance workflow.
-- Added streamed ASGI request-body limits: 26 MiB for attachment requests and 6 MiB for profile-photo requests, including chunked requests.
-- Added 30-day retention for login-attempt records, deleting at most 500 old rows per login, plus an IP lookup index.
-- Added Alembic migration `0016_login_attempt_ip_index`; made it safe when metadata bootstrap already created the index.
-- Updated PostgreSQL acceptance and backup/restore scripts to expect migration head 0016.
-- Added automatic npm lockfile synchronization on the audit branch before Windows packaging.
-- Added a field acceptance checklist and full commit-history CSV.
+The 11-job workflow is substantial, but it is not a complete line-by-line audit of every legacy source file. Current evidence does not prove:
+- a full static-analysis/security suite such as CodeQL/SAST across all application code;
+- a documented coverage threshold;
+- long-duration load/soak behavior;
+- full production threat-model review or external penetration test.
 
-## Remaining field-only acceptance
+npm/pip audits do not cover all backend application logic or native dependencies.
 
-These cannot be proven by GitHub-hosted runners:
+## 6. Real-clinic field acceptance — still mandatory
 
-1. Install and restart on the actual clinic server PC and actual Windows client PCs.
-2. Test a real two-PC private LAN, concurrent edits, disconnect/reconnect and server restart.
-3. Restore an encrypted backup to a physically separate device/media destination and verify all attachments and records.
-4. Test the clinic's printers/peripherals and the doctor's/reception workflow.
-5. Run a controlled parallel period while the existing system remains the source of truth.
-6. Obtain explicit clinic-owner/doctor sign-off before V1 becomes the primary system.
+GitHub-hosted CI cannot prove the following. Keep the clinic's existing system as the source of truth until these are completed with synthetic/test records and signed off:
 
-Use [VET_MED_FIELD_ACCEPTANCE_CHECKLIST.md](VET_MED_FIELD_ACCEPTANCE_CHECKLIST.md). Do not put real patient-identifying data in GitHub issues or test artifacts.
+1. Install and restart on the actual server PC and each intended client PC.
+2. Validate the real two-PC private LAN: concurrent edits, temporary disconnection/reconnection, server restart and recovery.
+3. Restore an encrypted backup to physically separate media/device and verify records **and all attachments**.
+4. Validate the clinic's printers/peripherals and actual doctor/reception workflows.
+5. Run a controlled parallel period while the existing system remains authoritative.
+6. Obtain clinic-owner/doctor sign-off before switching the clinic's primary system.
 
-## V2 boundary
+Use [VET_MED_FIELD_ACCEPTANCE_CHECKLIST.md](VET_MED_FIELD_ACCEPTANCE_CHECKLIST.md). Do not commit real patient-identifying data to GitHub issues, test fixtures or Actions artifacts.
 
-Cloud/hybrid sync, failover and Android remote management are not V1 blockers. PR #29 remains a separate Draft and must not be represented as production-ready.
+## 7. V2 boundary
+
+Cloud/hybrid synchronization, remote management and Android are separate V2 scope. They are not included in this V1 automated acceptance statement.

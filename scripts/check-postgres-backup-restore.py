@@ -28,6 +28,7 @@ from app.security import hash_password
 
 
 PASSPHRASE = secrets.token_urlsafe(32)
+EXPECTED_REVISIONS = {"0016_login_attempt_ip_index", "0017_login_throttle_indexes"}
 
 
 def require(condition: bool, message: str) -> None:
@@ -59,7 +60,7 @@ def main() -> None:
         server_version = int(connection.execute(text("SHOW server_version_num")).scalar_one())
         require(170000 <= server_version < 180000, f"Expected PostgreSQL 17, got {server_version}.")
         revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-        require(revision == "0016_login_attempt_ip_index", f"Unexpected Alembic revision before backup: {revision!r}")
+        require(revision in EXPECTED_REVISIONS, f"Unexpected Alembic revision before backup: {revision!r}")
 
     dump_major = command_version("pg_dump")
     restore_major = command_version("pg_restore")
@@ -363,7 +364,7 @@ def main() -> None:
             missing_late_settlement = db.get(SupplierCreditSettlement, late_settlement_id)
             missing_late_cashbook = db.get(CashbookEntry, late_cashbook_id)
 
-            require(revision == "0016_login_attempt_ip_index", f"Restore changed Alembic revision: {revision!r}.")
+            require(revision in EXPECTED_REVISIONS, f"Restore changed Alembic revision: {revision!r}.")
             require(restored_owner is not None and restored_owner.id == owner_id, "Original owner row was not restored.")
             require(restored_owner.full_name == original_owner_name, "Owner field did not return to its backup value.")
             require(restored_pet is not None and restored_pet.id == pet_id, "Original patient row was not restored.")

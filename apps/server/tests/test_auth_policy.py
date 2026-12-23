@@ -78,38 +78,88 @@ def test_session_expiry_normalizes_existing_timezone_offset():
     assert _utc_datetime(local_expiry) == datetime(2026, 12, 9, 12, 30, tzinfo=timezone.utc)
 
 
-def test_login_attempt_retention_prunes_old_rows_in_bounded_batches(client):
+
+def test_blocked_login_requests_do_not_extend_attempt_history(client):
+    from sqlalchemy import func, select
+
+    from app.models import LoginAttempt
+
+    for _ in range(8):
+        response = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "WrongPassword!2026", "device_id": "THROTTLE-PC"},
+        )
+        assert response.status_code == 401, response.text
+
+    for _ in range(20):
+        response = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "WrongPassword!2026", "device_id": "THROTTLE-PC"},
+        )
+        assert response.status_code == 429, response.text
+
+    with client.app.state.test_session_factory() as db:
+        count = db.scalar(select(func.count()).select_from(LoginAttempt)) or 0
+    assert count == 8
+
+
+def test_expired_login_attempts_are_pruned_on_the_next_login(client):
     from datetime import datetime, timedelta, timezone
 
     from sqlalchemy import func, select
 
     from app.models import LoginAttempt
-    from app.security import prune_login_attempts
 
     factory = client.app.state.test_session_factory
-    now = datetime.now(timezone.utc)
-    stale = [
-        LoginAttempt(username=f"old-{index}", ip_address="192.0.2.10", succeeded=False,
-                     attempted_at=now - timedelta(days=31, minutes=index))
-        for index in range(3)
-    ]
-    recent = LoginAttempt(
-        username="recent-user", ip_address="192.0.2.11", succeeded=True,
-        attempted_at=now - timedelta(days=1),
-    )
     with factory() as db:
-        db.add_all([*stale, recent])
+        db.add(LoginAttempt(
+            username="admin",
+            ip_address="192.0.2.77",
+            succeeded=False,
+            attempted_at=datetime.now(timezone.utc) - timedelta(minutes=16),
+        ))
         db.commit()
 
-        assert prune_login_attempts(db, now=now, batch_size=2) == 2
-        db.commit()
-        remaining_old = db.scalar(
-            select(func.count()).select_from(LoginAttempt).where(
-                LoginAttempt.attempted_at < now - timedelta(days=30)
-            )
-        )
-        assert remaining_old == 1
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "StrongPass!2026", "device_id": "CLEANUP-PC"},
+    )
+    assert response.status_code == 200, response.text
 
-        assert prune_login_attempts(db, now=now, batch_size=2) == 1
-        db.commit()
-        assert db.scalar(select(func.count()).select_from(LoginAttempt)) == 1
+    with factory() as db:
+        count = db.scalar(select(func.count()).select_from(LoginAttempt)) or 0
+    assert count == 0
+
+
+
+def test_postgres_login_throttle_locks_are_stable_and_cover_account_and_ip():
+    from app.security import acquire_login_throttle_locks
+
+    class Dialect:
+        name = "postgresql"
+
+    class Bind:
+        dialect = Dialect()
+
+    class FakeSession:
+        def __init__(self):
+            self.lock_keys = []
+
+        def get_bind(self):
+            return Bind()
+
+        def execute(self, statement, parameters):
+            self.lock_keys.append(parameters["lock_key"])
+
+    first = FakeSession()
+    acquire_login_throttle_locks(first, "Desk-User", "192.0.2.45")
+    assert len(first.lock_keys) == 2
+    assert first.lock_keys == sorted(first.lock_keys)
+
+    same_account = FakeSession()
+    acquire_login_throttle_locks(same_account, "dEsK-uSeR", "192.0.2.46")
+    same_ip = FakeSession()
+    acquire_login_throttle_locks(same_ip, "another-user", "192.0.2.45")
+
+    assert set(first.lock_keys).intersection(same_account.lock_keys)
+    assert set(first.lock_keys).intersection(same_ip.lock_keys)

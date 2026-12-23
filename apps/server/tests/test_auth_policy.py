@@ -163,3 +163,10 @@ def test_postgres_login_throttle_locks_are_stable_and_cover_account_and_ip():
 
     assert set(first.lock_keys).intersection(same_account.lock_keys)
     assert set(first.lock_keys).intersection(same_ip.lock_keys)
+
+def test_login_attempt_indexes_cover_throttle_queries():
+    from app.models import LoginAttempt
+
+    names = {index.name for index in LoginAttempt.__table__.indexes}
+    assert "ix_login_attempts_ip_attempted_at" in names
+    assert "ix_login_attempts_username_ip_attempted_at" in names

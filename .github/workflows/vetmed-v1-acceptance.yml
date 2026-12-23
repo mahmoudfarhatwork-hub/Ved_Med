@@ -301,10 +301,11 @@ jobs:
   windows-installer-first-run:
     name: Windows NSIS build, install, launch, uninstall and first-run
     runs-on: windows-2022
+    # Packaging acceptance can run independently of the dependency audit.
+    # The V1 release gate below still requires the audit to pass.
     needs:
       - frontend-quality
       - backend-tests
-      - dependency-audit
       - postgres-17-acceptance
       - postgres-concurrency
       - postgres-backup-restore

@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - audit/v1-readiness-2026-12-20
+      - docs/software-acceptance-no-clinic-2026-12-24
     paths-ignore:
       - 'docs/**'
       - 'README.md'

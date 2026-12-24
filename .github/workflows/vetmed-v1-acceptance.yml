@@ -137,6 +137,8 @@ jobs:
       - name: Verify Pillow ImageMath CVE remains unreachable through server APIs
         working-directory: apps/server
         run: python -m pytest -q tests/test_dependency_security.py
+      - name: Expire temporary Pillow exception when patched release is published
+        run: python scripts/check-pillow-exception-expiry.py
       - name: Install pip-audit
         run: python -m pip install --upgrade pip pip-audit
       - name: Audit production and development dependencies

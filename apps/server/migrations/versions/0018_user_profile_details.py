@@ -1,0 +1,57 @@
+"""Add contact and job fields to user accounts.
+
+Revision ID: 0018_user_profile_details
+Revises: 0017_login_throttle_indexes
+"""
+from alembic import op
+import sqlalchemy as sa
+from sqlalchemy import inspect
+
+revision = "0018_user_profile_details"
+down_revision = "0017_login_throttle_indexes"
+branch_labels = None
+depends_on = None
+
+COLUMNS = (
+    ("email", sa.Column("email", sa.String(length=160), nullable=True)),
+    ("phone", sa.Column("phone", sa.String(length=32), nullable=True)),
+    ("job_title", sa.Column("job_title", sa.String(length=120), nullable=True)),
+    ("department", sa.Column("department", sa.String(length=120), nullable=True)),
+)
+EMAIL_INDEX = "uq_users_email_lower"
+
+
+def upgrade():
+    bind = op.get_bind()
+    if not inspect(bind).has_table("users"):
+        raise RuntimeError("User profile migration cannot continue: users table is missing")
+    existing_columns = {column["name"] for column in inspect(bind).get_columns("users")}
+    for name, column in COLUMNS:
+        if name not in existing_columns:
+            op.add_column("users", column)
+
+    # The API normalizes new email addresses to lowercase. This index also
+    # prevents case-only duplicates from direct writes and concurrent creates.
+    existing_indexes = {index["name"] for index in inspect(bind).get_indexes("users")}
+    if EMAIL_INDEX not in existing_indexes:
+        op.create_index(
+            EMAIL_INDEX,
+            "users",
+            [sa.text("lower(email)")],
+            unique=True,
+            sqlite_where=sa.text("email IS NOT NULL"),
+            postgresql_where=sa.text("email IS NOT NULL"),
+        )
+
+
+def downgrade():
+    bind = op.get_bind()
+    if not inspect(bind).has_table("users"):
+        return
+    existing_indexes = {index["name"] for index in inspect(bind).get_indexes("users")}
+    if EMAIL_INDEX in existing_indexes:
+        op.drop_index(EMAIL_INDEX, table_name="users")
+    existing_columns = {column["name"] for column in inspect(bind).get_columns("users")}
+    for name, _column in reversed(COLUMNS):
+        if name in existing_columns:
+            op.drop_column("users", name)

@@ -24,10 +24,19 @@ class User(Base):
             sqlite_where=text("is_primary_admin = 1"),
             postgresql_where=text("is_primary_admin IS TRUE"),
         ),
+        Index(
+            "uq_users_email_lower", text("lower(email)"), unique=True,
+            sqlite_where=text("email IS NOT NULL"),
+            postgresql_where=text("email IS NOT NULL"),
+        ),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     full_name: Mapped[str] = mapped_column(String(160))
+    email: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    job_title: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    department: Mapped[str | None] = mapped_column(String(120), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_primary_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)

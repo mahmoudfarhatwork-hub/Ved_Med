@@ -691,9 +691,8 @@ def test_local_first_run_acceptance_compares_database_to_bundled_alembic_head():
 
 def test_first_run_script_is_single_complete_local_only_powershell_program():
     script = _first_run_script()
-    # The setup transcript is intentionally stopped before the one-time
-    # manager token is displayed; the remainder of the script closes its
-    # guarded PowerShell control flow after that handoff.
+    # First-admin provisioning now happens locally inside the desktop app.
+    # The setup script must finish without emitting or handing off activation secrets.
     assert "Stop-Transcript | Out-Null" in script
     assert script.rstrip().endswith("}")
     assert script.count("function New-Secret") == 1
@@ -969,48 +968,50 @@ def test_installed_backup_ui_uses_programdata_scripts_and_not_project_directory_
 
 
 
-def test_first_run_displays_one_time_manager_token_only_after_stopping_setup_transcript():
+def test_first_admin_setup_is_tokenless_and_loopback_only():
     repository_root = Path(__file__).resolve().parents[3]
-    first_run = (repository_root / "scripts" / "first-run-local-server.ps1").read_text(encoding="utf-8")
-    token_helper = (repository_root / "scripts" / "show-bootstrap-token.ps1").read_text(encoding="utf-8")
-    bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
-    nsis = (repository_root / "apps" / "desktop" / "src-tauri" / "windows" / "installer-hooks.nsh").read_text(encoding="utf-8")
+    api = (repository_root / "apps" / "server" / "app" / "main.py").read_text(encoding="utf-8")
+    schemas = (repository_root / "apps" / "server" / "app" / "schemas.py").read_text(encoding="utf-8")
     login_ui = (repository_root / "apps" / "desktop" / "src" / "App.tsx").read_text(encoding="utf-8")
+    first_run = _first_run_script()
+    nsis = (repository_root / "apps" / "desktop" / "src-tauri" / "windows" / "installer-hooks.nsh").read_text(encoding="utf-8")
 
-    assert "[switch]$ShowBootstrapToken" in first_run
-    assert "show-bootstrap-token.ps1" in first_run
-    assert "'show-bootstrap-token.ps1'" in bundle
-    assert "-ShowBootstrapToken" in nsis
-    assert "-WaitForCopy" in first_run
-    assert "[switch]$WaitForCopy" in token_helper
-    assert "Read-Host" in token_helper
-    assert "Stop-Transcript | Out-Null" in first_run
-    assert first_run.index("Stop-Transcript | Out-Null", first_run.index("[READY]")) < first_run.index("& $bootstrapTokenScript -WaitForCopy")
-    assert "C:\\ProgramData\\VetMed\\scripts\\show-bootstrap-token.ps1" in login_ui
-    assert "The one-time manager token has already been consumed" in first_run
+    bootstrap_schema = schemas.split("class BootstrapIn", 1)[1].split("\n\nclass ", 1)[0]
+    assert '"/api/bootstrap/status"' in api
+    assert '"/api/bootstrap"' in api
+    assert "Initial administrator setup is restricted to the server computer" in api
+    assert "BOOTSTRAP_TOKEN_FILE" not in api
+    assert "token: str" not in bootstrap_schema
+    assert "رمز الإعداد الأولي" not in login_ui
+    assert "api.bootstrapStatus()" in login_ui
+    assert "email" in login_ui and "phone" in login_ui
+    assert "ShowBootstrapToken" not in first_run
+    assert "show-bootstrap-token.ps1" not in first_run
+    assert "-ShowBootstrapToken" not in nsis
+    assert "one-time manager token" not in nsis.lower()
 
 
-def test_local_installer_packages_bootstrap_token_display_helper():
+def test_installer_bundle_does_not_package_the_legacy_bootstrap_token_helper():
     repository_root = Path(__file__).resolve().parents[3]
     bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
-    required_sources = (repository_root / "scripts" / "first-run-local-server.ps1").read_text(encoding="utf-8")
-    helper = (repository_root / "scripts" / "show-bootstrap-token.ps1").read_text(encoding="utf-8")
-    assert "'show-bootstrap-token.ps1'" in bundle
-    assert "scripts\\show-bootstrap-token.ps1" in required_sources
-    assert "VETMED_DATA_DIR" in helper
-    assert "$WaitForCopy" in helper
-    assert "Read-Host" in helper
+    first_run = _first_run_script()
+    assert "show-bootstrap-token.ps1" not in bundle
+    assert "show-bootstrap-token.ps1" not in first_run
 
 
-
-def test_clean_windows_first_run_requires_token_file_and_installed_display_helper():
+def test_clean_windows_first_run_does_not_create_a_bootstrap_activation_token():
     repository_root = Path(__file__).resolve().parents[3]
     script = (repository_root / "scripts" / "test-first-run-windows.ps1").read_text(encoding="utf-8")
-    assert "data\\bootstrap.token" in script
-    assert "scripts\\show-bootstrap-token.ps1" in script
-    assert "Fresh Local V1 first-run did not create the one-time administrator bootstrap token." in script
-    assert "Fresh Local V1 first-run did not install the administrator bootstrap-token display helper." in script
+    assert "bootstrap.token" in script
+    assert "must not create or retain a bootstrap activation token" in script
+    assert "Fresh host setup completed without a bootstrap token" in script
 
+
+def test_local_first_run_contract_has_no_token_handoff_after_setup():
+    first_run = _first_run_script()
+    assert "Stop-Transcript | Out-Null" in first_run
+    assert "show-bootstrap-token.ps1" not in first_run
+    assert "Read-Host" not in first_run.split("[READY] Vet med local server is installed and running.", 1)[1]
 
 
 def test_first_run_rebuilds_only_older_python_venv_before_installing_runtime_dependencies():
@@ -1114,7 +1115,7 @@ def test_windows_first_run_acceptance_log_read_failure_cannot_mask_original_erro
     repository_root = Path(__file__).resolve().parents[3]
     acceptance = (repository_root / "scripts" / "test-first-run-windows.ps1").read_text(encoding="utf-8")
     failure_start = acceptance.index("if ($setup.ExitCode -ne 0)")
-    failure_end = acceptance.index("$bootstrapTokenFile =", failure_start)
+    failure_end = acceptance.index("$clinicCaPath =", failure_start)
     failure_block = acceptance[failure_start:failure_end]
 
     assert "Get-Content -LiteralPath $log -Tail 120 -ErrorAction Stop" in failure_block

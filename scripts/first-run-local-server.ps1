@@ -5,7 +5,6 @@ param(
     [string]$PackageRoot,
     [string]$PostgresInstallRoot = (Join-Path $env:ProgramFiles 'VetMedPostgreSQL17'),
     [string]$PostgresInstallerPath = '',
-    [switch]$ShowBootstrapToken
 )
 
 $ErrorActionPreference = 'Stop'
@@ -227,8 +226,7 @@ $requiredSource = @(
     (Join-Path $PackageRoot 'scripts\renew-lan-server-certificate.ps1'),
     (Join-Path $PackageRoot 'scripts\assert-postgres17-install-safe.ps1'),
     (Join-Path $PackageRoot 'scripts\download-postgres17-installer.ps1'),
-    (Join-Path $PackageRoot 'scripts\download-python314-installer.ps1'),
-    (Join-Path $PackageRoot 'scripts\show-bootstrap-token.ps1')
+    (Join-Path $PackageRoot 'scripts\download-python314-installer.ps1')
 )
 foreach ($path in $requiredSource) {
     if (!(Test-Path -LiteralPath $path)) { throw "The installer is missing a required server component: $path" }
@@ -1058,16 +1056,10 @@ Write-Host "Database: PostgreSQL 17 on localhost:$PostgresPort"
 Write-Host 'Only this PC is configured as the clinic host. Other PCs must join this host, not create separate clinic databases.'
 if (!$backupDirectory) { Write-Warning 'No separate data drive was found. Automatic backup is disabled until a separate backup destination is configured.' }
 
-# The bootstrap token is a one-time secret. Stop the protected transcript before
-# displaying it so the token is never written to setup.log or ordinary logs.
+# The first administrator is created in the desktop app. The API only exposes
+# this flow to loopback callers and only while the users table is empty.
 Stop-Transcript | Out-Null
-if ($ShowBootstrapToken) {
-    $bootstrapTokenFile = Join-Path $DataRoot 'bootstrap.token'
-    if (Test-Path -LiteralPath $bootstrapTokenFile -PathType Leaf) {
-        $bootstrapTokenScript = Join-Path $ScriptsRoot 'show-bootstrap-token.ps1'
-        if (!(Test-Path -LiteralPath $bootstrapTokenScript -PathType Leaf)) {
-            throw 'The one-time manager token display helper is missing from the installed server scripts.'
-        }
+}
         Write-Host ''
         Write-Host '[VET MED] Copy the one-time manager token from this PowerShell window.' -ForegroundColor Yellow
         & $bootstrapTokenScript -WaitForCopy

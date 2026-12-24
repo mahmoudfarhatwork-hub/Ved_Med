@@ -16,8 +16,8 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 
 - FastAPI + SQLAlchemy + Alembic; PostgreSQL is mandatory in production mode. SQLite is development/test only.
 - Thirty-six application relational tables covering users, permissions, sessions, owners, pets, visits, vitals, diagnoses, prescriptions, vaccinations, diagnostic tests, procedures, anesthesia records/observations, hospitalization, follow-ups, attachments/photos, clinic identity, invoices/items/payments, expenses, the EGP cashbook, inventory items/receipts/batches/adjustments, supplier returns/lines/credit settlements, stock movements/dispenses and audit events.
-- Authentication is username + password only. There is no public self-registration, phone/email sign-in, phone OTP or Google sign-in. The first administrator is bootstrapped on loopback with a one-time token; the administrator provisions all staff accounts.
-- Initial administrator bootstrap restricted to loopback and protected by a one-time token.
+- Authentication is username + password only. There is no public self-registration, phone/email sign-in, phone OTP or Google sign-in. The first administrator is created once from the server computer over loopback, without an activation token; administrators provision all staff accounts.
+- Initial administrator bootstrap is restricted to loopback and guarded by an empty-users check plus a PostgreSQL transaction lock. User profiles can store email, phone, job title and department; email and phone are not sign-in identifiers.
 - Argon2id password hashing, hashed opaque bearer sessions, session expiry/logout/revocation, login throttling and admin password reset.
 - Per-user `module.action` permissions checked on the API. Finance is a separate protected module. Medical report fields are omitted unless the matching view permission is present.
 - Owner/pet create, search, view, update and archive routes. Owner, pet and staff profile photos support permission-checked upload, download and deletion. Photo upload validates decoded image bytes, enforces size/dimension limits, re-encodes to strip unnecessary metadata, stores SHA-256, and supports audited replacement/deletion.
@@ -122,7 +122,7 @@ Or after preparing `.venv`, run `scripts/run-tests.ps1`.
 1. Run `scripts/start-dev.ps1` in one PowerShell window. It starts a loopback-only API with a development SQLite database.
 2. Run `scripts/start-desktop-dev.ps1` in a second window.
 3. Open the local Vite URL shown in the terminal (normally `http://127.0.0.1:1420`).
-4. Use **إعداد المدير لأول مرة** and paste the one-time manager token displayed in the elevated PowerShell window after the installed local server becomes ready. If you need to display it again on the installed host, run `C:\\ProgramData\\VetMed\\scripts\\show-bootstrap-token.ps1` from an elevated PowerShell window. Development mode uses `apps/server/data/bootstrap.token` and the source-tree helper `scripts/show-bootstrap-token.ps1`.
+4. On the server computer, open the desktop app. When the database has no users, the first-manager form appears automatically. Create the account with full name, email, phone, job title, username and a strong password. This one-time setup is restricted to loopback; remote clinic PCs see only the normal login screen.
 5. This mode is only for development. Do not share the SQLite database with other PCs or use it for live clinic records.
 
 ## Prepare the local PostgreSQL server

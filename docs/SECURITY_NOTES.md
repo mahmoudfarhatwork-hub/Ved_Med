@@ -5,7 +5,7 @@
 - Windows client PCs call the local FastAPI service over HTTPS on the clinic LAN.
 - Only the server process connects to PostgreSQL. Port 5432 must remain loopback-only.
 - Internet access is not needed for ordinary clinic operation. Do not publish ports 5432 or 8765 on the public router.
-- The first-admin bootstrap endpoint accepts loopback requests only and consumes a one-time token.
+- First-admin setup status and creation are loopback-only. The API allows exactly one initial administrator while the users table is empty and serializes concurrent PostgreSQL requests with a transaction advisory lock. There is no shared or embedded activation code.
 
 ## Identity and sessions
 

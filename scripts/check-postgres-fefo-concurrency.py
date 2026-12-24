@@ -4,6 +4,8 @@ import asyncio
 import os
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -13,12 +15,19 @@ SERVER_SOURCE = Path(__file__).resolve().parents[1] / "apps" / "server"
 sys.path.insert(0, str(SERVER_SOURCE))
 
 import httpx2 as httpx
-from sqlalchemy import func, select, text
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.orm import sessionmaker
 
 from app.database import SessionLocal, engine
 from app.main import app
-from app.models import CashbookEntry, Invoice, InventoryBatch, InventoryDispense, Payment, StockMovement, SupplierCreditSettlement, SupplierReturn, User
-from app.security import hash_password
+from app.models import CashbookEntry, Invoice, InventoryBatch, InventoryDispense, LoginAttempt, Payment, StockMovement, SupplierCreditSettlement, SupplierReturn, User
+from app.security import (
+    acquire_login_throttle_locks,
+    hash_password,
+    login_throttled,
+    prune_login_attempts,
+    record_login_attempt,
+)
 
 
 def require(condition: bool, message: str) -> None:
@@ -32,6 +41,87 @@ def require_status(response: httpx.Response, expected: int, label: str) -> None:
             f"{label}: expected HTTP {expected}, received {response.status_code}: "
             f"{response.text[:1200]}"
         )
+
+
+def check_postgres_login_throttle_concurrency(database_url: str, username: str) -> None:
+    """Exercise the production PostgreSQL advisory locks with concurrent sessions."""
+    throttle_engine = create_engine(
+        database_url,
+        pool_pre_ping=True,
+        pool_size=32,
+        max_overflow=0,
+        connect_args={"options": "-c statement_timeout=60000"},
+    )
+    ThrottleSession = sessionmaker(
+        bind=throttle_engine,
+        autoflush=False,
+        autocommit=False,
+        expire_on_commit=False,
+    )
+
+    def race_logins(usernames: list[str], client_ip: str) -> list[int]:
+        barrier = Barrier(len(usernames), timeout=45)
+
+        def one_login(candidate_username: str) -> int:
+            with ThrottleSession() as db:
+                # Make the count-then-insert race reproducible: every worker is
+                # waiting here before any of them obtains the advisory locks.
+                barrier.wait()
+                acquire_login_throttle_locks(db, candidate_username, client_ip)
+                prune_login_attempts(db)
+                if login_throttled(db, candidate_username, client_ip):
+                    db.commit()
+                    return 429
+                record_login_attempt(db, candidate_username, client_ip, False)
+                db.commit()
+                return 401
+
+        with ThreadPoolExecutor(max_workers=len(usernames)) as executor:
+            return list(executor.map(one_login, usernames))
+
+    try:
+        account_ip = "192.0.2.81"
+        account_statuses = race_logins([username] * 24, account_ip)
+        require(
+            account_statuses.count(401) == 8 and account_statuses.count(429) == 16,
+            "Concurrent same-account logins must allow exactly eight failed attempts and block the rest; "
+            f"received HTTP outcomes {sorted(account_statuses)}.",
+        )
+        with ThrottleSession() as db:
+            account_rows = db.scalar(
+                select(func.count()).select_from(LoginAttempt).where(
+                    LoginAttempt.username == username,
+                    LoginAttempt.ip_address == account_ip,
+                )
+            ) or 0
+        require(
+            account_rows == 8,
+            f"Concurrent same-account attempts created {account_rows} rows instead of exactly eight.",
+        )
+
+        # Different usernames sharing one source IP must still serialize on the
+        # IP lock, enforcing the global per-IP cap even when account locks differ.
+        ip_only = "192.0.2.82"
+        distinct_usernames = [f"unknown-{uuid.uuid4().hex[:12]}-{index}" for index in range(30)]
+        ip_statuses = race_logins(distinct_usernames, ip_only)
+        require(
+            ip_statuses.count(401) == 25 and ip_statuses.count(429) == 5,
+            "Concurrent distinct-account logins from one IP must allow exactly 25 failures; "
+            f"received HTTP outcomes {sorted(ip_statuses)}.",
+        )
+        with ThrottleSession() as db:
+            ip_rows = db.scalar(
+                select(func.count()).select_from(LoginAttempt).where(
+                    LoginAttempt.ip_address == ip_only,
+                )
+            ) or 0
+        require(ip_rows == 25, f"Concurrent same-IP attempts created {ip_rows} rows instead of exactly 25.")
+
+        print("PostgreSQL 17 concurrent login throttling: PASS")
+        print("Account/IP invariant: 24 concurrent requests -> 8 failed rows + 16 HTTP 429 responses")
+        print("IP-wide invariant: 30 distinct usernames from one IP -> 25 failed rows + 5 HTTP 429 responses")
+    finally:
+        throttle_engine.dispose()
 
 
 async def main_async() -> None:
@@ -60,6 +150,7 @@ async def main_async() -> None:
         db.commit()
 
     async with app.router.lifespan_context(app):
+        await asyncio.to_thread(check_postgres_login_throttle_concurrency, database_url, username)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport,

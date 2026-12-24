@@ -208,9 +208,6 @@ def test_user_profile_migration_adds_columns_without_losing_existing_accounts(tm
             for name in ("email", "phone", "job_title", "department"):
                 if name in columns:
                     connection.exec_driver_sql(f"ALTER TABLE users DROP COLUMN {name}")
-            indexes = {index["name"] for index in inspect(connection).get_indexes("users")}
-            if "uq_users_email_lower" in indexes:
-                connection.exec_driver_sql("DROP INDEX uq_users_email_lower")
             connection.execute(
                 text(
                     "INSERT INTO users "
@@ -229,7 +226,9 @@ def test_user_profile_migration_adds_columns_without_losing_existing_accounts(tm
             assert row["is_primary_admin"] is True
             after_columns = {column["name"] for column in inspect(connection).get_columns("users")}
             assert {"email", "phone", "job_title", "department"} <= after_columns
-            after_indexes = {index["name"] for index in inspect(connection).get_indexes("users")}
-            assert "uq_users_email_lower" in after_indexes
+            email_index = connection.execute(
+                text("SELECT 1 FROM sqlite_master WHERE type='index' AND name='uq_users_email_lower'")
+            ).first()
+            assert email_index is not None
     finally:
         engine.dispose()

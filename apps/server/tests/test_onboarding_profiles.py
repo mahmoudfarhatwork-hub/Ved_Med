@@ -223,7 +223,7 @@ def test_user_profile_migration_adds_columns_without_losing_existing_accounts(tm
             assert row["username"] == "legacy-manager"
             assert row["full_name"] == "Legacy Manager"
             assert row["password_hash"] == "existing-hash"
-            assert row["is_primary_admin"] is True
+            assert bool(row["is_primary_admin"]) is True
             after_columns = {column["name"] for column in inspect(connection).get_columns("users")}
             assert {"email", "phone", "job_title", "department"} <= after_columns
             email_index = connection.execute(

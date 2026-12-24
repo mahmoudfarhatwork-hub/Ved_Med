@@ -694,7 +694,7 @@ def test_first_run_script_is_single_complete_local_only_powershell_program():
     # First-admin provisioning now happens locally inside the desktop app.
     # The setup script must finish without emitting or handing off activation secrets.
     assert "Stop-Transcript | Out-Null" in script
-    assert script.rstrip().endswith("}")
+    assert script.rstrip().endswith("Stop-Transcript | Out-Null")
     assert script.count("function New-Secret") == 1
     assert script.count("[READY] Vet med local server is installed and running.") == 1
     assert "VETMED_SYNC_" not in script

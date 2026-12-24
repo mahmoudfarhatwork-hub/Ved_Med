@@ -71,10 +71,10 @@ def check_postgres_login_throttle_concurrency(database_url: str, username: str) 
                 prune_login_attempts(db)
                 if login_throttled(db, candidate_username, client_ip):
                     db.commit()
-                    return 429
+                    return "blocked"
                 record_login_attempt(db, candidate_username, client_ip, False)
                 db.commit()
-                return 401
+                return "recorded"
 
         with ThreadPoolExecutor(max_workers=len(usernames)) as executor:
             return list(executor.map(one_login, usernames))
@@ -83,9 +83,9 @@ def check_postgres_login_throttle_concurrency(database_url: str, username: str) 
         account_ip = "192.0.2.81"
         account_statuses = race_logins([username] * 24, account_ip)
         require(
-            account_statuses.count(401) == 8 and account_statuses.count(429) == 16,
-            "Concurrent same-account logins must allow exactly eight failed attempts and block the rest; "
-            f"received HTTP outcomes {sorted(account_statuses)}.",
+            account_statuses.count("recorded") == 8 and account_statuses.count("blocked") == 16,
+            "Concurrent same-account checks must record exactly eight failed attempts and block the rest; "
+            f"received outcomes {sorted(account_statuses)}.",
         )
         with ThrottleSession() as db:
             account_rows = db.scalar(
@@ -105,9 +105,9 @@ def check_postgres_login_throttle_concurrency(database_url: str, username: str) 
         distinct_usernames = [f"unknown-{uuid.uuid4().hex[:12]}-{index}" for index in range(30)]
         ip_statuses = race_logins(distinct_usernames, ip_only)
         require(
-            ip_statuses.count(401) == 25 and ip_statuses.count(429) == 5,
-            "Concurrent distinct-account logins from one IP must allow exactly 25 failures; "
-            f"received HTTP outcomes {sorted(ip_statuses)}.",
+            ip_statuses.count("recorded") == 25 and ip_statuses.count("blocked") == 5,
+            "Concurrent distinct-account checks from one IP must record exactly 25 failures; "
+            f"received outcomes {sorted(ip_statuses)}.",
         )
         with ThrottleSession() as db:
             ip_rows = db.scalar(
@@ -117,9 +117,9 @@ def check_postgres_login_throttle_concurrency(database_url: str, username: str) 
             ) or 0
         require(ip_rows == 25, f"Concurrent same-IP attempts created {ip_rows} rows instead of exactly 25.")
 
-        print("PostgreSQL 17 concurrent login throttling: PASS")
-        print("Account/IP invariant: 24 concurrent requests -> 8 failed rows + 16 HTTP 429 responses")
-        print("IP-wide invariant: 30 distinct usernames from one IP -> 25 failed rows + 5 HTTP 429 responses")
+        print("PostgreSQL 17 concurrent advisory-lock throttling checks: PASS")
+        print("Account/IP invariant: 24 concurrent failed checks -> 8 recorded rows + 16 blocked checks")
+        print("IP-wide invariant: 30 distinct usernames from one IP -> 25 recorded rows + 5 blocked checks")
     finally:
         throttle_engine.dispose()
 

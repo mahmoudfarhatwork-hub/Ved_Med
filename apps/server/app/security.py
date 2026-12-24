@@ -111,6 +111,7 @@ def require_permission(permission_key: str):
 
 
 LOGIN_ATTEMPT_WINDOW = timedelta(minutes=15)
+LOGIN_ATTEMPT_CLEANUP_BATCH_SIZE = 500
 
 
 def acquire_login_throttle_locks(db: Session, username: str, ip: str) -> None:
@@ -138,11 +139,23 @@ def acquire_login_throttle_locks(db: Session, username: str, ip: str) -> None:
         db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": lock_key})
 
 
-def prune_login_attempts(db: Session, now: datetime | None = None) -> int:
-    """Delete expired throttle rows so the login history cannot grow forever."""
+def prune_login_attempts(
+    db: Session,
+    now: datetime | None = None,
+    batch_size: int = LOGIN_ATTEMPT_CLEANUP_BATCH_SIZE,
+) -> int:
+    """Delete a bounded batch of expired throttle rows on each login."""
+    if batch_size < 1:
+        return 0
     cutoff = (now or datetime.now(timezone.utc)) - LOGIN_ATTEMPT_WINDOW
-    result = db.execute(delete(LoginAttempt).where(LoginAttempt.attempted_at < cutoff))
-    return int(result.rowcount or 0)
+    expired_ids = (
+        select(LoginAttempt.id)
+        .where(LoginAttempt.attempted_at < cutoff)
+        .order_by(LoginAttempt.attempted_at, LoginAttempt.id)
+        .limit(batch_size)
+    )
+    result = db.execute(delete(LoginAttempt).where(LoginAttempt.id.in_(expired_ids)))
+    return max(int(result.rowcount or 0), 0)
 
 
 def record_login_attempt(db: Session, username: str, ip: str, succeeded: bool) -> None:

@@ -1059,4 +1059,3 @@ if (!$backupDirectory) { Write-Warning 'No separate data drive was found. Automa
 # The first administrator is created in the desktop app. The API only exposes
 # this flow to loopback callers and only while the users table is empty.
 Stop-Transcript | Out-Null
-}

@@ -132,6 +132,58 @@ def test_expired_login_attempts_are_pruned_on_the_next_login(client):
 
 
 
+
+def test_expired_login_attempt_cleanup_is_bounded(client):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import func, select
+
+    from app.models import LoginAttempt
+    from app.security import prune_login_attempts
+
+    factory = client.app.state.test_session_factory
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(minutes=15)
+    address = "192.0.2.79"
+    with factory() as db:
+        db.add_all([
+            LoginAttempt(
+                username=f"expired-{index}",
+                ip_address=address,
+                succeeded=False,
+                attempted_at=now - timedelta(minutes=16, seconds=index),
+            )
+            for index in range(501)
+        ])
+        db.add(LoginAttempt(
+            username="still-active",
+            ip_address=address,
+            succeeded=False,
+            attempted_at=now - timedelta(minutes=14),
+        ))
+        db.commit()
+
+        removed = prune_login_attempts(db, now=now)
+        db.commit()
+
+    with factory() as db:
+        stale_remaining = db.scalar(
+            select(func.count()).select_from(LoginAttempt).where(
+                LoginAttempt.ip_address == address,
+                LoginAttempt.attempted_at < cutoff,
+            )
+        ) or 0
+        active_remaining = db.scalar(
+            select(func.count()).select_from(LoginAttempt).where(
+                LoginAttempt.ip_address == address,
+                LoginAttempt.attempted_at >= cutoff,
+            )
+        ) or 0
+
+    assert removed == 500
+    assert stale_remaining == 1
+    assert active_remaining == 1
+
 def test_postgres_login_throttle_locks_are_stable_and_cover_account_and_ip():
     from app.security import acquire_login_throttle_locks
 

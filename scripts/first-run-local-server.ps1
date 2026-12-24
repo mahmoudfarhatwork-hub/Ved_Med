@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$PackageRoot,
     [string]$PostgresInstallRoot = (Join-Path $env:ProgramFiles 'VetMedPostgreSQL17'),
-    [string]$PostgresInstallerPath = '',
+    [string]$PostgresInstallerPath = ''
 )
 
 $ErrorActionPreference = 'Stop'

@@ -59,10 +59,10 @@ def check_postgres_login_throttle_concurrency(database_url: str, username: str) 
         expire_on_commit=False,
     )
 
-    def race_logins(usernames: list[str], client_ip: str) -> list[int]:
+    def race_logins(usernames: list[str], client_ip: str) -> list[str]:
         barrier = Barrier(len(usernames), timeout=45)
 
-        def one_login(candidate_username: str) -> int:
+        def one_login(candidate_username: str) -> str:
             with ThrottleSession() as db:
                 # Make the count-then-insert race reproducible: every worker is
                 # waiting here before any of them obtains the advisory locks.

@@ -87,6 +87,23 @@ async def lifespan(application: FastAPI):
                 connection.exec_driver_sql(
                     "ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE"
                 )
+            # Existing local SQLite installs are upgraded additively as well;
+            # create_all() does not add columns to tables that already exist.
+            profile_columns = {
+                "email": "VARCHAR(160)",
+                "phone": "VARCHAR(32)",
+                "job_title": "VARCHAR(120)",
+                "department": "VARCHAR(120)",
+            }
+            for column_name, column_type in profile_columns.items():
+                if column_name not in user_columns:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE users ADD COLUMN {column_name} {column_type}"
+                    )
+            connection.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower "
+                "ON users (lower(email)) WHERE email IS NOT NULL"
+            )
             connection.exec_driver_sql(
                 "UPDATE users SET is_primary_admin = TRUE "
                 "WHERE id = ("

@@ -193,6 +193,8 @@ def test_user_profile_migration_adds_columns_without_losing_existing_accounts(tm
     server_root = Path(__file__).resolve().parents[1]
     database_url = f"sqlite:///{tmp_path / 'profile-migration.db'}"
     monkeypatch.setattr(app_config, "DATABASE_URL", database_url)
+    monkeypatch.setenv("VETMED_DATABASE_URL", database_url)
+    monkeypatch.setenv("VETMED_MIGRATION_DATABASE_URL", database_url)
     cfg = Config(str(server_root / "alembic.ini"))
     cfg.set_main_option("script_location", str(server_root / "migrations"))
     cfg.set_main_option("prepend_sys_path", str(server_root))

@@ -1060,10 +1060,3 @@ if (!$backupDirectory) { Write-Warning 'No separate data drive was found. Automa
 # this flow to loopback callers and only while the users table is empty.
 Stop-Transcript | Out-Null
 }
-        Write-Host ''
-        Write-Host '[VET MED] Copy the one-time manager token from this PowerShell window.' -ForegroundColor Yellow
-        & $bootstrapTokenScript -WaitForCopy
-    } else {
-        Write-Host '[INFO] The one-time manager token has already been consumed. Use the existing manager login.' -ForegroundColor Cyan
-    }
-}

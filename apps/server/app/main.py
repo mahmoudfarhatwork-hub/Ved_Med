@@ -56,8 +56,9 @@ from .schemas import (
 )
 from .schema_guard import assert_database_schema_current, assert_runtime_role_is_restricted
 from .security import (
-    get_current_user, hash_password, issue_session, login_throttled, prune_login_attempts,
-    record_login_attempt, require_permission, token_digest, verify_password, _utc_datetime,
+    acquire_login_throttle_locks, get_current_user, hash_password, issue_session,
+    login_throttled, prune_login_attempts, record_login_attempt, require_permission,
+    token_digest, verify_password, _utc_datetime,
 )
 from .request_limits import UploadBodyLimitMiddleware
 from .models import utcnow
@@ -609,15 +610,19 @@ def bootstrap(payload: BootstrapIn, request: Request, db: Session = Depends(get_
 def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
     _, ip = request_context(request)
     username = payload.username.strip()
+    # Serialize the account/IP throttle check before pruning or counting. PostgreSQL
+    # uses transaction advisory locks; SQLite's local database path is single-writer.
+    acquire_login_throttle_locks(db, username, ip)
     prune_login_attempts(db)
     if login_throttled(db, username, ip):
-        record_login_attempt(db, username, ip, False)
+        # A blocked request must not create another attempt row; otherwise repeated
+        # 429s can grow the throttle table without limit.
         db.commit()
         raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
     user = db.scalar(select(User).where(func.lower(User.username) == username.lower()).with_for_update().execution_options(populate_existing=True))
     ok = bool(user and user.is_active and verify_password(user.password_hash, payload.password))
-    record_login_attempt(db, username, ip, ok)
     if not ok:
+        record_login_attempt(db, username, ip, False)
         if user:
             log_event(db, request, user, "LOGIN_FAILED", "user", user.id)
         db.commit()
@@ -3379,15 +3384,16 @@ def _validate_profile_image(file: UploadFile, content: bytes) -> tuple[str, str,
         raise HTTPException(415, "Image content type does not match extension")
     try:
         from PIL import Image, ImageOps
+        expected_format = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}[suffix]
         with Image.open(BytesIO(content)) as probe:
             detected = probe.format
+            # Reject unsupported image formats from the header before verify() or transforms.
+            if detected != expected_format:
+                raise HTTPException(415, "Image bytes do not match the selected format")
             width, height = probe.size
             if width < 1 or height < 1 or width * height > 30_000_000:
                 raise HTTPException(413, "Image dimensions are too large")
             probe.verify()
-        expected_format = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}[suffix]
-        if detected != expected_format:
-            raise HTTPException(415, "Image bytes do not match the selected format")
         with Image.open(BytesIO(content)) as source:
             image = ImageOps.exif_transpose(source)
             if expected_format == "JPEG":

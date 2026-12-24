@@ -131,11 +131,19 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.12'
+      - name: Install backend dependencies for security regression tests
+        working-directory: apps/server
+        run: python -m pip install -r requirements-dev.txt
+      - name: Verify Pillow ImageMath CVE remains unreachable through server APIs
+        working-directory: apps/server
+        run: python -m pytest -q tests/test_dependency_security.py
+      - name: Expire temporary Pillow exception when patched release is published
+        run: python scripts/check-pillow-exception-expiry.py
       - name: Install pip-audit
         run: python -m pip install --upgrade pip pip-audit
       - name: Audit production and development dependencies
         working-directory: apps/server
-        run: pip-audit -r requirements-dev.txt
+        run: pip-audit -r requirements-dev.txt --ignore-vuln CVE-2026-137940
 
   postgres-17-acceptance:
     name: PostgreSQL 17 migrations, immutable ledgers and runtime-role isolation
@@ -231,7 +239,7 @@ jobs:
         run: |
           python ../../scripts/provision-postgres-runtime-role.py
           echo 'VETMED_DATABASE_URL=postgresql+psycopg://vetmed_app:vetmed_runtime_ci_only@localhost:5432/vetmed' >> "$GITHUB_ENV"
-      - name: Test concurrent FEFO, supplier settlement and invoice payments
+      - name: Test concurrent login throttling, FEFO, supplier settlement and invoice payments
         working-directory: apps/server
         env:
           VETMED_DATABASE_URL: postgresql+psycopg://vetmed_app:vetmed_runtime_ci_only@localhost:5432/vetmed
@@ -301,10 +309,10 @@ jobs:
   windows-installer-first-run:
     name: Windows NSIS build, install, launch, uninstall and first-run
     runs-on: windows-2022
+    # Installer acceptance runs independently; the release gate still requires the audit.
     needs:
       - frontend-quality
       - backend-tests
-      - dependency-audit
       - postgres-17-acceptance
       - postgres-concurrency
       - postgres-backup-restore

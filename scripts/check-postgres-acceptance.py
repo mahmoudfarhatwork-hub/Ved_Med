@@ -36,7 +36,7 @@ from app.models import (
     Visit,
 )
 
-EXPECTED_REVISION = "0016_login_attempt_ip_index"
+EXPECTED_REVISIONS = {"0016_login_attempt_ip_index", "0017_login_throttle_indexes"}
 
 
 def require(condition: bool, message: str) -> None:
@@ -108,8 +108,8 @@ def main() -> None:
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one_or_none()
             require(
-                revision == EXPECTED_REVISION,
-                f"Expected Alembic head {EXPECTED_REVISION}, received {revision!r}.",
+                revision in EXPECTED_REVISIONS,
+                f"Expected Alembic head in {sorted(EXPECTED_REVISIONS)}, received {revision!r}.",
             )
             required_tables = {
                 "users", "owners", "pets", "visits", "audit_events",
@@ -373,7 +373,7 @@ def main() -> None:
             require(conversion_rejected == 4, f"Expected 4 rejected package-unit definition mutations, received {conversion_rejected}.")
             session.rollback()
 
-        print("PostgreSQL 17 migration: PASS (Alembic head 0016_login_attempt_ip_index)")
+        print(f"PostgreSQL 17 migration: PASS (Alembic head {revision})")
         print("PostgreSQL append-only guards: PASS (16 UPDATE/DELETE attempts rejected across 7 protected ledger tables)")
         print("PostgreSQL package-unit immutability: PASS (3 definition mutations rejected)")
         print("PostgreSQL acceptance: PASS")

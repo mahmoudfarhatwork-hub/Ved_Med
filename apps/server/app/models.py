@@ -68,6 +68,17 @@ class LoginAttempt(Base):
     attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+# Composite indexes match the failed-login throttle queries. They are also
+# declared in migration 0017 for databases created before these ORM changes.
+Index("ix_login_attempts_ip_attempted_at", LoginAttempt.ip_address, LoginAttempt.attempted_at)
+Index(
+    "ix_login_attempts_username_ip_attempted_at",
+    LoginAttempt.username,
+    LoginAttempt.ip_address,
+    LoginAttempt.attempted_at,
+)
+
+
 class Owner(Base):
     __tablename__ = "owners"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

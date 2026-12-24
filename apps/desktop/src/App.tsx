@@ -106,7 +106,6 @@ export default function App() {
       setShowPetForm(false);
       setShowPetEdit(false);
       setShowVisitForm(false);
-      setShowBootstrap(false);
       setShowPasswordChange(false);
       setBusy(false);
       setError('انتهت صلاحية الجلسة أو تم إلغاؤها. سجّل الدخول مرة أخرى.');

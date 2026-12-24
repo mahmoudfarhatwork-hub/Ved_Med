@@ -27,4 +27,6 @@ These controls make the specific ImageMath operation described by this advisory 
 
 The Python dependency audit ignores **only** CVE-2026-137940, and only after running the regression tests above. All other vulnerabilities remain fatal to the audit job and V1 release gate. The exception must be removed when an official Pillow release containing the upstream fix is available and verified by the dependency audit and the image-upload tests.
 
+The CI handling section uses a strict expiry guard against official PyPI metadata: once Pillow 13.1.0 or newer is published, CI fails until the team reviews the upstream fix, upgrades Pillow, and removes this exact ignore. A PyPI release is a review trigger, not automatic proof that the patch is correct.
+
 Do not broaden the ignore to all Pillow findings, all CVEs, or the entire dependency audit.

@@ -131,11 +131,17 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.12'
+      - name: Install backend dependencies for security regression tests
+        working-directory: apps/server
+        run: python -m pip install -r requirements-dev.txt
+      - name: Verify Pillow ImageMath CVE remains unreachable through server APIs
+        working-directory: apps/server
+        run: python -m pytest -q tests/test_dependency_security.py
       - name: Install pip-audit
         run: python -m pip install --upgrade pip pip-audit
       - name: Audit production and development dependencies
         working-directory: apps/server
-        run: pip-audit -r requirements-dev.txt
+        run: pip-audit -r requirements-dev.txt --ignore-vuln CVE-2026-137940
 
   postgres-17-acceptance:
     name: PostgreSQL 17 migrations, immutable ledgers and runtime-role isolation

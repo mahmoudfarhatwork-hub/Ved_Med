@@ -3384,15 +3384,16 @@ def _validate_profile_image(file: UploadFile, content: bytes) -> tuple[str, str,
         raise HTTPException(415, "Image content type does not match extension")
     try:
         from PIL import Image, ImageOps
+        expected_format = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}[suffix]
         with Image.open(BytesIO(content)) as probe:
             detected = probe.format
+            # Reject unsupported image formats from the header before verify() or transforms.
+            if detected != expected_format:
+                raise HTTPException(415, "Image bytes do not match the selected format")
             width, height = probe.size
             if width < 1 or height < 1 or width * height > 30_000_000:
                 raise HTTPException(413, "Image dimensions are too large")
             probe.verify()
-        expected_format = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}[suffix]
-        if detected != expected_format:
-            raise HTTPException(415, "Image bytes do not match the selected format")
         with Image.open(BytesIO(content)) as source:
             image = ImageOps.exif_transpose(source)
             if expected_format == "JPEG":

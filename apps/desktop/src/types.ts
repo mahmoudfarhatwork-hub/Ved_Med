@@ -6,6 +6,10 @@ export type User = {
   id: number;
   username: string;
   full_name: string;
+  email?: string | null;
+  phone?: string | null;
+  job_title?: string | null;
+  department?: string | null;
   is_admin: boolean;
   is_primary_admin: boolean;
   must_change_password: boolean;

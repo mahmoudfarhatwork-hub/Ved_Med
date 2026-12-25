@@ -39,10 +39,32 @@ class BackupPassphraseIn(BaseModel):
 
 
 class BootstrapIn(BaseModel):
-    token: str
     username: str = Field(min_length=3, max_length=80)
     full_name: str = Field(min_length=2, max_length=160)
+    email: str = Field(min_length=5, max_length=160)
+    phone: str = Field(min_length=5, max_length=32)
+    job_title: str = Field(min_length=2, max_length=120)
+    department: str | None = Field(default=None, max_length=120)
     password: str = Field(min_length=12, max_length=256)
+
+    @field_validator("username", "full_name", "phone", "job_title", mode="before")
+    @classmethod
+    def strip_bootstrap_identity(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("email")
+    @classmethod
+    def validate_bootstrap_email(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not _is_valid_email_shape(value):
+            raise ValueError("Invalid email address")
+        return value
+
+    @field_validator("department")
+    @classmethod
+    def normalize_bootstrap_department(cls, value: str | None) -> str | None:
+        value = value.strip() if value else None
+        return value or None
 
 
 class DiagnosticTestIn(BaseModel):
@@ -274,6 +296,10 @@ class UserOut(ORMModel):
     id: int
     username: str
     full_name: str
+    email: str | None = None
+    phone: str | None = None
+    job_title: str | None = None
+    department: str | None = None
     is_admin: bool
     is_primary_admin: bool
     must_change_password: bool
@@ -284,8 +310,28 @@ class UserOut(ORMModel):
 class UserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=80)
     full_name: str = Field(min_length=2, max_length=160)
+    email: str | None = Field(default=None, max_length=160)
+    phone: str | None = Field(default=None, max_length=32)
+    job_title: str | None = Field(default=None, max_length=120)
+    department: str | None = Field(default=None, max_length=120)
     password: str = Field(min_length=12, max_length=256)
     is_admin: bool = False
+
+    @field_validator("email")
+    @classmethod
+    def validate_user_email(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        value = value.strip().lower()
+        if not _is_valid_email_shape(value):
+            raise ValueError("Invalid email address")
+        return value
+
+    @field_validator("phone", "job_title", "department")
+    @classmethod
+    def normalize_optional_user_details(cls, value: str | None) -> str | None:
+        value = value.strip() if value else None
+        return value or None
 
 
 class PermissionIn(BaseModel):

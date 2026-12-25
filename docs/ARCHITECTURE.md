@@ -143,3 +143,10 @@ flowchart TB
 Buttons that mutate medical or financial data are rendered only when the current account has the matching create/edit/delete/print permission; the API repeats the permission check. The patient timeline only displays event families the caller may view. Audit-chain verification is an explicit action and its result is shown to the authorized operator.
 
 The following operational tools are still script-led rather than in-app buttons: Windows server deployment, USB backup, backup verification and destructive restore. They require a real Windows/PostgreSQL recovery drill before production acceptance.
+
+
+## 8. LAN server discovery and pairing
+
+The production API advertises its clinic endpoint on UDP/8766 over the active Windows Private LAN. The installer probes each eligible Private IPv4 subnet before offering to create a new server. If one existing clinic is found, the installer builds a temporary join package and runs the existing certificate-pinning flow. If multiple independent clinics answer, setup stops instead of guessing. If no server answers, the installer asks the operator to confirm first-server setup or use the legacy manual join package.
+
+The discovery response is nonce-bound and contains only the public clinic root CA certificate, its SHA-256 fingerprint, the fixed clinic hostname and API port. It never contains credentials, sessions, database details or private signing keys. The client must compare the CA verification code with the code shown on the server before trusting it. Windows Firewall limits discovery to UDP/8766 on Private profiles and the local subnet; PostgreSQL remains loopback-only.

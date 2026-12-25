@@ -24,6 +24,7 @@ from sqlalchemy import and_, case, func, inspect, or_, select, text as sql_text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from .database import SessionLocal
+from .discovery import start_clinic_discovery_listener
 
 from .audit import append_audit, verify_audit_chain
 from .backup_tool import (
@@ -36,7 +37,7 @@ from .backup_tool import (
     sha256 as backup_sha256,
 )
 from .config import (
-    APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
+    APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
 )
 from .database import Base, SQLITE_VISIT_ANESTHESIA_GUARD, engine, get_db
@@ -61,6 +62,7 @@ from .security import (
     token_digest, verify_password, _utc_datetime,
 )
 from .request_limits import UploadBodyLimitMiddleware
+from .server_migration_api import router as server_migration_router
 from .models import utcnow
 
 @asynccontextmanager
@@ -87,6 +89,23 @@ async def lifespan(application: FastAPI):
                 connection.exec_driver_sql(
                     "ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE"
                 )
+            # Existing local SQLite installs are upgraded additively as well;
+            # create_all() does not add columns to tables that already exist.
+            profile_columns = {
+                "email": "VARCHAR(160)",
+                "phone": "VARCHAR(32)",
+                "job_title": "VARCHAR(120)",
+                "department": "VARCHAR(120)",
+            }
+            for column_name, column_type in profile_columns.items():
+                if column_name not in user_columns:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE users ADD COLUMN {column_name} {column_type}"
+                    )
+            connection.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower "
+                "ON users (lower(email)) WHERE email IS NOT NULL"
+            )
             connection.exec_driver_sql(
                 "UPDATE users SET is_primary_admin = TRUE "
                 "WHERE id = ("
@@ -152,15 +171,16 @@ async def lifespan(application: FastAPI):
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS stock_movements_no_delete BEFORE DELETE ON stock_movements BEGIN SELECT RAISE(ABORT, 'stock_movements are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_update BEFORE UPDATE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_delete BEFORE DELETE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
-    if not BOOTSTRAP_TOKEN_FILE.exists():
-        token = secrets.token_urlsafe(36)
-        BOOTSTRAP_TOKEN_FILE.write_text(token, encoding="utf-8")
-        try:
-            BOOTSTRAP_TOKEN_FILE.chmod(0o600)
-        except OSError:
-            pass
-        print(f"Vet med one-time bootstrap token saved to: {BOOTSTRAP_TOKEN_FILE}")
-    yield
+    discovery_transport = None
+    if APP_ENV == "production" and os.environ.get("VETMED_DISCOVERY_ENABLED", "true").strip().lower() not in {"0", "false", "no"}:
+        discovery_transport = await start_clinic_discovery_listener(
+            Path(__file__).resolve().parents[1] / "certs" / "vetmed-root-ca.crt.pem"
+        )
+    try:
+        yield
+    finally:
+        if discovery_transport is not None:
+            discovery_transport.close()
 
 
 app = FastAPI(
@@ -169,13 +189,14 @@ app = FastAPI(
     redoc_url=None if APP_ENV == "production" else "/redoc",
     openapi_url=None if APP_ENV == "production" else "/openapi.json",
 )
+app.include_router(server_migration_router)
 app.add_middleware(UploadBodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "X-Device-ID", "X-Bootstrap-Token"],
+    allow_headers=["Authorization", "Content-Type", "X-Device-ID"],
 )
 
 
@@ -579,30 +600,52 @@ def update_clinic_info(
     return _clinic_profile_payload(db)
 
 
+def _bootstrap_request_is_loopback(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    # "testclient" is accepted only by the in-process ASGI test harness.
+    return host in {"127.0.0.1", "::1", "testclient"}
+
+
+@app.get("/api/bootstrap/status")
+def bootstrap_status(request: Request, db: Session = Depends(get_db)):
+    # Do not disclose setup state to remote LAN clients.
+    if not _bootstrap_request_is_loopback(request):
+        return {"available": False}
+    return {"available": db.scalar(select(User.id).limit(1)) is None}
+
+
 @app.post("/api/bootstrap", response_model=UserOut)
 def bootstrap(payload: BootstrapIn, request: Request, db: Session = Depends(get_db)):
-    host = request.client.host if request.client else ""
-    if host not in {"127.0.0.1", "::1", "testclient"}:
-        raise HTTPException(403, "Bootstrap is restricted to loopback")
-    # Serialize the one-time bootstrap check on PostgreSQL so two local setup
-    # attempts cannot race and create two initial administrators.
+    if not _bootstrap_request_is_loopback(request):
+        raise HTTPException(403, "Initial administrator setup is restricted to the server computer")
+    # Serialize first-admin creation on PostgreSQL so concurrent local attempts
+    # cannot race and create multiple administrators.
     if db.get_bind().dialect.name == "postgresql":
         db.execute(sql_text("SELECT pg_advisory_xact_lock(812734892)"))
     if db.scalar(select(func.count()).select_from(User)):
         raise HTTPException(409, "Initial administrator already exists")
-    try:
-        expected = BOOTSTRAP_TOKEN_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
-        raise HTTPException(503, "Bootstrap token unavailable")
-    if not secrets.compare_digest(payload.token, expected):
-        raise HTTPException(403, "Invalid bootstrap token")
-    user = User(username=payload.username.strip(), full_name=payload.full_name.strip(), password_hash=hash_password(payload.password), is_admin=True, is_primary_admin=True, must_change_password=False)
+    normalized_email = payload.email.strip().lower()
+    if db.scalar(select(User.id).where(func.lower(User.email) == normalized_email)):
+        raise HTTPException(409, "Email address already exists")
+    user = User(
+        username=payload.username.strip(),
+        full_name=payload.full_name.strip(),
+        email=normalized_email,
+        phone=payload.phone.strip(),
+        job_title=payload.job_title.strip(),
+        department=payload.department.strip() if payload.department else None,
+        password_hash=hash_password(payload.password),
+        is_admin=True,
+        is_primary_admin=True,
+        must_change_password=False,
+    )
     db.add(user)
     db.flush()
-    log_event(db, request, user, "BOOTSTRAP_ADMIN", "user", user.id, new_value={"username": user.username})
+    log_event(
+        db, request, user, "BOOTSTRAP_ADMIN", "user", user.id,
+        new_value={"username": user.username, "email": user.email},
+    )
     db.commit()
-    # Delete the token only after the administrator transaction has committed.
-    BOOTSTRAP_TOKEN_FILE.unlink(missing_ok=True)
     return user
 
 
@@ -720,9 +763,17 @@ def create_user(payload: UserCreate, request: Request, user: User = Depends(requ
         raise HTTPException(403, "Only an administrator can create staff accounts")
     if db.scalar(select(User).where(func.lower(User.username) == payload.username.lower())):
         raise HTTPException(409, "Username already exists")
+    if payload.email and db.scalar(select(User.id).where(func.lower(User.email) == payload.email)):
+        raise HTTPException(409, "Email address already exists")
     created = User(
-        username=payload.username.strip(), full_name=payload.full_name.strip(),
-        password_hash=hash_password(payload.password), is_admin=payload.is_admin,
+        username=payload.username.strip(),
+        full_name=payload.full_name.strip(),
+        email=payload.email,
+        phone=payload.phone,
+        job_title=payload.job_title,
+        department=payload.department,
+        password_hash=hash_password(payload.password),
+        is_admin=payload.is_admin,
         must_change_password=True,
     )
     db.add(created)

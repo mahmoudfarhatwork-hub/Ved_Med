@@ -691,11 +691,10 @@ def test_local_first_run_acceptance_compares_database_to_bundled_alembic_head():
 
 def test_first_run_script_is_single_complete_local_only_powershell_program():
     script = _first_run_script()
-    # The setup transcript is intentionally stopped before the one-time
-    # manager token is displayed; the remainder of the script closes its
-    # guarded PowerShell control flow after that handoff.
+    # First-admin provisioning now happens locally inside the desktop app.
+    # The setup script must finish without emitting or handing off activation secrets.
     assert "Stop-Transcript | Out-Null" in script
-    assert script.rstrip().endswith("}")
+    assert script.rstrip().endswith("Stop-Transcript | Out-Null")
     assert script.count("function New-Secret") == 1
     assert script.count("[READY] Vet med local server is installed and running.") == 1
     assert "VETMED_SYNC_" not in script
@@ -969,48 +968,50 @@ def test_installed_backup_ui_uses_programdata_scripts_and_not_project_directory_
 
 
 
-def test_first_run_displays_one_time_manager_token_only_after_stopping_setup_transcript():
+def test_first_admin_setup_is_tokenless_and_loopback_only():
     repository_root = Path(__file__).resolve().parents[3]
-    first_run = (repository_root / "scripts" / "first-run-local-server.ps1").read_text(encoding="utf-8")
-    token_helper = (repository_root / "scripts" / "show-bootstrap-token.ps1").read_text(encoding="utf-8")
-    bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
-    nsis = (repository_root / "apps" / "desktop" / "src-tauri" / "windows" / "installer-hooks.nsh").read_text(encoding="utf-8")
+    api = (repository_root / "apps" / "server" / "app" / "main.py").read_text(encoding="utf-8")
+    schemas = (repository_root / "apps" / "server" / "app" / "schemas.py").read_text(encoding="utf-8")
     login_ui = (repository_root / "apps" / "desktop" / "src" / "App.tsx").read_text(encoding="utf-8")
+    first_run = _first_run_script()
+    nsis = (repository_root / "apps" / "desktop" / "src-tauri" / "windows" / "installer-hooks.nsh").read_text(encoding="utf-8")
 
-    assert "[switch]$ShowBootstrapToken" in first_run
-    assert "show-bootstrap-token.ps1" in first_run
-    assert "'show-bootstrap-token.ps1'" in bundle
-    assert "-ShowBootstrapToken" in nsis
-    assert "-WaitForCopy" in first_run
-    assert "[switch]$WaitForCopy" in token_helper
-    assert "Read-Host" in token_helper
-    assert "Stop-Transcript | Out-Null" in first_run
-    assert first_run.index("Stop-Transcript | Out-Null", first_run.index("[READY]")) < first_run.index("& $bootstrapTokenScript -WaitForCopy")
-    assert "C:\\ProgramData\\VetMed\\scripts\\show-bootstrap-token.ps1" in login_ui
-    assert "The one-time manager token has already been consumed" in first_run
+    bootstrap_schema = schemas.split("class BootstrapIn", 1)[1].split("\n\nclass ", 1)[0]
+    assert '"/api/bootstrap/status"' in api
+    assert '"/api/bootstrap"' in api
+    assert "Initial administrator setup is restricted to the server computer" in api
+    assert "BOOTSTRAP_TOKEN_FILE" not in api
+    assert "token: str" not in bootstrap_schema
+    assert "رمز الإعداد الأولي" not in login_ui
+    assert "api.bootstrapStatus()" in login_ui
+    assert "email" in login_ui and "phone" in login_ui
+    assert "ShowBootstrapToken" not in first_run
+    assert "show-bootstrap-token.ps1" not in first_run
+    assert "-ShowBootstrapToken" not in nsis
+    assert "one-time manager token" not in nsis.lower()
 
 
-def test_local_installer_packages_bootstrap_token_display_helper():
+def test_installer_bundle_does_not_package_the_legacy_bootstrap_token_helper():
     repository_root = Path(__file__).resolve().parents[3]
     bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
-    required_sources = (repository_root / "scripts" / "first-run-local-server.ps1").read_text(encoding="utf-8")
-    helper = (repository_root / "scripts" / "show-bootstrap-token.ps1").read_text(encoding="utf-8")
-    assert "'show-bootstrap-token.ps1'" in bundle
-    assert "scripts\\show-bootstrap-token.ps1" in required_sources
-    assert "VETMED_DATA_DIR" in helper
-    assert "$WaitForCopy" in helper
-    assert "Read-Host" in helper
+    first_run = _first_run_script()
+    assert "show-bootstrap-token.ps1" not in bundle
+    assert "show-bootstrap-token.ps1" not in first_run
 
 
-
-def test_clean_windows_first_run_requires_token_file_and_installed_display_helper():
+def test_clean_windows_first_run_does_not_create_a_bootstrap_activation_token():
     repository_root = Path(__file__).resolve().parents[3]
     script = (repository_root / "scripts" / "test-first-run-windows.ps1").read_text(encoding="utf-8")
-    assert "data\\bootstrap.token" in script
-    assert "scripts\\show-bootstrap-token.ps1" in script
-    assert "Fresh Local V1 first-run did not create the one-time administrator bootstrap token." in script
-    assert "Fresh Local V1 first-run did not install the administrator bootstrap-token display helper." in script
+    assert "bootstrap.token" in script
+    assert "must not create or retain a bootstrap activation token" in script
+    assert "Fresh host setup completed without a bootstrap token" in script
 
+
+def test_local_first_run_contract_has_no_token_handoff_after_setup():
+    first_run = _first_run_script()
+    assert "Stop-Transcript | Out-Null" in first_run
+    assert "show-bootstrap-token.ps1" not in first_run
+    assert "Read-Host" not in first_run.split("[READY] Vet med local server is installed and running.", 1)[1]
 
 
 def test_first_run_rebuilds_only_older_python_venv_before_installing_runtime_dependencies():
@@ -1114,7 +1115,7 @@ def test_windows_first_run_acceptance_log_read_failure_cannot_mask_original_erro
     repository_root = Path(__file__).resolve().parents[3]
     acceptance = (repository_root / "scripts" / "test-first-run-windows.ps1").read_text(encoding="utf-8")
     failure_start = acceptance.index("if ($setup.ExitCode -ne 0)")
-    failure_end = acceptance.index("$bootstrapTokenFile =", failure_start)
+    failure_end = acceptance.index("$clinicCaPath =", failure_start)
     failure_block = acceptance[failure_start:failure_end]
 
     assert "Get-Content -LiteralPath $log -Tail 120 -ErrorAction Stop" in failure_block
@@ -1264,3 +1265,194 @@ def test_application_environment_mode_is_normalized_and_rejects_unknown_values()
     assert '{"development", "production", "test"}' in config
     assert "VETMED_ENV must be one of: development, production, test" in config
 
+
+
+
+def test_production_api_advertises_nonce_bound_public_ca_discovery():
+    discovery = (Path(__file__).resolve().parents[1] / "app" / "discovery.py").read_text(encoding="utf-8")
+    main = _main_api_script()
+    assert "vetmed-clinic-discovery" in discovery
+    assert "MAX_PROBE_BYTES" in discovery
+    assert "ca_sha256" in discovery and "nonce" in discovery
+    assert "vetmed-root-ca.crt.pem" in main
+    assert "start_clinic_discovery_listener" in main
+    assert "UDP/%s" in discovery
+
+
+def test_installer_discovers_existing_private_lan_server_before_first_host_setup():
+    repository_root = Path(__file__).resolve().parents[3]
+    hook = (repository_root / "apps" / "desktop" / "src-tauri" / "windows" / "installer-hooks.nsh").read_text(encoding="utf-8")
+    discovery = (repository_root / "scripts" / "discover-and-join-clinic.ps1").read_text(encoding="utf-8")
+    bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
+    smoke = (repository_root / "scripts" / "test-installer-smoke.ps1").read_text(encoding="utf-8")
+    assert "discover-and-join-clinic.ps1" in hook
+    assert 'StrCmp $1 "10" vetmed_setup_no_server' in hook
+    assert "UdpClient" in discovery
+    assert "vetmed-clinic-discovery" in discovery
+    assert "discover-and-join-clinic.ps1" in bundle
+    assert "discover-and-join-clinic.ps1" in smoke
+    assert "discovery.py" in smoke
+    assert "More than one independent Vet med clinic server" in discovery
+    assert "Verify the displayed CA code" in discovery
+
+
+
+def test_production_discovery_is_enabled_by_default_but_can_be_disabled_for_db_only_harnesses():
+    main = _main_api_script()
+    runner = (Path(__file__).resolve().parents[3] / "scripts" / "check-postgres-fefo-concurrency.py").read_text(encoding="utf-8")
+    assert 'os.environ.get("VETMED_DISCOVERY_ENABLED", "true")' in main
+    assert 'os.environ["VETMED_DISCOVERY_ENABLED"] = "false"' in runner
+
+
+
+def test_existing_local_clinic_server_is_preserved_during_reinstall():
+    repository_root = Path(__file__).resolve().parents[3]
+    discovery = (repository_root / "scripts" / "discover-and-join-clinic.ps1").read_text(encoding="utf-8")
+    guard = discovery.index("$existingApiTask = Get-ScheduledTask -TaskName 'VetMed API'")
+    network_probe = discovery.index("$responders = New-Object")
+    assert guard < network_probe
+    assert "https://vetmed.local:8765/health/ready" in discovery
+    assert "[EXISTING SERVER]" in discovery
+    assert "Refusing to create or join another clinic server" in discovery
+    assert "Refusing first-run setup to protect the existing clinic data" in discovery
+
+
+def test_server_migration_receiver_is_tls_only_and_refuses_initialized_targets():
+    repository_root = Path(__file__).resolve().parents[3]
+    api = (repository_root / "apps" / "server" / "app" / "server_migration_api.py").read_text(encoding="utf-8")
+    main = _main_api_script()
+    migration = (repository_root / "apps" / "server" / "app" / "server_migration.py").read_text(encoding="utf-8")
+
+    assert "app.include_router(server_migration_router)" in main
+    assert 'if APP_ENV != "production":' in api
+    assert 'request.url.scheme.lower() != "https"' in api
+    assert "server-migration-receiver.token" in api
+    assert "claim_receiver_token" in api
+    assert "release_receiver_token_claim" in api
+    assert "Target clinic already has user accounts" in api
+    assert "verified_pending_offline_restore" in api
+    assert "database.dump" in migration
+    assert "database.sqlite" in migration
+    assert "MAX_ARCHIVE_BYTES" in migration
+
+
+def test_server_migration_scripts_are_bundled_and_preserve_single_host_cutover():
+    repository_root = Path(__file__).resolve().parents[3]
+    bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
+    source = (repository_root / "scripts" / "prepare-server-migration-source.ps1").read_text(encoding="utf-8")
+    target = (repository_root / "scripts" / "prepare-server-migration-target.ps1").read_text(encoding="utf-8")
+    sender = (repository_root / "scripts" / "send-server-migration.py").read_text(encoding="utf-8")
+    restore = (repository_root / "scripts" / "complete-server-migration.ps1").read_text(encoding="utf-8")
+    demote = (repository_root / "scripts" / "demote-old-server-to-client.ps1").read_text(encoding="utf-8")
+    recover = (repository_root / "scripts" / "recover-server-migration-receiver.ps1").read_text(encoding="utf-8")
+
+    for script_name in (
+        "prepare-server-migration-source.ps1",
+        "prepare-server-migration-target.ps1",
+        "send-server-migration.ps1",
+        "send-server-migration.py",
+        "complete-server-migration.ps1",
+        "demote-old-server-to-client.ps1",
+        "recover-server-migration-receiver.ps1",
+    ):
+        assert script_name in bundle
+    assert "Stop-ScheduledTask -TaskName $TaskName" in source
+    assert "Disable-ScheduledTask -TaskName $TaskName" in source
+    assert "create --destination $outbox" in source
+    assert "New-Object byte[] 48" in target
+    assert "GetBytes($bytes)" in target
+    assert "FileMode]::CreateNew" in target
+    assert "ca_sha256" in sender
+    assert "server_hostname=self.host" in sender
+    assert "X-VetMed-Migration-SHA256" in sender
+    assert "alembic upgrade head" in restore
+    assert "restore-backup.ps1" in restore
+    assert "Disable-ScheduledTask -TaskName $TaskName" in demote
+    assert "join-clinic.ps1" in demote
+    assert "pending-server-transfer.vmbak" in recover
+    assert "Move-Item -LiteralPath $ClaimedTokenFile -Destination $TokenFile" in recover
+
+
+
+def test_tauri_uses_the_joined_lan_clinic_endpoint_in_release_builds():
+    repository_root = Path(__file__).resolve().parents[3]
+    api = (repository_root / "apps" / "desktop" / "src" / "api.ts").read_text(encoding="utf-8")
+    desktop_main = (repository_root / "apps" / "desktop" / "src" / "main.tsx").read_text(encoding="utf-8")
+    rust_main = (repository_root / "apps" / "desktop" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
+    join = (repository_root / "scripts" / "join-clinic.ps1").read_text(encoding="utf-8")
+    first_run = _first_run_script()
+
+    assert "export let apiBase" in api
+    assert "configureApiBase" in api
+    assert "invoke<string>('get_api_base_url')" in desktop_main
+    assert "get_api_base_url" in rust_main
+    assert "https://vetmed.local:8765" in rust_main
+    assert "http://127.0.0.1:8765" in rust_main
+    assert 'option_env!("VITE_API_BASE_URL")' in rust_main
+    assert "$Entry = [string]$ServerIp + [char]9 + $Hostname" in join
+    assert '"127.0.0.1 vetmed.local"' in first_run
+
+
+def test_server_migration_workspace_is_primary_admin_only_and_discovers_verified_lan_targets():
+    repository_root = Path(__file__).resolve().parents[3]
+    api = (repository_root / "apps" / "desktop" / "src" / "api.ts").read_text(encoding="utf-8")
+    app = (repository_root / "apps" / "desktop" / "src" / "App.tsx").read_text(encoding="utf-8")
+    page = (repository_root / "apps" / "desktop" / "src" / "ServerMigrationPage.tsx").read_text(encoding="utf-8")
+    router = (repository_root / "apps" / "server" / "app" / "server_migration_api.py").read_text(encoding="utf-8")
+
+    assert "serverMigrationStatus" in api
+    assert "discoverServerMigrationTargets" in api
+    assert "user.is_primary_admin" in app
+    assert "ServerMigrationPage" in app
+    assert "/api/server-migration/status" in router
+    assert "/api/server-migration/discover-targets" in router
+    assert "Depends(get_current_user)" in router
+    assert "user.is_primary_admin" in router
+    assert "secrets.compare_digest" in router
+    assert "certificate.not_valid_after_utc" in router
+    assert "socket_select.select" in router
+    assert "local_ca_fingerprint" in router
+    assert "PowerShell بصلاحية Administrator" in page
+    assert "navigator.clipboard.writeText" in page
+    assert "لا ينفّذ أوامر مرتفعة الصلاحية عن بُعد" in page
+    assert "prepare-server-migration-source.ps1" in page
+    assert "install-server-migration-target.ps1" in page
+    assert "complete-server-migration.ps1" in page
+    assert "demote-old-server-to-client.ps1" in page
+    assert "discover-and-join-clinic.ps1" in page
+    assert "كل أجهزة العيادة الأخرى" in page
+
+
+def test_server_migration_workspace_distinguishes_data_transfer_from_fresh_clinic():
+    repository_root = Path(__file__).resolve().parents[3]
+    page = (repository_root / "apps" / "desktop" / "src" / "ServerMigrationPage.tsx").read_text(encoding="utf-8")
+    assert "type Mode = 'data' | 'fresh'" in page
+    assert "نقل العيادة بكل بياناتها" in page
+    assert "خادم جديد فارغ" in page
+    assert "قاعدة البيانات والمرفقات وسجلات العيادة" in page
+    assert "لا يتم نقل المرضى أو الحسابات أو السجلات" in page
+    assert "pending_restore" in page
+    assert "verification_code" in page
+    assert '7 خطوات' in page
+    assert '4 خطوات' in page
+    assert "discover-and-join-clinic.ps1" in page
+    docs = (repository_root / "docs" / "SERVER_MIGRATION.md").read_text(encoding="utf-8")
+    assert "Reconnect every remaining client PC" in docs
+    assert 'discover-and-join-clinic.ps1' in docs
+    assert "Existing clients may still map" in docs
+
+
+def test_standby_migration_target_installer_bypasses_discovery_without_bootstrapping_users():
+    repository_root = Path(__file__).resolve().parents[3]
+    script = (repository_root / "scripts" / "install-server-migration-target.ps1").read_text(encoding="utf-8")
+    bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
+
+    page = (repository_root / "apps" / "desktop" / "src" / "ServerMigrationPage.tsx").read_text(encoding="utf-8")
+    assert "VETMED_SKIP_SERVER_SETUP" in page
+    assert "prepare-server-migration-target.ps1" in script
+    assert "InstallDirectory" in script
+    assert "first-run-local-server.ps1" in script
+    assert "Get-ScheduledTask -TaskName 'VetMed API'" in script
+    assert "Get-NetTCPConnection -LocalPort 8765" in script
+    assert "Do NOT create its first administrator" in script
+    assert "'install-server-migration-target.ps1'" in bundle

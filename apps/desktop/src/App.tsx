@@ -9,9 +9,10 @@ import BackupPage from './BackupPage';
 import ClinicalEntryPanel from './ClinicalEntryPanel';
 import ClinicalRecordsPanel from './ClinicalRecordsPanel';
 import ClinicSettingsPage from './ClinicSettingsPage';
+import ServerMigrationPage from './ServerMigrationPage';
 import PatientTimeline from './PatientTimeline';
 
-type Section = 'overview' | 'owners' | 'cases' | 'audit' | 'users' | 'finance' | 'inventory' | 'backups' | 'settings';
+type Section = 'overview' | 'owners' | 'cases' | 'audit' | 'users' | 'finance' | 'inventory' | 'backups' | 'settings' | 'migration';
 
 function ErrorNotice({ children }: {children: ReactNode}) {
   return <div className="notice error" role="alert">{children}</div>;
@@ -61,7 +62,7 @@ export default function App() {
   const [showPetEdit, setShowPetEdit] = useState(false);
   const [showVisitForm, setShowVisitForm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [showBootstrap, setShowBootstrap] = useState(false);
+  const [bootstrapAvailable, setBootstrapAvailable] = useState<boolean | null>(null);
   const [showPasswordChange, setShowPasswordChange] = useState(false);
   const [ownerPhotoUrl, setOwnerPhotoUrl] = useState<string | null>(null);
   const [ownerPhotoRefresh, setOwnerPhotoRefresh] = useState(0);
@@ -106,7 +107,6 @@ export default function App() {
       setShowPetForm(false);
       setShowPetEdit(false);
       setShowVisitForm(false);
-      setShowBootstrap(false);
       setShowPasswordChange(false);
       setBusy(false);
       setError('انتهت صلاحية الجلسة أو تم إلغاؤها. سجّل الدخول مرة أخرى.');
@@ -116,6 +116,13 @@ export default function App() {
   }, []);
 
   useEffect(() => { api.publicClinic().then(value => setClinicProfile(current => ({...current, ...value}))).catch(() => undefined); }, []);
+  useEffect(() => {
+    let active = true;
+    api.bootstrapStatus()
+      .then(result => { if (active) setBootstrapAvailable(result.available); })
+      .catch(() => { if (active) setBootstrapAvailable(false); });
+    return () => { active = false; };
+  }, []);
   useEffect(() => { if (!user) return; api.clinic().then(setClinicProfile).catch(() => undefined); }, [user?.id]);
 
   useEffect(() => {
@@ -329,9 +336,18 @@ export default function App() {
     const username = String(data.get('username'));
     const password = String(data.get('password'));
     try {
-      await api.bootstrap({ token: String(data.get('token')), username, full_name: String(data.get('full_name')), password });
+      await api.bootstrap({
+        username,
+        full_name: String(data.get('full_name')),
+        email: String(data.get('email')),
+        phone: String(data.get('phone')),
+        job_title: String(data.get('job_title')),
+        department: String(data.get('department') || ''),
+        password,
+      });
+      setBootstrapAvailable(false);
       const result = await api.login(username, password);
-      setToken(result.access_token); setActiveUser(result.user); setShowBootstrap(false);
+      setToken(result.access_token); setActiveUser(result.user);
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -678,19 +694,22 @@ export default function App() {
     <div className="brand-mark">VM</div><p className="eyebrow">VETERINARY PRACTICE MANAGEMENT</p>
     <h1>Vet med</h1><p className="muted">سجل طبي متكامل لإدارة العيادة البيطرية</p>
     {error && <ErrorNotice>{error}</ErrorNotice>}
-    {!showBootstrap ? <form onSubmit={submitLogin} className="form-stack">
+    {bootstrapAvailable === null ? <p className="muted">جارٍ التحقق من حالة إعداد الخادم…</p> : bootstrapAvailable ? <form onSubmit={submitBootstrap} className="form-stack">
+      <h2>إنشاء حساب الطبيب والمدير الأول</h2>
+      <p className="muted">هذا الإعداد متاح من جهاز الخادم نفسه مرة واحدة فقط.</p>
+      <label>الاسم الكامل<input name="full_name" required minLength={2} autoComplete="name"/></label>
+      <label>البريد الإلكتروني<input name="email" type="email" required autoComplete="email"/></label>
+      <label>رقم الهاتف<input name="phone" type="tel" required autoComplete="tel"/></label>
+      <label>المسمى الوظيفي<input name="job_title" required minLength={2} defaultValue="طبيب بيطري"/></label>
+      <label>القسم (اختياري)<input name="department" autoComplete="organization-title"/></label>
+      <label>اسم المستخدم<input name="username" required minLength={3} autoComplete="username"/></label>
+      <label>كلمة مرور قوية<input name="password" type="password" required minLength={12} autoComplete="new-password"/></label>
+      <button type="submit" className="primary full" disabled={busy}>{busy ? 'جارٍ الإنشاء…' : 'إنشاء المدير الأول'}</button>
+    </form> : <form onSubmit={submitLogin} className="form-stack">
       <label>اسم المستخدم<input name="username" required autoComplete="username" placeholder="username" /></label>
       <label>كلمة المرور<input name="password" type="password" required autoComplete="current-password" placeholder="••••••••••••" /></label>
       <button type="submit" className="primary full" disabled={busy}>{busy ? 'جارٍ الدخول…' : 'تسجيل الدخول'}</button>
-    </form> : <form onSubmit={submitBootstrap} className="form-stack">
-      <label>رمز الإعداد الأولي<input name="token" required autoComplete="off"/></label>
-      <label>الاسم الكامل<input name="full_name" required minLength={2}/></label>
-      <label>اسم المدير<input name="username" required minLength={3}/></label>
-      <label>كلمة مرور قوية<input name="password" type="password" required minLength={12}/></label>
-      <button type="submit" className="primary full" disabled={busy}>{busy ? 'جارٍ الإنشاء…' : 'إنشاء المدير الأول'}</button>
     </form>}
-    <button type="button" className="text-button bootstrap-toggle" onClick={() => {setShowBootstrap(v=>!v);setError('');}}>{showBootstrap ? 'العودة لتسجيل الدخول' : 'إعداد المدير لأول مرة'}</button>
-    <small className="muted">الإعداد الأولي يتم من جهاز الخادم الرئيسي باستخدام الرمز الذي ظهر في نافذة PowerShell. لاستعراضه مرة أخرى، افتح PowerShell كمسؤول وشغّل: <code dir="ltr">C:\ProgramData\VetMed\scripts\show-bootstrap-token.ps1</code>.</small>
   </section></main>;
 
   return <div className="app-shell">
@@ -707,12 +726,13 @@ export default function App() {
         {can('inventory.view') && <button type="button" className={section === 'inventory' ? 'nav active' : 'nav'} onClick={() => navigate('inventory')}><span>💊</span> المخزون والأدوية</button>}
         {can('backups.view') && <button type="button" className={section === 'backups' ? 'nav active' : 'nav'} onClick={() => navigate('backups')}><span>▣</span> النسخ الاحتياطي</button>}
         {can('clinic.manage') && <button type="button" className={section === 'settings' ? 'nav active' : 'nav'} onClick={() => navigate('settings')}><span>⚙</span> إعدادات العيادة</button>}
+        {user.is_primary_admin && <button type="button" className={section === 'migration' ? 'nav active' : 'nav'} onClick={() => navigate('migration')}><span>⇄</span> نقل الخادم</button>}
       </nav>
       <div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{user.full_name.slice(0,1)}</div><div className="user-info"><b>{user.full_name}</b><span>{user.is_primary_admin ? 'المدير الرئيسي' : user.is_admin ? 'مدير النظام' : 'موظف'}</span></div></div><button type="button" className="logout" onClick={() => { setError(''); setShowPasswordChange(true); }}>تغيير كلمة المرور</button><button type="button" className="logout" onClick={logout}>تسجيل الخروج ↗</button></div>
     </aside>
     {mobileNavOpen && <button type="button" className="mobile-nav-backdrop" aria-label="إغلاق القائمة" onClick={() => setMobileNavOpen(false)} />}
     <main className="main-area">
-      <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label={mobileNavOpen ? "إغلاق القائمة" : "فتح القائمة"} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(v => !v)}><span aria-hidden="true">{mobileNavOpen ? '×' : '☰'}</span></button><div><span className="crumb">Vet med / </span><b>{section === 'overview' ? 'نظرة عامة' : section === 'owners' ? 'أصحاب الحيوانات' : section === 'cases' ? 'الملفات الطبية' : section === 'audit' ? 'سجل التدقيق' : section === 'users' ? 'المستخدمون والصلاحيات' : section === 'inventory' ? 'المخزون والأدوية' : section === 'backups' ? 'النسخ الاحتياطي والاستعادة' : section === 'settings' ? 'إعدادات العيادة' : 'المالية'}</b></div><div className="top-meta"><span className={serverOnline ? "status-dot" : "status-dot offline"}></span> {serverOnline ? "متصل بالخادم المحلي" : "الخادم المحلي غير متصل"} <span className="top-divider"></span><span>{new Date().toLocaleDateString('ar-EG')}</span></div></header>
+      <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label={mobileNavOpen ? "إغلاق القائمة" : "فتح القائمة"} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(v => !v)}><span aria-hidden="true">{mobileNavOpen ? '×' : '☰'}</span></button><div><span className="crumb">Vet med / </span><b>{section === 'overview' ? 'نظرة عامة' : section === 'owners' ? 'أصحاب الحيوانات' : section === 'cases' ? 'الملفات الطبية' : section === 'audit' ? 'سجل التدقيق' : section === 'users' ? 'المستخدمون والصلاحيات' : section === 'inventory' ? 'المخزون والأدوية' : section === 'backups' ? 'النسخ الاحتياطي والاستعادة' : section === 'settings' ? 'إعدادات العيادة' : section === 'migration' ? 'نقل خادم العيادة' : 'المالية'}</b></div><div className="top-meta"><span className={serverOnline ? "status-dot" : "status-dot offline"}></span> {serverOnline ? "متصل بالخادم المحلي" : "الخادم المحلي غير متصل"} <span className="top-divider"></span><span>{new Date().toLocaleDateString('ar-EG')}</span></div></header>
       <div className="content">
         {error && <ErrorNotice>{error}</ErrorNotice>}
         <div className="page-transition" key={section}>
@@ -761,6 +781,7 @@ export default function App() {
         {section === 'inventory' && <InventoryPage canCreate={can('inventory.create')} canManage={can('inventory.manage')} canPay={can('finance.create')} canViewFinance={can('finance.view')}/>}
         {section === 'backups' && <BackupPage canCreate={can('backups.create')} canVerify={can('backups.verify')}/>}
         {section === 'settings' && <><div className="page-heading"><div><p className="eyebrow">CLINIC CONFIGURATION</p><h1>إعدادات العيادة</h1><p className="muted">بيانات الهوية التي تظهر في التقارير والإيصالات.</p></div></div><ClinicSettingsPage onSaved={setClinicProfile}/></>}
+        {section === 'migration' && user.is_primary_admin && <ServerMigrationPage/>}
         {section === 'audit' && canViewAudit && <>
           <div className="page-heading">
             <div><p className="eyebrow">SECURITY & TRACEABILITY</p><h1>سجل التدقيق</h1><p className="muted">{user.is_admin ? (auditLiveConnected ? 'اتصال مباشر: تظهر أنشطة الموظفين فور تسجيلها.' : 'جارٍ الاتصال بسجل نشاط الموظفين المباشر…') : 'أحداث الدخول والتغييرات المسجلة، مع فحص سلامة سلسلة التدقيق.'}</p></div>

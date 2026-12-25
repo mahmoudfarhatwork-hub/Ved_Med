@@ -33,13 +33,21 @@ $ScriptNames = @(
     'run-api-service.ps1',
     'allow-lan-api.ps1',
     'join-clinic.ps1',
+    'discover-and-join-clinic.ps1',
     'restore-backup.ps1',
     'set-backup-destination.ps1',
     'renew-lan-server-certificate.ps1',
     'assert-postgres17-install-safe.ps1',
     'download-postgres17-installer.ps1',
     'download-python314-installer.ps1',
-    'show-bootstrap-token.ps1'
+    'prepare-server-migration-source.ps1',
+    'prepare-server-migration-target.ps1',
+    'send-server-migration.ps1',
+    'send-server-migration.py',
+    'complete-server-migration.ps1',
+    'demote-old-server-to-client.ps1',
+    'recover-server-migration-receiver.ps1',
+    'install-server-migration-target.ps1'
 )
 foreach ($Name in $ScriptNames) {
     $Source = Join-Path $ScriptsSource $Name

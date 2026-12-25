@@ -36,7 +36,7 @@ from app.models import (
     Visit,
 )
 
-EXPECTED_REVISIONS = {"0016_login_attempt_ip_index", "0017_login_throttle_indexes"}
+EXPECTED_REVISIONS = {"0016_login_attempt_ip_index", "0017_login_throttle_indexes", "0018_user_profile_details"}
 
 
 def require(condition: bool, message: str) -> None:

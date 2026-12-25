@@ -40,7 +40,11 @@ function resolveApiBase(value: string): string {
   return parsed.origin;
 }
 
-export const apiBase = resolveApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
+export let apiBase = resolveApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
+
+export function configureApiBase(value: string) {
+  apiBase = resolveApiBase(value);
+}
 
 function apiUrl(path: string): string {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\\\')) {
@@ -94,7 +98,8 @@ export const api = {
   health: () => request<{status: string; service: string; version: string}>('/health/ready'),
   login: (username: string, password: string) => request<{access_token: string; user: User}>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password, device_id: deviceId() }) }),
   changePassword: (body:{current_password:string;new_password:string}) => request<User>('/api/auth/change-password',{method:'POST',body:JSON.stringify(body)}),
-  bootstrap: (body: {token:string; username:string; full_name:string; password:string}) => request<User>('/api/bootstrap', { method: 'POST', body: JSON.stringify(body) }),
+  bootstrapStatus: () => request<{available:boolean}>('/api/bootstrap/status'),
+  bootstrap: (body: {username:string; full_name:string; email:string; phone:string; job_title:string; department?:string; password:string}) => request<User>('/api/bootstrap', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => request<{ok: boolean}>('/api/auth/logout', { method: 'POST' }),
   me: () => request<User>('/api/auth/me'),
   publicClinic: () => request<Pick<ClinicProfile, 'name' | 'phone' | 'currency' | 'currency_locked' | 'local_first'>>('/api/public/clinic'),
@@ -108,7 +113,7 @@ export const api = {
   permissionCatalog: () => request<{permission_keys: string[]}>('/api/permissions/catalog'),
   userPermissions: (id: number) => request<{user_id: number; is_admin: boolean; permissions: Record<string, boolean>}>(`/api/users/${id}/permissions`),
   setUserPermissions: (id: number, permissions: Array<{permission_key: string; allowed: boolean}>) => request<{ok: boolean}>(`/api/users/${id}/permissions`, { method: 'PUT', body: JSON.stringify(permissions) }),
-  createUser: (body: {username: string; full_name: string; password: string; is_admin?: boolean}) => request<StaffUser>('/api/users', { method: 'POST', body: JSON.stringify(body) }),
+  createUser: (body: {username:string; full_name:string; email:string; phone:string; job_title:string; department?:string; password:string; is_admin?:boolean}) => request<StaffUser>('/api/users', { method: 'POST', body: JSON.stringify(body) }),
   disableUser: (id: number) => request<{ok: boolean}>(`/api/users/${id}/disable`, { method: 'PATCH' }),
   resetUserPassword: (id:number, new_password:string) => request<{ok:boolean;sessions_revoked:boolean}>(`/api/users/${id}/reset-password`, {method:'POST',body:JSON.stringify({new_password})}),
   logPetPrint: (id:number) => request<{ok:boolean}>(`/api/pets/${id}/print`, {method:'POST'}),
@@ -258,6 +263,8 @@ export const api = {
     }
   },
   verifyAudit: () => request<{valid:boolean;first_invalid_event_id:number|null}>('/api/audit/verify'),
+  serverMigrationStatus: () => request<{production:boolean;receiver_prepared:boolean;receiver_processing:boolean;pending_restore:boolean;server_database:string;can_manage:boolean}>('/api/server-migration/status'),
+  discoverServerMigrationTargets: () => request<{targets:Array<{ip_address:string;hostname:string;api_port:number;ca_sha256:string;verification_code:string}>;discovery_port:number;timeout_seconds:number}>('/api/server-migration/discover-targets',{method:'POST'}),
   backups: () => request<BackupsSnapshot>('/api/backups'),
   createBackup: (passphrase:string) => request<{filename:string;size_bytes:number;sha256:string;modified_at:string}>('/api/backups',{method:'POST',body:JSON.stringify({passphrase})}),
   verifyBackup: (filename:string,passphrase:string) => request<BackupVerifyResult>(`/api/backups/${encodeURIComponent(filename)}/verify`,{method:'POST',body:JSON.stringify({passphrase})}),

@@ -1,0 +1,13 @@
+title = "Vet med secret scanning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Exact non-secret architecture phrase and deterministic invoice idempotency test fixtures; not credentials"
+regexTarget = "match"
+regexes = [
+  '''parent/child''',
+  '''invoice-stock-idempotency-001''',
+  '''invoice-stock-shortage-001''',
+]

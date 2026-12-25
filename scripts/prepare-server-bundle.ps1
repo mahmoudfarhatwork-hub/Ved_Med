@@ -46,7 +46,8 @@ $ScriptNames = @(
     'send-server-migration.py',
     'complete-server-migration.ps1',
     'demote-old-server-to-client.ps1',
-    'recover-server-migration-receiver.ps1'
+    'recover-server-migration-receiver.ps1',
+    'install-server-migration-target.ps1'
 )
 foreach ($Name in $ScriptNames) {
     $Source = Join-Path $ScriptsSource $Name

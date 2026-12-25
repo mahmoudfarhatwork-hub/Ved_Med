@@ -33,7 +33,8 @@ try {
         throw 'The source API did not report full readiness. Resolve health issues before migration.'
     }
 
-    if ($wasRunning) {
+    $existingListeners = @(Get-NetTCPConnection -LocalPort $ListenerPort -State Listen -ErrorAction SilentlyContinue)
+    if ($wasRunning -or $existingListeners.Count -gt 0) {
         Write-Host '[Vet med] Stopping the source API to freeze clinic writes...' -ForegroundColor Cyan
         Stop-ScheduledTask -TaskName $TaskName
     }

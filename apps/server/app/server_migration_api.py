@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import os
 import tempfile
 from pathlib import Path
@@ -10,7 +9,6 @@ from sqlalchemy import select
 
 from .backup_tool import MAX_ARCHIVE_BYTES
 from .config import APP_ENV, DATABASE_URL, DATA_DIR
-from .database import get_db
 from .models import User
 from .server_migration import (
     ServerMigrationConflict,
@@ -31,6 +29,8 @@ async def receive_server_migration(request: Request):
     """Receive one encrypted clinic snapshot on a fresh target host; never restore online."""
     if APP_ENV != "production":
         raise HTTPException(404, "Server migration receiver is available only on a production clinic host.")
+    if request.url.scheme.lower() != "https":
+        raise HTTPException(426, "Server migration is accepted only over HTTPS.")
 
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type != "application/octet-stream":
@@ -70,10 +70,12 @@ async def receive_server_migration(request: Request):
     except ServerMigrationError as exc:
         raise HTTPException(401, str(exc)) from exc
 
-    MIGRATION_DIRECTORY.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
     consumed = False
     try:
+        MIGRATION_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        if MIGRATION_DIRECTORY.is_symlink():
+            raise HTTPException(409, "Migration staging directory is unsafe.")
         with tempfile.NamedTemporaryFile(
             prefix=".server-transfer-", suffix=".receive.tmp",
             dir=MIGRATION_DIRECTORY, delete=False,

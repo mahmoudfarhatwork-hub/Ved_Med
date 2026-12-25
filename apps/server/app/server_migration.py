@@ -142,7 +142,8 @@ def stage_verified_migration_backup(
                 raise ServerMigrationError("Migration package is missing database metadata.")
             info = json.loads(info_path.read_text(encoding="utf-8"))
             database_engine = info.get("database_engine")
-            if database_engine != target_engine:
+            expected_engine = "postgresql" if target_engine == "postgresql" else "sqlite-development-only"
+            if database_engine != expected_engine:
                 raise ServerMigrationError("Migration package database type does not match the target server.")
             database_file = info.get("database_file")
             expected_database_file = "database.dump" if target_engine == "postgresql" else "database.sqlite"

@@ -12,6 +12,7 @@ import ssl
 import sys
 from http.client import HTTPSConnection
 from pathlib import Path
+from typing import NoReturn
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
@@ -22,7 +23,7 @@ MAX_ARCHIVE_BYTES = 20 * 1024 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
 
 
-def fail(message: str) -> "NoReturn":
+def fail(message: str) -> NoReturn:
     print(f"[FAILED] {message}", file=sys.stderr)
     raise SystemExit(1)
 

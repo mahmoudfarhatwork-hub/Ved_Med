@@ -66,7 +66,7 @@ On the old PC, transfer the encrypted `.vmbak` file by LAN to the prepared targe
 
 Enter the CA verification code shown on the target PC, then the one-time token, then the archive passphrase. The sender checks the target's nonce-bound UDP discovery response, compares the CA SHA-256 pin, validates HTTPS, and streams the archive without loading it all into memory.
 
-The receiver checks the supplied digest, decrypts and verifies the VMBK manifest, checks the PostgreSQL payload type/path, and publishes one pending archive. A wrong token or failed verification does not consume the token. A successful staging consumes it.
+The receiver checks the supplied digest, decrypts and verifies the VMBK manifest, checks the PostgreSQL payload type/path, and publishes one pending archive. A wrong token or failed verification does not consume the token. A successful staging consumes it. If power loss or a process crash leaves a `.processing` token without a pending archive, inspect the target and then run `recover-server-migration-receiver.ps1` as Administrator. It stops the receiver before restoring the token and refuses recovery if a verified pending archive exists.
 
 ### 5. Restore on the target while its API is offline
 

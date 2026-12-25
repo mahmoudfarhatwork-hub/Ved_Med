@@ -62,6 +62,8 @@ export default function ServerMigrationPage() {
   const [discoverError, setDiscoverError] = useState('');
   const [selectedIp, setSelectedIp] = useState('');
   const [manualIp, setManualIp] = useState('');
+  const [targetInstallerPath, setTargetInstallerPath] = useState('');
+  const [targetInstallDirectory, setTargetInstallDirectory] = useState('C:\\Program Files\\Vet med');
   const [archivePath, setArchivePath] = useState('');
   const [joinPackagePath, setJoinPackagePath] = useState('C:\\Users\\Public\\Documents\\Vet med\\VetMed-Clinic-Join.zip');
   const [copied, setCopied] = useState('');
@@ -117,7 +119,10 @@ export default function ServerMigrationPage() {
   useEffect(() => { void refreshStatus(); }, []);
 
   const sourceSnapshotCommand = '& "$env:ProgramData\\VetMed\\scripts\\prepare-server-migration-source.ps1"';
-  const targetPrepareCommand = '& "$env:ProgramData\\VetMed\\scripts\\prepare-server-migration-target.ps1"';
+  const targetInstallerCommand = targetInstallerPath.trim()
+    ? '$installer = ' + psQuote(targetInstallerPath.trim()) + '; $previous = $env:VETMED_SKIP_SERVER_SETUP; $env:VETMED_SKIP_SERVER_SETUP = \'1\'; try { $process = Start-Process -FilePath $installer -Wait -PassThru; if ($process.ExitCode -ne 0) { throw \'Vet med installer failed or was cancelled.\' } } finally { if ($null -eq $previous) { Remove-Item Env:\\VETMED_SKIP_SERVER_SETUP -ErrorAction SilentlyContinue } else { $env:VETMED_SKIP_SERVER_SETUP = $previous } }'
+    : '';
+  const targetPrepareCommand = '& ' + psQuote(targetInstallDirectory.trim() + '\\\\resources\\\\server-package\\\\scripts\\\\install-server-migration-target.ps1') + ' -InstallDirectory ' + psQuote(targetInstallDirectory.trim());
   const sendCommand = archivePath.trim() && targetIp
     ? '& "$env:ProgramData\\VetMed\\scripts\\send-server-migration.ps1" -BackupFile ' + psQuote(archivePath.trim()) + ' -TargetIPv4 ' + psQuote(targetIp)
     : '';
@@ -172,7 +177,7 @@ export default function ServerMigrationPage() {
 
       {mode === 'data' ? <>
         <section className="panel">
-          <div className="panel-heading"><div><h2>الجهاز المستهدف</h2><p className="muted">ابحث عن خادم Vet med آخر أو أدخل عنوان IPv4 الخاص به.</p></div><button type="button" className="secondary" onClick={() => void discoverTargets()} disabled={discovering || !status?.production}>{discovering ? 'جارٍ البحث…' : 'اكتشاف أجهزة الشبكة ↻'}</button></div>
+          <div className="panel-heading"><div><h2>الجهاز المستهدف</h2><p className="muted">بعد تجهيز الجهاز الجديد كخادم احتياطي، ابحث عنه على الشبكة أو أدخل عنوان IPv4 الخاص به.</p></div><button type="button" className="secondary" onClick={() => void discoverTargets()} disabled={discovering || !status?.production}>{discovering ? 'جارٍ البحث…' : 'اكتشاف أجهزة الشبكة ↻'}</button></div>
           {targets.length > 0 && <label className="migration-field">الأجهزة المكتشفة
             <select value={selectedIp} onChange={event => {setSelectedIp(event.target.value);setManualIp(event.target.value);}}>
               <option value="">اختر جهازًا</option>
@@ -193,25 +198,32 @@ export default function ServerMigrationPage() {
           <div className="migration-step">
             <span className="migration-step-number">1</span>
             <div className="migration-step-content">
-              <b>الخادم القديم — تجميد الكتابة والنسخة النهائية</b>
-              <p>نفّذ الأمر على الجهاز القديم كمسؤول. سيوقف خدمة API ويأخذ نسخة مشفّرة نهائية من PostgreSQL والمرفقات ثم يعطّل مهمة الخادم. بعد نجاحه تتوقف أجهزة العيادة عن العمل حتى اكتمال النقل.</p>
-              <CommandCard id="source" title="تجهيز المصدر" description="على الجهاز القديم — PowerShell بصلاحية Administrator." command={sourceSnapshotCommand} copied={copied} onCopy={copyCommand}/>
+              <b>الجهاز الجديد — تثبيت البرنامج دون الانضمام للعيادة القديمة</b>
+              <p>انقل ملف المثبّت إلى الجهاز الجديد ثم أدخل مساره. الأمر يضبط متغير التجاوز لهذه العملية فقط حتى لا ينضم المثبّت إلى الخادم القديم تلقائيًا؛ لا يوقف أو يغير الخادم القديم.</p>
+              <label className="migration-field">مسار ملف مثبّت Vet med على الجهاز الجديد
+                <input dir="ltr" value={targetInstallerPath} onChange={event => setTargetInstallerPath(event.target.value)} placeholder="C:\\Users\\Public\\Downloads\\Vet-med-setup.exe"/>
+              </label>
+              <CommandCard id="target-installer" title="تثبيت البرنامج على الجهاز الجديد" description="نفّذ على الجهاز الجديد — PowerShell بصلاحية Administrator." command={targetInstallerCommand} copied={copied} disabled={!targetInstallerCommand} onCopy={copyCommand}/>
             </div>
           </div>
           <div className="migration-step">
             <span className="migration-step-number">2</span>
             <div className="migration-step-content">
-              <b>الجهاز الجديد — تثبيت خادم نظيف</b>
-              <p>بعد إيقاف المصدر، ثبّت Vet med على الجهاز الجديد كخادم مستقل. لا تنشئ حساب المدير الأول ولا تدخل سجلات عيادة جديدة. يجب أن يكون الخادم الجديد جاهزًا وفارغًا.</p>
-              <div className="migration-inline-note">لا تثبّت الجهاز الجديد كخادم مستقل بينما الخادم القديم ما زال معلنًا على الشبكة؛ المثبّت سيحاول ضمّه إلى العيادة الموجودة.</div>
+              <b>الجهاز الجديد — إنشاء خادم احتياطي فارغ وتجهيز الاستقبال</b>
+              <p>بعد اكتمال التثبيت دون تشغيل إعداد الخادم، نفّذ هذا الأمر على الجهاز الجديد. ينشئ قاعدة PostgreSQL فارغة، يشغّل API، ويجهّز رمز استقبال أحادي الاستخدام. لا تنشئ حساب المدير الأول ولا تسجّل أي بيانات على هذا الجهاز.</p>
+              <label className="migration-field">مجلد تثبيت Vet med على الجهاز الجديد
+                <input dir="ltr" value={targetInstallDirectory} onChange={event => setTargetInstallDirectory(event.target.value)}/>
+              </label>
+              <CommandCard id="target-prepare" title="تجهيز الجهاز المستهدف" description="على الجهاز الجديد — PowerShell بصلاحية Administrator. يعرض رمز الاستقبال ورمز CA مرة واحدة." command={targetPrepareCommand} copied={copied} disabled={!targetPrepareCommand.trim()} onCopy={copyCommand}/>
+              <div className="migration-inline-note">بعد نجاح هذه الخطوة، ارجع إلى هذه الصفحة واضغط «اكتشاف أجهزة الشبكة». لا تستخدم هذا الخادم كخادم عيادة فعلي قبل استعادة بيانات المصدر.</div>
             </div>
           </div>
           <div className="migration-step">
             <span className="migration-step-number">3</span>
             <div className="migration-step-content">
-              <b>الجهاز الجديد — تجهيز استقبال النسخة</b>
-              <p>نفّذ الأمر التالي على الجهاز الجديد كمسؤول. سيعرض رمز استقبال أحادي الاستخدام ورمز التحقق من شهادة TLS؛ انسخهما واحتفظ بهما للجهاز القديم.</p>
-              <CommandCard id="target" title="تجهيز المستقبل" description="على الجهاز الجديد — PowerShell بصلاحية Administrator." command={targetPrepareCommand} copied={copied} onCopy={copyCommand}/>
+              <b>الخادم القديم — تجميد الكتابة والنسخة النهائية</b>
+              <p>بعد اكتشاف الجهاز الجديد والتأكد من رمز CA الذي عرضه، نفّذ الأمر على الجهاز القديم. سيوقف API ويأخذ نسخة نهائية مشفّرة ثم يعطّل مهمة الخادم. تتوقف أجهزة العيادة عن العمل حتى اكتمال الاستعادة.</p>
+              <CommandCard id="source" title="تجهيز المصدر" description="على الجهاز القديم — PowerShell بصلاحية Administrator." command={sourceSnapshotCommand} copied={copied} onCopy={copyCommand}/>
             </div>
           </div>
           <div className="migration-step">

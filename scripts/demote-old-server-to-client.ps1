@@ -35,7 +35,8 @@ if (!$PackagePath -or !(Test-Path -LiteralPath $PackagePath -PathType Leaf)) {
 $PackagePath = (Resolve-Path -LiteralPath $PackagePath).Path
 
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-if ($task.State -in @('Running', 'Queued')) {
+$existingListeners = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
+if ($task.State -in @('Running', 'Queued') -or $existingListeners.Count -gt 0) {
     Stop-ScheduledTask -TaskName $TaskName
 }
 Disable-ScheduledTask -TaskName $TaskName | Out-Null

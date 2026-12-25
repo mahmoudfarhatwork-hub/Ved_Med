@@ -32,7 +32,6 @@ catch {
 }
 
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-$previouslyDisabled = $task.State -eq 'Disabled'
 $completed = $false
 try {
     Disable-ScheduledTask -TaskName $TaskName | Out-Null
@@ -59,9 +58,9 @@ try {
 
     # Restored databases can be from an older clinic build. Apply forward-only
     # Alembic migrations with the protected owner credential before API startup.
-    $ServerRoot = Join-Path $InstallRoot 'apps\\server'
+    $ServerRoot = Join-Path $InstallRoot 'apps\server'
     . (Join-Path $ScriptsRoot 'load-server-env.ps1') -EnvFile 'apps/server/.env'
-    $Python = Join-Path $ServerRoot '.venv\\Scripts\\python.exe'
+    $Python = Join-Path $ServerRoot '.venv\Scripts\python.exe'
     $MigrationSecretFile = Join-Path (Join-Path $InstallRoot 'secrets') 'database-migration-url.secret'
     if (!(Test-Path -LiteralPath $MigrationSecretFile -PathType Leaf)) {
         throw 'The protected database migration credential is missing. The restored target remains offline.'

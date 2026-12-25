@@ -1391,3 +1391,42 @@ def test_tauri_uses_the_joined_lan_clinic_endpoint_in_release_builds():
     assert 'option_env!("VITE_API_BASE_URL")' in rust_main
     assert "$Entry = [string]$ServerIp + [char]9 + $Hostname" in join
     assert '"127.0.0.1 vetmed.local"' in first_run
+
+
+def test_server_migration_workspace_is_primary_admin_only_and_discovers_verified_lan_targets():
+    repository_root = Path(__file__).resolve().parents[3]
+    api = (repository_root / "apps" / "desktop" / "src" / "api.ts").read_text(encoding="utf-8")
+    app = (repository_root / "apps" / "desktop" / "src" / "App.tsx").read_text(encoding="utf-8")
+    page = (repository_root / "apps" / "desktop" / "src" / "ServerMigrationPage.tsx").read_text(encoding="utf-8")
+    router = (repository_root / "apps" / "server" / "app" / "server_migration_api.py").read_text(encoding="utf-8")
+
+    assert "serverMigrationStatus" in api
+    assert "discoverServerMigrationTargets" in api
+    assert "user.is_primary_admin" in app
+    assert "ServerMigrationPage" in app
+    assert "/api/server-migration/status" in router
+    assert "/api/server-migration/discover-targets" in router
+    assert "Depends(get_current_user)" in router
+    assert "user.is_primary_admin" in router
+    assert "secrets.compare_digest" in router
+    assert "certificate.not_valid_after_utc" in router
+    assert "socket_select.select" in router
+    assert "PowerShell بصلاحية Administrator" in page
+    assert "navigator.clipboard.writeText" in page
+    assert "لا ينفّذ أوامر مرتفعة الصلاحية عن بُعد" in page
+    assert "prepare-server-migration-source.ps1" in page
+    assert "prepare-server-migration-target.ps1" in page
+    assert "complete-server-migration.ps1" in page
+    assert "demote-old-server-to-client.ps1" in page
+
+
+def test_server_migration_workspace_distinguishes_data_transfer_from_fresh_clinic():
+    repository_root = Path(__file__).resolve().parents[3]
+    page = (repository_root / "apps" / "desktop" / "src" / "ServerMigrationPage.tsx").read_text(encoding="utf-8")
+    assert "type Mode = 'data' | 'fresh'" in page
+    assert "نقل العيادة بكل بياناتها" in page
+    assert "خادم جديد فارغ" in page
+    assert "قاعدة البيانات والمرفقات وسجلات العيادة" in page
+    assert "لا يتم نقل المرضى أو الحسابات أو السجلات" in page
+    assert "pending_restore" in page
+    assert "verification_code" in page

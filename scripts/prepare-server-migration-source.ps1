@@ -26,12 +26,14 @@ if (Test-Path -LiteralPath $postgresBin) { $env:Path = $postgresBin + ';' + $env
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if (!$task) { throw 'Vet med API scheduled task was not found. Refusing to snapshot an unverified server.' }
 $wasRunning = $task.State -in @('Running', 'Queued')
+$sourceWasReady = $false
 $disabledByThisRun = $false
 try {
     $health = Invoke-RestMethod -Uri 'https://vetmed.local:8765/health/ready' -Method Get -TimeoutSec 10 -ErrorAction Stop
     if ($health.status -ne 'ready' -or $health.database -ne 'reachable' -or $health.storage -ne 'writable') {
         throw 'The source API did not report full readiness. Resolve health issues before migration.'
     }
+    $sourceWasReady = $true
 
     $existingListeners = @(Get-NetTCPConnection -LocalPort $ListenerPort -State Listen -ErrorAction SilentlyContinue)
     if ($wasRunning -or $existingListeners.Count -gt 0) {
@@ -74,7 +76,7 @@ try {
     Write-Host 'To abort before cutover: Enable-ScheduledTask -TaskName "VetMed API"; Start-ScheduledTask -TaskName "VetMed API".'
 }
 catch {
-    if ($wasRunning -and !$disabledByThisRun) {
+    if ($sourceWasReady -and !$disabledByThisRun) {
         try { Enable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null; Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch { }
     }
     throw

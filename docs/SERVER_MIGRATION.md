@@ -116,7 +116,17 @@ On the old PC, run:
 
 The script keeps the old API task disabled, imports the new clinic CA only after the join-code confirmation, changes the clinic hostname mapping, and checks the new API readiness. The old PostgreSQL service and old data are intentionally retained for rollback; they are not used as the active clinic server.
 
-Other clinic PCs can continue using automatic discovery or their normal join ZIP. Verify each device reaches the new host before allowing clinic work to resume.
+### 6. Reconnect every remaining client PC
+
+On each existing workstation other than the new server and the former source PC, open PowerShell as Administrator and run:
+
+```powershell
+& "$env:ProgramData\\VetMed\\scripts\\discover-and-join-clinic.ps1"
+```
+
+This reruns nonce-bound LAN discovery and the verified join flow, then updates that workstation's `vetmed.local` mapping to the new server address. Compare the CA verification code with the code shown on the new target before accepting trust. If discovery is unavailable, use the new target's join ZIP with `join-clinic.ps1`.
+
+Do not assume an already-installed client changes its saved server address automatically. Check readiness from every workstation before allowing clinic work to resume.
 
 ## Fresh clinic mode (no data)
 
@@ -126,6 +136,13 @@ To create a completely new empty clinic instead:
 3. Do **not** prepare a migration receiver, send an archive, or run the completion/restore script.
 4. Create the first administrator on the new host.
 5. Use the new target's join ZIP with `demote-old-server-to-client.ps1` on the former host.
+6. On every other existing workstation, rerun discovery from elevated PowerShell:
+
+```powershell
+& "$env:ProgramData\\VetMed\\scripts\\discover-and-join-clinic.ps1"
+```
+
+Compare the CA verification code with the new server before accepting the join. Existing clients may still map `vetmed.local` to the former host's IP, so each workstation must be checked individually before resuming clinic work.
 
 No patient, finance, inventory, staff, audit, or attachment data is copied in fresh mode. Keep the old encrypted backup if the clinic may need historical records later.
 

@@ -1388,5 +1388,6 @@ def test_tauri_uses_the_joined_lan_clinic_endpoint_in_release_builds():
     assert "get_api_base_url" in rust_main
     assert "https://vetmed.local:8765" in rust_main
     assert "http://127.0.0.1:8765" in rust_main
+    assert 'option_env!("VITE_API_BASE_URL")' in rust_main
     assert "$Entry = [string]$ServerIp + [char]9 + $Hostname" in join
     assert '"127.0.0.1 vetmed.local"' in first_run

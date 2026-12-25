@@ -87,6 +87,9 @@ export default function ServerMigrationPage() {
   async function discoverTargets() {
     setDiscovering(true);
     setDiscoverError('');
+    setTargets([]);
+    setSelectedIp('');
+    setManualIp('');
     try {
       const result = await api.discoverServerMigrationTargets();
       setTargets(result.targets);

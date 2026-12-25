@@ -61,3 +61,42 @@ def test_public_ca_pem_loader_accepts_one_certificate_and_rejects_multiple(tmp_p
     import pytest
     with pytest.raises(ValueError, match="exactly one certificate"):
         _load_der_ca_certificate(certificate_path)
+
+
+def test_server_migration_target_validation_checks_real_ca_certificate_and_nonce():
+    from datetime import datetime, timedelta, timezone
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from cryptography.x509.oid import NameOID
+    from app.server_migration_api import _validate_discovery_response
+
+    private_key = ed25519.Ed25519PrivateKey.generate()
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Vet med test clinic CA")])
+    now = datetime.now(timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(private_key.public_key())
+        .serial_number(1)
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(private_key, algorithm=None)
+    )
+    certificate_der = certificate.public_bytes(serialization.Encoding.DER)
+    nonce = "0123456789abcdef0123456789abcdef"
+    response = build_discovery_response(_probe(nonce), ca_certificate=certificate_der)
+    assert response is not None
+
+    verified = _validate_discovery_response(response, nonce)
+    assert verified is not None
+    assert verified["hostname"] == "vetmed.local"
+    assert verified["api_port"] == 8765
+    assert verified["verification_code"] == verified["ca_sha256"][-16:]
+
+    assert _validate_discovery_response(response, "f" * 32) is None
+    tampered = json.loads(response)
+    tampered["ca_sha256"] = "0" * 64
+    assert _validate_discovery_response(json.dumps(tampered).encode("utf-8"), nonce) is None

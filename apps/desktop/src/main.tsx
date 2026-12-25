@@ -11,7 +11,7 @@ async function bootstrap() {
     configureApiBase(runtimeApiBase);
   } catch {
     // Browser preview/dev fallback; production Tauri uses the Rust-selected URL.
-    configureApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
+    configureApiBase(import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? 'https://vetmed.local:8765' : 'http://127.0.0.1:8765'));
   }
 
   ReactDOM.createRoot(document.getElementById('root')!).render(

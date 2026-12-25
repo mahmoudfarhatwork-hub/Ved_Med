@@ -96,16 +96,15 @@ def test_stage_verified_migration_backup_rejects_bad_digest_without_pending_file
             io.BytesIO(backup.read_bytes()),
             expected_sha256="0" * 64,
             passphrase="MigrationPassphrase-2026",
-            database_url="postgresql+psycopg://vetmed:secret@127.0.0.1/vetmed",
+            database_url="sqlite:///unused.db",
             data_dir=tmp_path / "target-data",
+            allow_sqlite=True,
         )
     assert not pending_migration_path(tmp_path / "target-data").exists()
 
 
 def test_stage_verified_migration_backup_rejects_wrong_passphrase(tmp_path, monkeypatch):
     backup = _make_sqlite_backup(tmp_path)
-    original = __import__("app.server_migration", fromlist=["make_url"]).make_url
-
     class Parsed:
         def get_backend_name(self):
             return "sqlite"
@@ -120,6 +119,29 @@ def test_stage_verified_migration_backup_rejects_wrong_passphrase(tmp_path, monk
             data_dir=tmp_path / "target-data",
         )
     assert not pending_migration_path(tmp_path / "target-data").exists()
+
+
+def test_stage_verified_migration_backup_accepts_valid_development_fixture(tmp_path, monkeypatch):
+    backup = _make_sqlite_backup(tmp_path)
+
+    class Parsed:
+        def get_backend_name(self):
+            return "sqlite"
+
+    monkeypatch.setattr("app.server_migration.make_url", lambda _url: Parsed())
+    receipt = stage_verified_migration_backup(
+        io.BytesIO(backup.read_bytes()),
+        expected_sha256=hashlib.sha256(backup.read_bytes()).hexdigest(),
+        passphrase="MigrationPassphrase-2026",
+        database_url="sqlite:///unused.db",
+        data_dir=tmp_path / "target-data",
+        allow_sqlite=True,
+    )
+    pending = pending_migration_path(tmp_path / "target-data")
+    assert pending.is_file()
+    assert pending.read_bytes() == backup.read_bytes()
+    assert receipt.database_engine == "sqlite-development-only"
+    assert receipt.sha256 == hashlib.sha256(backup.read_bytes()).hexdigest()
 
 
 def test_stage_verified_migration_backup_refuses_to_replace_pending_package(tmp_path, monkeypatch):

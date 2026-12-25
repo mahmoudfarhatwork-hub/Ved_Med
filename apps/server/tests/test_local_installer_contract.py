@@ -1294,3 +1294,11 @@ def test_installer_discovers_existing_private_lan_server_before_first_host_setup
     assert "discovery.py" in smoke
     assert "More than one independent Vet med clinic server" in discovery
     assert "Verify the displayed CA code" in discovery
+
+
+
+def test_production_discovery_is_enabled_by_default_but_can_be_disabled_for_db_only_harnesses():
+    main = _main_api_script()
+    runner = (Path(__file__).resolve().parents[3] / "scripts" / "check-postgres-fefo-concurrency.py").read_text(encoding="utf-8")
+    assert 'os.environ.get("VETMED_DISCOVERY_ENABLED", "true")' in main
+    assert 'os.environ["VETMED_DISCOVERY_ENABLED"] = "false"' in runner

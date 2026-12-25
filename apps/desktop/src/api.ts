@@ -40,7 +40,11 @@ function resolveApiBase(value: string): string {
   return parsed.origin;
 }
 
-export const apiBase = resolveApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
+export let apiBase = resolveApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
+
+export function configureApiBase(value: string) {
+  apiBase = resolveApiBase(value);
+}
 
 function apiUrl(path: string): string {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\\\')) {

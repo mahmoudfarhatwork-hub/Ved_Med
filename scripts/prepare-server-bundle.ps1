@@ -39,7 +39,13 @@ $ScriptNames = @(
     'renew-lan-server-certificate.ps1',
     'assert-postgres17-install-safe.ps1',
     'download-postgres17-installer.ps1',
-    'download-python314-installer.ps1'
+    'download-python314-installer.ps1',
+    'prepare-server-migration-source.ps1',
+    'prepare-server-migration-target.ps1',
+    'send-server-migration.ps1',
+    'send-server-migration.py',
+    'complete-server-migration.ps1',
+    'demote-old-server-to-client.ps1'
 )
 foreach ($Name in $ScriptNames) {
     $Source = Join-Path $ScriptsSource $Name

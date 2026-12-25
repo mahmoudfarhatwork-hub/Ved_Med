@@ -9,7 +9,6 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
-from urllib.parse import urlparse
 
 from sqlalchemy.engine import make_url
 
@@ -83,6 +82,7 @@ def stage_verified_migration_backup(
     passphrase: str,
     database_url: str,
     data_dir: Path,
+    allow_sqlite: bool = False,
     max_bytes: int = MAX_ARCHIVE_BYTES,
 ) -> MigrationReceipt:
     """Stream, hash, decrypt and fully verify a transfer before publishing it as pending."""
@@ -95,7 +95,7 @@ def stage_verified_migration_backup(
         target_engine = make_url(database_url).get_backend_name()
     except Exception as exc:
         raise ServerMigrationError("The target database configuration is invalid.") from exc
-    if target_engine != "postgresql":
+    if target_engine != "postgresql" and not (allow_sqlite and target_engine == "sqlite"):
         raise ServerMigrationError("Server migration requires a PostgreSQL target database.")
 
     migration_dir = data_dir / "server-migration"
@@ -145,8 +145,9 @@ def stage_verified_migration_backup(
             if database_engine != target_engine:
                 raise ServerMigrationError("Migration package database type does not match the target server.")
             database_file = info.get("database_file")
-            if not isinstance(database_file, str) or not (payload / database_file).is_file():
-                raise ServerMigrationError("Migration package database file is missing.")
+            expected_database_file = "database.dump" if target_engine == "postgresql" else "database.sqlite"
+            if database_file != expected_database_file or not (payload / expected_database_file).is_file():
+                raise ServerMigrationError("Migration package database file is missing or has an invalid path.")
 
         os.replace(temporary_path, pending)
         temporary_path = None

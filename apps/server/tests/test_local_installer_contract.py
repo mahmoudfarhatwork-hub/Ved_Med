@@ -1302,3 +1302,16 @@ def test_production_discovery_is_enabled_by_default_but_can_be_disabled_for_db_o
     runner = (Path(__file__).resolve().parents[3] / "scripts" / "check-postgres-fefo-concurrency.py").read_text(encoding="utf-8")
     assert 'os.environ.get("VETMED_DISCOVERY_ENABLED", "true")' in main
     assert 'os.environ["VETMED_DISCOVERY_ENABLED"] = "false"' in runner
+
+
+
+def test_existing_local_clinic_server_is_preserved_during_reinstall():
+    repository_root = Path(__file__).resolve().parents[3]
+    discovery = (repository_root / "scripts" / "discover-and-join-clinic.ps1").read_text(encoding="utf-8")
+    guard = discovery.index("$existingApiTask = Get-ScheduledTask -TaskName 'VetMed API'")
+    network_probe = discovery.index("$responders = New-Object")
+    assert guard < network_probe
+    assert "https://vetmed.local:8765/health/ready" in discovery
+    assert "[EXISTING SERVER]" in discovery
+    assert "Refusing to create or join another clinic server" in discovery
+    assert "Refusing first-run setup to protect the existing clinic data" in discovery

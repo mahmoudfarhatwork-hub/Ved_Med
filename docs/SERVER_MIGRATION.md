@@ -124,4 +124,4 @@ The workflow retains the source's old database and the encrypted archive. It doe
 
 Automated unit/API/contract tests are included for archive staging, SHA-256 mismatch, wrong passphrases, one-time receiver token claims, HTTPS-only access, and refusal to overwrite an initialized target. The scripts are bundled with the server payload.
 
-A physical two-PC LAN transfer/restore/cutover has not yet been performed. The in-app server-transfer page is also not part of this implementation yet; this first increment supplies the API and administrator-operated handoff workflow. Do not treat CI success as proof of a physical clinic migration.
+A physical two-PC LAN transfer/restore/cutover has not yet been performed. The desktop app now includes a primary-administrator migration workspace with LAN discovery, target selection, data-transfer/fresh-clinic modes, copyable PowerShell commands and live status from the current server. Administrative scripts still run locally in an elevated PowerShell window on each PC; the app does not remotely elevate commands or claim unverified progress. Do not treat CI success as proof of a physical clinic migration.

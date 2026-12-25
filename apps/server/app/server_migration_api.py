@@ -110,6 +110,13 @@ def _validate_discovery_response(raw: bytes, nonce: str) -> dict | None:
 
 def _discover_clinic_peers(timeout_seconds: float = 1.8) -> list[dict]:
     local_addresses = _local_ipv4_addresses()
+    local_ca_fingerprint = None
+    try:
+        from .discovery import _load_der_ca_certificate
+        ca_path = Path(__file__).resolve().parents[1] / "certs" / "vetmed-root-ca.crt.pem"
+        local_ca_fingerprint = hashlib.sha256(_load_der_ca_certificate(ca_path)).hexdigest().upper()
+    except (OSError, ValueError):
+        pass
     bind_addresses = sorted(local_addresses) or ["0.0.0.0"]
     nonce = secrets.token_hex(16)
     probe = json.dumps({
@@ -159,7 +166,7 @@ def _discover_clinic_peers(timeout_seconds: float = 1.8) -> list[dict]:
                 if address in local_addresses or not parsed_address.is_private or parsed_address.is_loopback or parsed_address.is_link_local:
                     continue
                 valid = _validate_discovery_response(raw, nonce)
-                if valid is None:
+                if valid is None or (local_ca_fingerprint and valid["ca_sha256"] == local_ca_fingerprint):
                     continue
                 found[address] = {"ip_address": address, **valid}
     finally:

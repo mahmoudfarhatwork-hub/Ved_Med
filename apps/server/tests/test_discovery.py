@@ -45,3 +45,19 @@ def test_discovery_ignores_invalid_or_oversized_probes():
     assert build_discovery_response(_probe(), ca_certificate=b"ca", api_port=70000) is None
     invalid = json.dumps({"protocol":"wrong","version":1,"type":"probe","nonce":"0123456789abcdef0123456789abcdef"}).encode()
     assert build_discovery_response(invalid, ca_certificate=b"ca") is None
+
+
+
+def test_public_ca_pem_loader_accepts_one_certificate_and_rejects_multiple(tmp_path):
+    from app.discovery import _load_der_ca_certificate
+
+    encoded = base64.b64encode(b"synthetic-ca-der").decode("ascii")
+    pem = f"-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----\n"
+    certificate_path = tmp_path / "root-ca.pem"
+    certificate_path.write_text(pem, encoding="ascii")
+    assert _load_der_ca_certificate(certificate_path) == b"synthetic-ca-der"
+
+    certificate_path.write_text(pem + pem, encoding="ascii")
+    import pytest
+    with pytest.raises(ValueError, match="exactly one certificate"):
+        _load_der_ca_certificate(certificate_path)

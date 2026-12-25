@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from pathlib import Path
+import base64
 from types import SimpleNamespace
 
 from sqlalchemy import delete
 
 from app import server_migration_api as migration_api
 from app.models import AuthSession, User, UserPermission
+
+_PASS_B64 = base64.b64encode(b\"MigrationPassphrase-2026\").decode(\"ascii\")
 
 
 def _clear_target_users(client) -> None:
@@ -47,7 +49,7 @@ def test_migration_receiver_refuses_initialized_clinic_without_consuming_token(c
     response = _https_post(client, {
         "x-vetmed-migration-token": "A" * 64,
         "x-vetmed-migration-sha256": "0" * 64,
-        "x-vetmed-backup-passphrase": "MigrationPassphrase-2026",
+        "x-vetmed-backup-passphrase-b64": _PASS_B64,
     })
     assert response.status_code == 409
     assert "already has user accounts" in response.json()["detail"]

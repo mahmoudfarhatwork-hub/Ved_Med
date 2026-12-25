@@ -24,6 +24,7 @@ from sqlalchemy import and_, case, func, inspect, or_, select, text as sql_text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from .database import SessionLocal
+from .discovery import start_clinic_discovery_listener
 
 from .audit import append_audit, verify_audit_chain
 from .backup_tool import (
@@ -169,7 +170,16 @@ async def lifespan(application: FastAPI):
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS stock_movements_no_delete BEFORE DELETE ON stock_movements BEGIN SELECT RAISE(ABORT, 'stock_movements are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_update BEFORE UPDATE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_delete BEFORE DELETE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
-    yield
+    discovery_transport = None
+    if APP_ENV == "production":
+        discovery_transport = await start_clinic_discovery_listener(
+            Path(__file__).resolve().parents[1] / "certs" / "vetmed-root-ca.crt.pem"
+        )
+    try:
+        yield
+    finally:
+        if discovery_transport is not None:
+            discovery_transport.close()
 
 
 app = FastAPI(

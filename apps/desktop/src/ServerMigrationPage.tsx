@@ -215,14 +215,14 @@ export default function ServerMigrationPage() {
                 <input dir="ltr" value={targetInstallDirectory} onChange={event => setTargetInstallDirectory(event.target.value)}/>
               </label>
               <CommandCard id="target-prepare" title="تجهيز الجهاز المستهدف" description="على الجهاز الجديد — PowerShell بصلاحية Administrator. يعرض رمز الاستقبال ورمز CA مرة واحدة." command={targetPrepareCommand} copied={copied} disabled={!targetPrepareCommand.trim()} onCopy={copyCommand}/>
-              <div className="migration-inline-note">بعد نجاح هذه الخطوة، ارجع إلى هذه الصفحة واضغط «اكتشاف أجهزة الشبكة». لا تستخدم هذا الخادم كخادم عيادة فعلي قبل استعادة بيانات المصدر.</div>
+              <div className="migration-inline-note">بعد نجاح هذه الخطوة، ارجع إلى هذه الصفحة واضغط «اكتشاف أجهزة الشبكة». لا تستخدم هذا الخادم كخادم عيادة فعلي قبل استعادة بيانات المصدر، ولا تُعد ضم أجهزة الموظفين أثناء وجود الخادمين على الشبكة.</div>
             </div>
           </div>
           <div className="migration-step">
             <span className="migration-step-number">3</span>
             <div className="migration-step-content">
               <b>الخادم القديم — تجميد الكتابة والنسخة النهائية</b>
-              <p>بعد اكتشاف الجهاز الجديد والتأكد من رمز CA الذي عرضه، نفّذ الأمر على الجهاز القديم. سيوقف API ويأخذ نسخة نهائية مشفّرة ثم يعطّل مهمة الخادم. تتوقف أجهزة العيادة عن العمل حتى اكتمال الاستعادة.</p>
+              <p>بعد تجهيز الجهاز الجديد واكتشافه ومطابقة رمز CA، نفّذ الأمر على الجهاز القديم. سيوقف API ويأخذ نسخة نهائية مشفّرة ثم يعطّل مهمة الخادم. تتوقف أجهزة العيادة عن العمل حتى اكتمال الاستعادة.</p>
               <CommandCard id="source" title="تجهيز المصدر" description="على الجهاز القديم — PowerShell بصلاحية Administrator." command={sourceSnapshotCommand} copied={copied} onCopy={copyCommand}/>
             </div>
           </div>
@@ -230,7 +230,7 @@ export default function ServerMigrationPage() {
             <span className="migration-step-number">4</span>
             <div className="migration-step-content">
               <b>الجهاز القديم — إرسال الأرشيف المشفّر</b>
-              <p>أدخل المسار الكامل للنسخة التي أنشأها الأمر الأول، وتأكد من عنوان الجهاز الجديد. النقل يتحقق من شهادة الجهاز وبصمة SHA-256 قبل قبول الأرشيف.</p>
+              <p>أدخل المسار الكامل للنسخة التي أنشأها أمر الخطوة 3 على الجهاز القديم، وتأكد من عنوان الجهاز الجديد. النقل يتحقق من شهادة الجهاز وبصمة SHA-256 قبل قبول الأرشيف.</p>
               <label className="migration-field">مسار ملف النسخة النهائية على الجهاز القديم
                 <input dir="ltr" value={archivePath} onChange={event => setArchivePath(event.target.value)} placeholder="C:\ProgramData\VetMed\data\server-migration-outbox\VetMed_....vmbak"/>
               </label>

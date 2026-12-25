@@ -5,6 +5,24 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $Protocol = 'vetmed-clinic-discovery'
 $DiscoveryPort = 8766
+$existingApiTask = Get-ScheduledTask -TaskName 'VetMed API' -ErrorAction SilentlyContinue
+$existingApiListener = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
+if ($existingApiTask -and $existingApiListener.Count -gt 0) {
+    try {
+        $localHealth = Invoke-RestMethod -Uri 'https://vetmed.local:8765/health/ready' -TimeoutSec 5 -ErrorAction Stop
+        if ($localHealth.status -eq 'ready' -and $localHealth.database -eq 'reachable' -and $localHealth.storage -eq 'writable') {
+            Write-Host '[EXISTING SERVER] This PC already hosts a healthy Vet med clinic. Keeping the current server and database; no migration or first-run setup will run.' -ForegroundColor Green
+            exit 0
+        }
+        throw 'The local Vet med API returned an unexpected readiness response.'
+    }
+    catch {
+        throw "This PC already has the VetMed API scheduled task and a listener on port 8765, but the server is not healthy. Refusing to create or join another clinic server. Repair the existing host first. Details: $($_.Exception.Message)"
+    }
+}
+if ($existingApiTask -and $existingApiListener.Count -eq 0) {
+    throw 'A VetMed API scheduled task already exists on this PC but is not listening on port 8765. Refusing first-run setup to protect the existing clinic data. Repair or inspect the current server first.'
+}
 $privateProfiles = @(Get-NetConnectionProfile -ErrorAction Stop | Where-Object { $_.NetworkCategory -eq 'Private' })
 if ($privateProfiles.Count -eq 0) { throw 'No Private network profile is active. Set the clinic Ethernet/Wi-Fi network to Private before discovering or joining a clinic.' }
 

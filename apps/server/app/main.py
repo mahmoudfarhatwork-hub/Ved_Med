@@ -62,6 +62,7 @@ from .security import (
     token_digest, verify_password, _utc_datetime,
 )
 from .request_limits import UploadBodyLimitMiddleware
+from .server_migration_api import router as server_migration_router
 from .models import utcnow
 
 @asynccontextmanager
@@ -188,8 +189,6 @@ app = FastAPI(
     redoc_url=None if APP_ENV == "production" else "/redoc",
     openapi_url=None if APP_ENV == "production" else "/openapi.json",
 )
-from .server_migration_api import router as server_migration_router
-
 app.include_router(server_migration_router)
 app.add_middleware(UploadBodyLimitMiddleware)
 app.add_middleware(

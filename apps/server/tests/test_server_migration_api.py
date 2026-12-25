@@ -106,3 +106,47 @@ def test_migration_receiver_restores_token_after_rejected_authorization(client, 
     })
     assert response.status_code == 401
     assert token_file.read_text(encoding="ascii") == "D" * 64
+
+
+def test_migration_status_is_visible_only_to_primary_admin(client, admin_headers, staff_headers, monkeypatch, tmp_path):
+    monkeypatch.setattr(migration_api, "APP_ENV", "production")
+    monkeypatch.setattr(migration_api, "TOKEN_FILE", tmp_path / "receiver.token")
+    monkeypatch.setattr(migration_api, "MIGRATION_DIRECTORY", tmp_path / "server-migration")
+    (tmp_path / "receiver.token").write_text("one-time", encoding="ascii")
+    (tmp_path / "server-migration").mkdir()
+    (tmp_path / "server-migration" / "pending-server-transfer.vmbak").write_bytes(b"verified-placeholder")
+
+    response = client.get("/api/server-migration/status", headers=admin_headers)
+    assert response.status_code == 200
+    assert response.json()["production"] is True
+    assert response.json()["receiver_prepared"] is True
+    assert response.json()["pending_restore"] is True
+
+    denied = client.get("/api/server-migration/status", headers=staff_headers)
+    assert denied.status_code == 403
+
+
+def test_lan_target_discovery_is_primary_admin_only_and_returns_verified_candidates(client, admin_headers, staff_headers, monkeypatch):
+    monkeypatch.setattr(migration_api, "APP_ENV", "production")
+    expected = [{
+        "ip_address": "192.168.1.55",
+        "hostname": "vetmed.local",
+        "api_port": 8765,
+        "ca_sha256": "A" * 64,
+        "verification_code": "A" * 16,
+    }]
+    monkeypatch.setattr(migration_api, "_discover_clinic_peers", lambda: expected)
+
+    response = client.post("/api/server-migration/discover-targets", headers=admin_headers)
+    assert response.status_code == 200
+    assert response.json()["targets"] == expected
+    assert response.json()["discovery_port"] == 8766
+
+    denied = client.post("/api/server-migration/discover-targets", headers=staff_headers)
+    assert denied.status_code == 403
+
+
+def test_lan_target_discovery_is_unavailable_in_development(client, admin_headers, monkeypatch):
+    monkeypatch.setattr(migration_api, "APP_ENV", "development")
+    response = client.post("/api/server-migration/discover-targets", headers=admin_headers)
+    assert response.status_code == 409

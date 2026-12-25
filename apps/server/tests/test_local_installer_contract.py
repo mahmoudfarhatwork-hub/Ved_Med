@@ -1344,6 +1344,7 @@ def test_server_migration_scripts_are_bundled_and_preserve_single_host_cutover()
     sender = (repository_root / "scripts" / "send-server-migration.py").read_text(encoding="utf-8")
     restore = (repository_root / "scripts" / "complete-server-migration.ps1").read_text(encoding="utf-8")
     demote = (repository_root / "scripts" / "demote-old-server-to-client.ps1").read_text(encoding="utf-8")
+    recover = (repository_root / "scripts" / "recover-server-migration-receiver.ps1").read_text(encoding="utf-8")
 
     for script_name in (
         "prepare-server-migration-source.ps1",
@@ -1352,6 +1353,7 @@ def test_server_migration_scripts_are_bundled_and_preserve_single_host_cutover()
         "send-server-migration.py",
         "complete-server-migration.ps1",
         "demote-old-server-to-client.ps1",
+        "recover-server-migration-receiver.ps1",
     ):
         assert script_name in bundle
     assert "Stop-ScheduledTask -TaskName $TaskName" in source
@@ -1367,3 +1369,5 @@ def test_server_migration_scripts_are_bundled_and_preserve_single_host_cutover()
     assert "restore-backup.ps1" in restore
     assert "Disable-ScheduledTask -TaskName $TaskName" in demote
     assert "join-clinic.ps1" in demote
+    assert "pending-server-transfer.vmbak" in recover
+    assert "Move-Item -LiteralPath $ClaimedTokenFile -Destination $TokenFile" in recover

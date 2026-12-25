@@ -7,7 +7,9 @@ Set-StrictMode -Version Latest
 
 $InstallRoot = Join-Path $env:ProgramData 'VetMed'
 $ServerRoot = Join-Path $InstallRoot 'apps\server'
-$DataRoot = Join-Path $InstallRoot 'data'
+$ScriptsRoot = Join-Path $InstallRoot 'scripts'
+. (Join-Path $ScriptsRoot 'load-server-env.ps1') -EnvFile 'apps/server/.env'
+$DataRoot = if ($env:VETMED_DATA_DIR) { [IO.Path]::GetFullPath($env:VETMED_DATA_DIR) } else { Join-Path $InstallRoot 'data' }
 $Python = Join-Path $ServerRoot '.venv\Scripts\python.exe'
 $TokenFile = Join-Path $DataRoot 'server-migration-receiver.token'
 $PendingFile = Join-Path $DataRoot 'server-migration\pending-server-transfer.vmbak'

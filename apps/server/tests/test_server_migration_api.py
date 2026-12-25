@@ -150,3 +150,42 @@ def test_lan_target_discovery_is_unavailable_in_development(client, admin_header
     monkeypatch.setattr(migration_api, "APP_ENV", "development")
     response = client.post("/api/server-migration/discover-targets", headers=admin_headers)
     assert response.status_code == 409
+
+def test_migration_receiver_restores_token_when_archive_verification_fails(client, monkeypatch, tmp_path):
+    _clear_target_users(client)
+    token_file = tmp_path / "receiver.token"
+    token_file.write_text("F" * 64, encoding="ascii")
+    migration_directory = tmp_path / "migration-staging"
+    data_directory = tmp_path / "target-data"
+    monkeypatch.setattr(migration_api, "APP_ENV", "production")
+    monkeypatch.setattr(migration_api, "TOKEN_FILE", token_file)
+    monkeypatch.setattr(migration_api, "MIGRATION_DIRECTORY", migration_directory)
+    monkeypatch.setattr(migration_api, "DATA_DIR", data_directory)
+    monkeypatch.setattr(
+        migration_api,
+        "DATABASE_URL",
+        "postgresql+psycopg://unused:unused@127.0.0.1/vetmed",
+    )
+
+    def reject_archive_verification(stream, **kwargs):
+        assert stream.read() == b"encrypted-transfer"
+        raise migration_api.ServerMigrationError("simulated archive verification failure")
+
+    monkeypatch.setattr(
+        migration_api,
+        "stage_verified_migration_backup",
+        reject_archive_verification,
+    )
+
+    response = _https_post(client, {
+        "x-vetmed-migration-token": "F" * 64,
+        "x-vetmed-migration-sha256": "f" * 64,
+        "x-vetmed-backup-passphrase-b64": _PASS_B64,
+    })
+
+    assert response.status_code == 422
+    assert token_file.read_text(encoding="ascii") == "F" * 64
+    assert not (data_directory / "server-migration" / "pending-server-transfer.vmbak").exists()
+    assert migration_directory.is_dir()
+    assert list(migration_directory.iterdir()) == []
+

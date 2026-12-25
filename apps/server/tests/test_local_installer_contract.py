@@ -1371,3 +1371,22 @@ def test_server_migration_scripts_are_bundled_and_preserve_single_host_cutover()
     assert "join-clinic.ps1" in demote
     assert "pending-server-transfer.vmbak" in recover
     assert "Move-Item -LiteralPath $ClaimedTokenFile -Destination $TokenFile" in recover
+
+
+
+def test_tauri_uses_the_joined_lan_clinic_endpoint_in_release_builds():
+    repository_root = Path(__file__).resolve().parents[3]
+    api = (repository_root / "apps" / "desktop" / "src" / "api.ts").read_text(encoding="utf-8")
+    desktop_main = (repository_root / "apps" / "desktop" / "src" / "main.tsx").read_text(encoding="utf-8")
+    rust_main = (repository_root / "apps" / "desktop" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
+    join = (repository_root / "scripts" / "join-clinic.ps1").read_text(encoding="utf-8")
+    first_run = _first_run_script()
+
+    assert "export let apiBase" in api
+    assert "configureApiBase" in api
+    assert "invoke<string>('get_api_base_url')" in desktop_main
+    assert "get_api_base_url" in rust_main
+    assert "https://vetmed.local:8765" in rust_main
+    assert "http://127.0.0.1:8765" in rust_main
+    assert "$Entry = [string]$ServerIp + [char]9 + $Hostname" in join
+    assert '"127.0.0.1 vetmed.local"' in first_run

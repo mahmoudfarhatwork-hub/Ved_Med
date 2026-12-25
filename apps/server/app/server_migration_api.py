@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import os
 import base64
+import os
 import tempfile
 from pathlib import Path
 
@@ -22,9 +22,6 @@ from .server_migration import (
 router = APIRouter()
 TOKEN_FILE = DATA_DIR / "server-migration-receiver.token"
 MIGRATION_DIRECTORY = DATA_DIR / "server-migration"
-CHUNK_BYTES = 1024 * 1024
-
-
 @router.post("/api/server-migration/receive", status_code=201)
 async def receive_server_migration(request: Request):
     """Receive one encrypted clinic snapshot on a fresh target host; never restore online."""

@@ -171,7 +171,7 @@ async def lifespan(application: FastAPI):
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_update BEFORE UPDATE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_delete BEFORE DELETE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
     discovery_transport = None
-    if APP_ENV == "production":
+    if APP_ENV == "production" and os.environ.get("VETMED_DISCOVERY_ENABLED", "true").strip().lower() not in {"0", "false", "no"}:
         discovery_transport = await start_clinic_discovery_listener(
             Path(__file__).resolve().parents[1] / "certs" / "vetmed-root-ca.crt.pem"
         )

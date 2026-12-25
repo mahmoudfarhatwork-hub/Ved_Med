@@ -7,7 +7,7 @@ import ipaddress
 import json
 import os
 import secrets
-import select
+import select as socket_select
 import socket
 import tempfile
 import time
@@ -145,7 +145,7 @@ def _discover_clinic_peers(timeout_seconds: float = 1.8) -> list[dict]:
                     except OSError:
                         continue
                 next_probe = now + 0.4
-            readable, _, _ = select.select(sockets, [], [], min(0.2, max(0.0, deadline - now)))
+            readable, _, _ = socket_select.select(sockets, [], [], min(0.2, max(0.0, deadline - now)))
             for sock in readable:
                 try:
                     raw, peer = sock.recvfrom(DISCOVERY_MAX_RESPONSE_BYTES + 1)

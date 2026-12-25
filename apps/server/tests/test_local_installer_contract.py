@@ -1415,7 +1415,7 @@ def test_server_migration_workspace_is_primary_admin_only_and_discovers_verified
     assert "navigator.clipboard.writeText" in page
     assert "لا ينفّذ أوامر مرتفعة الصلاحية عن بُعد" in page
     assert "prepare-server-migration-source.ps1" in page
-    assert "prepare-server-migration-target.ps1" in page
+    assert "install-server-migration-target.ps1" in page
     assert "complete-server-migration.ps1" in page
     assert "demote-old-server-to-client.ps1" in page
 
@@ -1437,8 +1437,10 @@ def test_standby_migration_target_installer_bypasses_discovery_without_bootstrap
     script = (repository_root / "scripts" / "install-server-migration-target.ps1").read_text(encoding="utf-8")
     bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
 
-    assert "VETMED_SKIP_SERVER_SETUP" in script
+    page = (repository_root / "apps" / "desktop" / "src" / "ServerMigrationPage.tsx").read_text(encoding="utf-8")
+    assert "VETMED_SKIP_SERVER_SETUP" in page
     assert "prepare-server-migration-target.ps1" in script
+    assert "InstallDirectory" in script
     assert "first-run-local-server.ps1" in script
     assert "Get-ScheduledTask -TaskName 'VetMed API'" in script
     assert "Get-NetTCPConnection -LocalPort 8765" in script

@@ -1357,7 +1357,7 @@ def test_server_migration_scripts_are_bundled_and_preserve_single_host_cutover()
     assert "Stop-ScheduledTask -TaskName $TaskName" in source
     assert "Disable-ScheduledTask -TaskName $TaskName" in source
     assert "create --destination $outbox" in source
-    assert "384" not in target  # token entropy comes from 48 random bytes below.
+    assert "New-Object byte[] 48" in target
     assert "GetBytes($bytes)" in target
     assert "FileMode]::CreateNew" in target
     assert "ca_sha256" in sender

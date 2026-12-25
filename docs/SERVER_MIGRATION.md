@@ -121,7 +121,7 @@ The script keeps the old API task disabled, imports the new clinic CA only after
 On each existing workstation other than the new server and the former source PC, open PowerShell as Administrator and run:
 
 ```powershell
-& "$env:ProgramData\\VetMed\\scripts\\discover-and-join-clinic.ps1"
+& "$env:ProgramData\VetMed\scripts\discover-and-join-clinic.ps1"
 ```
 
 This reruns nonce-bound LAN discovery and the verified join flow, then updates that workstation's `vetmed.local` mapping to the new server address. Compare the CA verification code with the code shown on the new target before accepting trust. If discovery is unavailable, use the new target's join ZIP with `join-clinic.ps1`.
@@ -139,7 +139,7 @@ To create a completely new empty clinic instead:
 6. On every other existing workstation, rerun discovery from elevated PowerShell:
 
 ```powershell
-& "$env:ProgramData\\VetMed\\scripts\\discover-and-join-clinic.ps1"
+& "$env:ProgramData\VetMed\scripts\discover-and-join-clinic.ps1"
 ```
 
 Compare the CA verification code with the new server before accepting the join. Existing clients may still map `vetmed.local` to the former host's IP, so each workstation must be checked individually before resuming clinic work.

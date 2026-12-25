@@ -78,7 +78,11 @@ jobs:
           cargo update -p serde_core --precise 1.0.230
           cargo update -p serde_derive --precise 1.0.230
           cargo update -p pin-project-lite --precise 0.2.19
-          cargo update -p sha2@0.11.2 --precise 0.11.3
+          if awk '/^name = "sha2"$/ { getline; if ($0 == "version = \"0.11.2\"") found=1 } END { exit !found }' Cargo.lock; then
+            cargo update -p sha2@0.11.2 --precise 0.11.3
+          else
+            echo "sha2 0.11.2 is absent; the lockfile already contains the patched SHA-2 0.11 release."
+          fi
       - name: Commit refreshed dependency lockfiles
         working-directory: apps/desktop
         run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund

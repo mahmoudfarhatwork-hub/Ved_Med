@@ -1430,3 +1430,17 @@ def test_server_migration_workspace_distinguishes_data_transfer_from_fresh_clini
     assert "لا يتم نقل المرضى أو الحسابات أو السجلات" in page
     assert "pending_restore" in page
     assert "verification_code" in page
+
+
+def test_standby_migration_target_installer_bypasses_discovery_without_bootstrapping_users():
+    repository_root = Path(__file__).resolve().parents[3]
+    script = (repository_root / "scripts" / "install-server-migration-target.ps1").read_text(encoding="utf-8")
+    bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
+
+    assert "VETMED_SKIP_SERVER_SETUP" in script
+    assert "prepare-server-migration-target.ps1" in script
+    assert "first-run-local-server.ps1" in script
+    assert "Get-ScheduledTask -TaskName 'VetMed API'" in script
+    assert "Get-NetTCPConnection -LocalPort 8765" in script
+    assert "Do NOT create its first administrator" in script
+    assert "'install-server-migration-target.ps1'" in bundle

@@ -1,8 +1,6 @@
 #requires -RunAsAdministrator
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$InstallerPath,
     [string]$InstallDirectory = (Join-Path $env:ProgramFiles 'Vet med')
 )
 
@@ -12,10 +10,14 @@ Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') {
     throw 'Migration target preparation is supported on Windows only.'
 }
-if (!(Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
-    throw "Vet med installer was not found: $InstallerPath"
+$PackageRoot = Join-Path $InstallDirectory 'resources\server-package'
+$FirstRunScript = Join-Path $PackageRoot 'scripts\first-run-local-server.ps1'
+$PrepareTargetScript = Join-Path $PackageRoot 'scripts\prepare-server-migration-target.ps1'
+foreach ($required in @($FirstRunScript, $PrepareTargetScript)) {
+    if (!(Test-Path -LiteralPath $required -PathType Leaf)) {
+        throw "Vet med server package is missing. Install the desktop using VETMED_SKIP_SERVER_SETUP=1 first: $required"
+    }
 }
-$InstallerPath = (Resolve-Path -LiteralPath $InstallerPath).Path
 
 $existingTask = Get-ScheduledTask -TaskName 'VetMed API' -ErrorAction SilentlyContinue
 if ($existingTask) {
@@ -26,39 +28,10 @@ if ($existingListener.Count -gt 0) {
     throw 'TCP/8765 is already in use. Refusing to prepare a second Vet med API on this PC.'
 }
 
-# Bypass only the installer discovery hook. The target is intentionally
-# created as a separate, empty standby host; no clinic clients should be
-# redirected to it and no first administrator should be created yet.
-$previousSkip = $env:VETMED_SKIP_SERVER_SETUP
-try {
-    $env:VETMED_SKIP_SERVER_SETUP = '1'
-    Write-Host '[1/3] Installing the Vet med desktop and server package without auto-joining the existing clinic...' -ForegroundColor Cyan
-    $installer = Start-Process -FilePath $InstallerPath -Wait -PassThru
-    if ($installer.ExitCode -ne 0) {
-        throw "Vet med installer failed or was cancelled (exit code $($installer.ExitCode))."
-    }
-}
-finally {
-    if ($null -eq $previousSkip) {
-        Remove-Item Env:\VETMED_SKIP_SERVER_SETUP -ErrorAction SilentlyContinue
-    } else {
-        $env:VETMED_SKIP_SERVER_SETUP = $previousSkip
-    }
-}
-
-$PackageRoot = Join-Path $InstallDirectory 'resources\server-package'
-$FirstRunScript = Join-Path $PackageRoot 'scripts\first-run-local-server.ps1'
-$PrepareTargetScript = Join-Path $PackageRoot 'scripts\prepare-server-migration-target.ps1'
-foreach ($required in @($FirstRunScript, $PrepareTargetScript)) {
-    if (!(Test-Path -LiteralPath $required -PathType Leaf)) {
-        throw "The installed migration target payload is incomplete: $required"
-    }
-}
-
-Write-Host '[2/3] Provisioning a fresh, empty Vet med PostgreSQL host...' -ForegroundColor Cyan
+Write-Host '[1/2] Provisioning a fresh, empty Vet med PostgreSQL host...' -ForegroundColor Cyan
 & $FirstRunScript -PackageRoot $PackageRoot
 
-Write-Host '[3/3] Preparing the one-time encrypted migration receiver...' -ForegroundColor Cyan
+Write-Host '[2/2] Preparing the one-time encrypted migration receiver...' -ForegroundColor Cyan
 & $PrepareTargetScript
 
 Write-Host ''

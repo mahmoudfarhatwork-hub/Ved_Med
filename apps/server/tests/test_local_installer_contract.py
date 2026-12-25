@@ -1411,6 +1411,7 @@ def test_server_migration_workspace_is_primary_admin_only_and_discovers_verified
     assert "secrets.compare_digest" in router
     assert "certificate.not_valid_after_utc" in router
     assert "socket_select.select" in router
+    assert "local_ca_fingerprint" in router
     assert "PowerShell بصلاحية Administrator" in page
     assert "navigator.clipboard.writeText" in page
     assert "لا ينفّذ أوامر مرتفعة الصلاحية عن بُعد" in page

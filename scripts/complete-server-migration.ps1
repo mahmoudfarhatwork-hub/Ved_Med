@@ -57,6 +57,38 @@ try {
         throw "Offline restore failed (exit code $LASTEXITCODE). Keep the target API disabled and retain the archive for recovery."
     }
 
+    # Restored databases can be from an older clinic build. Apply forward-only
+    # Alembic migrations with the protected owner credential before API startup.
+    $ServerRoot = Join-Path $InstallRoot 'apps\\server'
+    . (Join-Path $ScriptsRoot 'load-server-env.ps1') -EnvFile 'apps/server/.env'
+    $Python = Join-Path $ServerRoot '.venv\\Scripts\\python.exe'
+    $MigrationSecretFile = Join-Path (Join-Path $InstallRoot 'secrets') 'database-migration-url.secret'
+    if (!(Test-Path -LiteralPath $MigrationSecretFile -PathType Leaf)) {
+        throw 'The protected database migration credential is missing. The restored target remains offline.'
+    }
+    $MigrationUrl = (Get-Content -LiteralPath $MigrationSecretFile -Raw).Trim()
+    if (!$MigrationUrl.StartsWith('postgresql')) {
+        throw 'The protected database migration credential is invalid. The restored target remains offline.'
+    }
+    $PreviousMigrationUrl = $env:VETMED_MIGRATION_DATABASE_URL
+    try {
+        $env:VETMED_MIGRATION_DATABASE_URL = $MigrationUrl
+        Push-Location $ServerRoot
+        try {
+            & $Python -m alembic upgrade head
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Forward database migrations failed. Keep the target API disabled and retain the encrypted archive.'
+            }
+        }
+        finally {
+            Pop-Location
+        }
+    }
+    finally {
+        $env:VETMED_MIGRATION_DATABASE_URL = $PreviousMigrationUrl
+        $MigrationUrl = $null
+    }
+
     Enable-ScheduledTask -TaskName $TaskName | Out-Null
     Start-ScheduledTask -TaskName $TaskName
     $ready = $false

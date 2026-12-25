@@ -62,29 +62,48 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ github.event_name == 'push' && github.ref_name || github.sha }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: '22'
-      - name: Regenerate lockfile from the exact package manifest
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Regenerate npm lockfile from the exact package manifest
         working-directory: apps/desktop
         run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-      - name: Commit lockfile on the audit branch
+      - name: Update vulnerable and yanked Rust lockfile entries
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo update -p serde_json --precise 1.0.157
+          cargo update -p serde --precise 1.0.230
+          cargo update -p serde_core --precise 1.0.230
+          cargo update -p serde_derive --precise 1.0.230
+          cargo update -p pin-project-lite --precise 0.2.19
+          cargo update -p sha2 --precise 0.11.3
+      - name: Commit refreshed dependency lockfiles
+        working-directory: apps/desktop
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Commit refreshed dependency lockfiles
         id: sync
         shell: bash
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add apps/desktop/package-lock.json
+          git add apps/desktop/package-lock.json apps/desktop/src-tauri/Cargo.lock
           if git diff --cached --quiet; then
-            echo "No lockfile changes."
+            echo "No dependency lockfile changes."
+          elif [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$GITHUB_REPOSITORY" == "${{ github.event.pull_request.head.repo.full_name }}" ]]; then
+            git commit -m "chore: update dependency lockfiles after security audit"
+            git fetch origin "$GITHUB_HEAD_REF"
+            git rebase "origin/$GITHUB_HEAD_REF"
+            git push origin "HEAD:$GITHUB_HEAD_REF"
           elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            git commit -m "chore: refresh desktop lockfile after Vite security update"
+            git commit -m "chore: refresh dependency lockfiles after security audit"
             git fetch origin "$GITHUB_REF_NAME"
             git rebase "origin/$GITHUB_REF_NAME"
             git push origin "HEAD:$GITHUB_REF_NAME"
           else
-            echo "Lockfile regenerated for validation; pull-request commits are not pushed."
+            echo "Fork PR: dependency lockfiles were regenerated for validation but cannot be pushed to the contributor branch."
+            exit 1
           fi
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -433,18 +452,33 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
-      - name: Scan repository history with Gitleaks
+      - name: Scan pull-request changes with Gitleaks
         uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_VERSION: '8.30.1'
           GITLEAKS_ENABLE_COMMENTS: 'false'
+      - name: Scan all fetched Git refs and commit history
+        shell: bash
+        run: |
+          test -x /tmp/gitleaks-8.30.1/gitleaks
+          /tmp/gitleaks-8.30.1/gitleaks git --redact --verbose --exit-code=2 --log-opts=--all --report-format=sarif --report-path=all-history.sarif
+      - name: Upload full-history secret scan report
+        uses: actions/upload-artifact@v4
+        with:
+          name: vetmed-gitleaks-all-history-${{ github.run_number }}
+          path: all-history.sarif
+          if-no-files-found: error
+          retention-days: 7
 
   rust-audit:
     name: Rust dependency vulnerability audit
+    needs: [lockfile-sync]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.lockfile-sync.outputs.sha || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
       - name: Install RustSec cargo-audit
         run: cargo install cargo-audit --locked --version 0.23.0
@@ -469,7 +503,7 @@ jobs:
         working-directory: apps/server
         env:
           PYTHONPATH: .
-        run: python -m pytest -q --cov=app --cov-branch --cov-report=term-missing --cov-report=xml:coverage.xml
+        run: python -m pytest -q --cov=app --cov-branch --cov-fail-under=75 --cov-report=term-missing --cov-report=xml:coverage.xml
       - name: Upload coverage report
         uses: actions/upload-artifact@v4
         with:

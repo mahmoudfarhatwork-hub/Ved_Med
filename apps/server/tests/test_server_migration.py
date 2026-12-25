@@ -153,11 +153,6 @@ def test_stage_verified_migration_backup_refuses_to_replace_pending_package(tmp_
     pending.parent.mkdir(parents=True)
     pending.write_bytes(b"already-staged")
 
-    class Parsed:
-        def get_backend_name(self):
-            return "sqlite"
-
-    monkeypatch.setattr("app.server_migration.make_url", lambda _url: Parsed())
     with pytest.raises(ServerMigrationConflict, match="already waiting"):
         stage_verified_migration_backup(
             io.BytesIO(backup.read_bytes()),

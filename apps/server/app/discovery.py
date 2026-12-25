@@ -79,13 +79,13 @@ class ClinicDiscoveryProtocol(asyncio.DatagramProtocol):
 
 async def start_clinic_discovery_listener(
     certificate_path: Path, *, host: str = "0.0.0.0", port: int = DISCOVERY_PORT
-) -> asyncio.DatagramTransport | None:
+) -> asyncio.DatagramTransport:
     """Start the LAN discovery responder; the clinic API remains available if UDP is unavailable."""
     try:
         ca_certificate = _load_der_ca_certificate(certificate_path)
     except (OSError, ValueError) as exc:
-        logger.warning("Clinic discovery is disabled because the public CA certificate is unavailable: %s", exc)
-        return None
+        logger.error("Production clinic discovery cannot start without its public CA certificate: %s", exc)
+        raise RuntimeError("Clinic LAN discovery cannot start because its public CA certificate is unavailable.") from exc
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.bind((host, port))
@@ -96,5 +96,5 @@ async def start_clinic_discovery_listener(
         return transport
     except OSError as exc:
         sock.close()
-        logger.warning("Vet med LAN discovery could not bind UDP/%s: %s", port, exc)
-        return None
+        logger.error("Production clinic discovery cannot bind UDP/%s: %s", port, exc)
+        raise RuntimeError(f"Clinic LAN discovery could not bind UDP/{port}.") from exc

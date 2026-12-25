@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import base64
 import tempfile
 from pathlib import Path
 
@@ -38,9 +39,13 @@ async def receive_server_migration(request: Request):
 
     supplied_token = request.headers.get("x-vetmed-migration-token", "")
     expected_sha256 = request.headers.get("x-vetmed-migration-sha256", "")
-    passphrase = request.headers.get("x-vetmed-backup-passphrase", "")
-    if not supplied_token or not expected_sha256 or not passphrase:
+    passphrase_encoded = request.headers.get("x-vetmed-backup-passphrase-b64", "")
+    if not supplied_token or not expected_sha256 or not passphrase_encoded:
         raise HTTPException(401, "Migration authorization and integrity headers are required.")
+    try:
+        passphrase = base64.b64decode(passphrase_encoded, validate=True).decode("utf-8")
+    except Exception as exc:
+        raise HTTPException(422, "Migration passphrase header is invalid.") from exc
     if len(passphrase) < 16 or len(passphrase) > 256 or not passphrase.strip():
         raise HTTPException(422, "Migration passphrase must contain 16 to 256 non-blank characters.")
 

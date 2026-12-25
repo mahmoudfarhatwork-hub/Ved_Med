@@ -37,7 +37,8 @@ $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
 $completed = $false
 try {
     Disable-ScheduledTask -TaskName $TaskName | Out-Null
-    if ($task.State -in @('Running', 'Queued')) {
+    $existingListeners = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
+    if ($task.State -in @('Running', 'Queued') -or $existingListeners.Count -gt 0) {
         Stop-ScheduledTask -TaskName $TaskName
     }
 

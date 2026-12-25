@@ -1,0 +1,265 @@
+import { useEffect, useMemo, useState } from 'react';
+import { api } from './api';
+
+type Mode = 'data' | 'fresh';
+type Target = {
+  ip_address: string;
+  hostname: string;
+  api_port: number;
+  ca_sha256: string;
+  verification_code: string;
+};
+type MigrationStatus = {
+  production: boolean;
+  receiver_prepared: boolean;
+  receiver_processing: boolean;
+  pending_restore: boolean;
+  server_database: string;
+  can_manage: boolean;
+};
+
+function psQuote(value: string): string {
+  return "'" + value.replace(/'/g, "''") + "'";
+}
+
+function CommandCard({
+  id,
+  title,
+  description,
+  command,
+  copied,
+  disabled = false,
+  onCopy,
+}: {
+  id: string;
+  title: string;
+  description: string;
+  command: string;
+  copied: string;
+  disabled?: boolean;
+  onCopy: (id: string, command: string) => void;
+}) {
+  return (
+    <section className="migration-command">
+      <div className="migration-command-heading">
+        <div><b>{title}</b><p>{description}</p></div>
+        <button type="button" className="secondary" disabled={disabled || !command} onClick={() => onCopy(id, command)}>
+          {copied === id ? 'تم النسخ ✓' : 'نسخ الأمر'}
+        </button>
+      </div>
+      <pre dir="ltr"><code>{command || 'أكمل البيانات المطلوبة بالأعلى لعرض الأمر.'}</code></pre>
+    </section>
+  );
+}
+
+export default function ServerMigrationPage() {
+  const [mode, setMode] = useState<Mode>('data');
+  const [status, setStatus] = useState<MigrationStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState(true);
+  const [statusError, setStatusError] = useState('');
+  const [targets, setTargets] = useState<Target[]>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoverError, setDiscoverError] = useState('');
+  const [selectedIp, setSelectedIp] = useState('');
+  const [manualIp, setManualIp] = useState('');
+  const [archivePath, setArchivePath] = useState('');
+  const [joinPackagePath, setJoinPackagePath] = useState('C:\\Users\\Public\\Documents\\Vet med\\VetMed-Clinic-Join.zip');
+  const [copied, setCopied] = useState('');
+  const [copyError, setCopyError] = useState('');
+
+  const targetIp = manualIp.trim() || selectedIp;
+  const selectedTarget = useMemo(() => targets.find(item => item.ip_address === selectedIp) || null, [targets, selectedIp]);
+
+  async function refreshStatus() {
+    setStatusLoading(true);
+    setStatusError('');
+    try {
+      setStatus(await api.serverMigrationStatus());
+    } catch (error) {
+      setStatusError((error as Error).message || 'تعذر قراءة حالة النقل.');
+    } finally {
+      setStatusLoading(false);
+    }
+  }
+
+  async function discoverTargets() {
+    setDiscovering(true);
+    setDiscoverError('');
+    try {
+      const result = await api.discoverServerMigrationTargets();
+      setTargets(result.targets);
+      if (result.targets.length === 1) {
+        setSelectedIp(result.targets[0].ip_address);
+        setManualIp(result.targets[0].ip_address);
+      } else if (result.targets.length === 0) {
+        setDiscoverError('لم يتم العثور على جهاز Vet med آخر يعلن عن نفسه على الشبكة الحالية. أدخل عنوان الجهاز يدويًا أو تأكد من تشغيل خادم الهدف.');
+      } else {
+        setDiscoverError('تم العثور على أكثر من جهاز. اختر الجهاز المقصود وتحقق من رمز شهادة العيادة قبل المتابعة.');
+      }
+    } catch (error) {
+      setDiscoverError((error as Error).message || 'فشل البحث عن الأجهزة.');
+    } finally {
+      setDiscovering(false);
+    }
+  }
+
+  async function copyCommand(id: string, command: string) {
+    setCopyError('');
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(id);
+      window.setTimeout(() => setCopied(current => current === id ? '' : current), 2200);
+    } catch {
+      setCopyError('تعذر النسخ التلقائي. حدّد الأمر الظاهر وانسخه يدويًا.');
+    }
+  }
+
+  useEffect(() => { void refreshStatus(); }, []);
+
+  const sourceSnapshotCommand = '& "$env:ProgramData\\VetMed\\scripts\\prepare-server-migration-source.ps1"';
+  const targetPrepareCommand = '& "$env:ProgramData\\VetMed\\scripts\\prepare-server-migration-target.ps1"';
+  const sendCommand = archivePath.trim() && targetIp
+    ? '& "$env:ProgramData\\VetMed\\scripts\\send-server-migration.ps1" -BackupFile ' + psQuote(archivePath.trim()) + ' -TargetIPv4 ' + psQuote(targetIp)
+    : '';
+  const restoreCommand = '& "$env:ProgramData\\VetMed\\scripts\\complete-server-migration.ps1"';
+  const demoteCommand = joinPackagePath.trim()
+    ? '& "$env:ProgramData\\VetMed\\scripts\\demote-old-server-to-client.ps1" -PackagePath ' + psQuote(joinPackagePath.trim())
+    : '';
+
+  return (
+    <div className="server-migration-page">
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">SERVER ROLE & CLINIC HANDOFF</p>
+          <h1>نقل خادم العيادة</h1>
+          <p className="muted">انقل استضافة العيادة إلى جهاز آخر أو ابدأ عيادة جديدة دون نقل السجلات.</p>
+        </div>
+        <button type="button" className="secondary" onClick={() => void refreshStatus()} disabled={statusLoading}>
+          {statusLoading ? 'جارٍ التحديث…' : 'تحديث الحالة ↻'}
+        </button>
+      </div>
+
+      <section className="panel migration-status-panel">
+        <div className="panel-heading">
+          <div><h2>حالة الخادم الحالي</h2><p className="muted">هذه الحالة تخص الخادم الذي يتصل به التطبيق الآن.</p></div>
+          <span className={status?.production ? 'migration-pill ready' : 'migration-pill'}>{status?.production ? 'تشغيل إنتاجي' : 'بيئة تطوير'}</span>
+        </div>
+        {statusLoading ? <div className="timeline-loading"><span className="loading-spinner"/> جارٍ قراءة الحالة…</div>
+          : statusError ? <div className="notice error" role="alert">{statusError}</div>
+          : status && <div className="migration-status-grid">
+            <div><span>قاعدة البيانات</span><b>{status.server_database}</b></div>
+            <div><span>استقبال نقل جديد</span><b>{status.receiver_prepared ? 'مجهّز' : 'غير مجهّز'}</b></div>
+            <div><span>استقبال قيد المعالجة</span><b>{status.receiver_processing ? 'نعم' : 'لا'}</b></div>
+            <div><span>نسخة تنتظر الاستعادة</span><b>{status.pending_restore ? 'نعم' : 'لا'}</b></div>
+          </div>}
+        {status?.pending_restore && <div className="notice warning">توجد نسخة نقل مستلمة تنتظر الاستعادة Offline على هذا الجهاز. لا تبدأ عيادة جديدة ولا تنشئ مديرًا أولًا؛ أكمل إجراء الاستعادة من PowerShell كمسؤول.</div>}
+        {status?.receiver_processing && <div className="notice warning">ملف رمز الاستقبال في حالة معالجة. لا تُعد تجهيز المستقبل ولا تنشئ رمزًا جديدًا قبل فحص حالة النسخة.</div>}
+        {status && !status.production && <div className="notice warning">اكتشاف أجهزة LAN ونقل الخادم متاحان من نسخة الإنتاج المثبتة فقط، وليس من بيئة التطوير.</div>}
+      </section>
+
+      <section className="panel">
+        <div className="panel-heading"><div><h2>نوع النقل</h2><p className="muted">اختر المسار قبل تشغيل أي أمر على الأجهزة.</p></div></div>
+        <div className="migration-mode-grid">
+          <button type="button" className={mode === 'data' ? 'migration-mode active' : 'migration-mode'} onClick={() => setMode('data')}>
+            <span className="migration-mode-icon">▣</span><b>نقل العيادة بكل بياناتها</b><small>قاعدة البيانات والمرفقات وسجلات العيادة تنتقل إلى الخادم الجديد.</small>
+          </button>
+          <button type="button" className={mode === 'fresh' ? 'migration-mode active' : 'migration-mode'} onClick={() => setMode('fresh')}>
+            <span className="migration-mode-icon">＋</span><b>خادم جديد فارغ</b><small>لا يتم نقل المرضى أو الحسابات أو السجلات. تبدأ عيادة مستقلة.</small>
+          </button>
+        </div>
+        {mode === 'fresh' && <div className="notice warning migration-warning">هذا المسار لا ينقل أي بيانات. احتفظ بنسخة احتياطية مستقلة من الخادم القديم قبل المتابعة؛ لا يمكن دمج بياناته تلقائيًا في العيادة الجديدة لاحقًا.</div>}
+      </section>
+
+      {mode === 'data' ? <>
+        <section className="panel">
+          <div className="panel-heading"><div><h2>الجهاز المستهدف</h2><p className="muted">ابحث عن خادم Vet med آخر أو أدخل عنوان IPv4 الخاص به.</p></div><button type="button" className="secondary" onClick={() => void discoverTargets()} disabled={discovering || !status?.production}>{discovering ? 'جارٍ البحث…' : 'اكتشاف أجهزة الشبكة ↻'}</button></div>
+          {targets.length > 0 && <label className="migration-field">الأجهزة المكتشفة
+            <select value={selectedIp} onChange={event => {setSelectedIp(event.target.value);setManualIp(event.target.value);}}>
+              <option value="">اختر جهازًا</option>
+              {targets.map(item => <option key={item.ip_address} value={item.ip_address}>{item.ip_address} · {item.hostname}:{item.api_port}</option>)}
+            </select>
+          </label>}
+          <label className="migration-field">عنوان IPv4 للجهاز المستهدف
+            <input dir="ltr" value={manualIp} onChange={event => {setManualIp(event.target.value);setSelectedIp('');}} placeholder="192.168.1.50"/>
+          </label>
+          {selectedTarget && selectedIp === selectedTarget.ip_address && <div className="migration-fingerprint"><span>رمز التحقق الذي أعلنه الجهاز</span><b dir="ltr">{selectedTarget.verification_code}</b><small>SHA-256: <code>{selectedTarget.ca_sha256}</code></small></div>}
+          {discoverError && <div className="notice warning" role="status">{discoverError}</div>}
+          {copyError && <div className="notice warning" role="status">{copyError}</div>}
+          <p className="migration-footnote">الاكتشاف يعرض الأجهزة التي ردّت على UDP/8766 فقط. لا يثبت أن الجهاز جاهز للاستقبال، ولا يُغني عن مطابقة رمز الشهادة الظاهر على شاشة الجهاز المستهدف.</p>
+        </section>
+
+        <section className="panel migration-steps-panel">
+          <div className="panel-heading"><div><h2>خطوات نقل البيانات</h2><p className="muted">نفّذ الخطوات بالترتيب على الأجهزة الموضحة؛ لا تستأنف عمل العيادة قبل نجاح الاستعادة.</p></div><span className="migration-pill">6 خطوات</span></div>
+          <div className="migration-step">
+            <span className="migration-step-number">1</span>
+            <div className="migration-step-content">
+              <b>الخادم القديم — تجميد الكتابة والنسخة النهائية</b>
+              <p>نفّذ الأمر على الجهاز القديم كمسؤول. سيوقف خدمة API ويأخذ نسخة مشفّرة نهائية من PostgreSQL والمرفقات ثم يعطّل مهمة الخادم. بعد نجاحه تتوقف أجهزة العيادة عن العمل حتى اكتمال النقل.</p>
+              <CommandCard id="source" title="تجهيز المصدر" description="على الجهاز القديم — PowerShell بصلاحية Administrator." command={sourceSnapshotCommand} copied={copied} onCopy={copyCommand}/>
+            </div>
+          </div>
+          <div className="migration-step">
+            <span className="migration-step-number">2</span>
+            <div className="migration-step-content">
+              <b>الجهاز الجديد — تثبيت خادم نظيف</b>
+              <p>بعد إيقاف المصدر، ثبّت Vet med على الجهاز الجديد كخادم مستقل. لا تنشئ حساب المدير الأول ولا تدخل سجلات عيادة جديدة. يجب أن يكون الخادم الجديد جاهزًا وفارغًا.</p>
+              <div className="migration-inline-note">لا تثبّت الجهاز الجديد كخادم مستقل بينما الخادم القديم ما زال معلنًا على الشبكة؛ المثبّت سيحاول ضمّه إلى العيادة الموجودة.</div>
+            </div>
+          </div>
+          <div className="migration-step">
+            <span className="migration-step-number">3</span>
+            <div className="migration-step-content">
+              <b>الجهاز الجديد — تجهيز استقبال النسخة</b>
+              <p>نفّذ الأمر التالي على الجهاز الجديد كمسؤول. سيعرض رمز استقبال أحادي الاستخدام ورمز التحقق من شهادة TLS؛ انسخهما واحتفظ بهما للجهاز القديم.</p>
+              <CommandCard id="target" title="تجهيز المستقبل" description="على الجهاز الجديد — PowerShell بصلاحية Administrator." command={targetPrepareCommand} copied={copied} onCopy={copyCommand}/>
+            </div>
+          </div>
+          <div className="migration-step">
+            <span className="migration-step-number">4</span>
+            <div className="migration-step-content">
+              <b>الجهاز القديم — إرسال الأرشيف المشفّر</b>
+              <p>أدخل المسار الكامل للنسخة التي أنشأها الأمر الأول، وتأكد من عنوان الجهاز الجديد. النقل يتحقق من شهادة الجهاز وبصمة SHA-256 قبل قبول الأرشيف.</p>
+              <label className="migration-field">مسار ملف النسخة النهائية على الجهاز القديم
+                <input dir="ltr" value={archivePath} onChange={event => setArchivePath(event.target.value)} placeholder="C:\ProgramData\VetMed\data\server-migration-outbox\VetMed_....vmbak"/>
+              </label>
+              <CommandCard id="send" title="إرسال النسخة" description="على الجهاز القديم — الأمر غير متاح حتى إدخال المسار وعنوان الهدف." command={sendCommand} copied={copied} disabled={!sendCommand} onCopy={copyCommand}/>
+            </div>
+          </div>
+          <div className="migration-step">
+            <span className="migration-step-number">5</span>
+            <div className="migration-step-content">
+              <b>الجهاز الجديد — استعادة البيانات والتحقق</b>
+              <p>بعد ظهور رسالة VERIFIED على الجهاز القديم، نفّذ الأمر على الجهاز الجديد. سيستعيد قاعدة البيانات والمرفقات والخطة المرحلية، ويطبق Alembic، ثم يختبر جاهزية API قبل إعادة تشغيله.</p>
+              <CommandCard id="restore" title="استعادة النسخة" description="على الجهاز الجديد — PowerShell بصلاحية Administrator." command={restoreCommand} copied={copied} onCopy={copyCommand}/>
+              <div className="migration-inline-note">لا تفعّل الخادم القديم مجددًا بعد أن يبدأ الجهاز الجديد باستقبال تعديلات العيادة.</div>
+            </div>
+          </div>
+          <div className="migration-step">
+            <span className="migration-step-number">6</span>
+            <div className="migration-step-content">
+              <b>الجهاز القديم — التحويل إلى عميل</b>
+              <p>انسخ ملف الانضمام الذي أنشأه الخادم الجديد إلى الجهاز القديم. أدخل مساره أدناه ثم نفّذ الأمر؛ ستظل خدمة الخادم القديمة معطلة وتبقى بياناتها محفوظة محليًا للاسترجاع.</p>
+              <label className="migration-field">مسار حزمة الانضمام الجديدة على الجهاز القديم
+                <input dir="ltr" value={joinPackagePath} onChange={event => setJoinPackagePath(event.target.value)} />
+              </label>
+              <CommandCard id="demote" title="ضم الجهاز القديم كعميل" description="على الجهاز القديم — PowerShell بصلاحية Administrator." command={demoteCommand} copied={copied} disabled={!demoteCommand} onCopy={copyCommand}/>
+            </div>
+          </div>
+        </section>
+      </> : <>
+        <section className="panel migration-steps-panel">
+          <div className="panel-heading"><div><h2>إنشاء خادم جديد دون نقل البيانات</h2><p className="muted">استخدم هذا المسار عندما تريد بدء قاعدة بيانات مستقلة تمامًا.</p></div><span className="migration-pill">3 خطوات</span></div>
+          <div className="notice warning">سيظل تاريخ العيادة القديمة على جهازها القديم فقط. لا تستخدم هذا الاختيار إن كنت تحتاج ملفات المرضى أو الفواتير أو المخزون أو سجل التدقيق على الخادم الجديد.</div>
+          <div className="migration-step"><span className="migration-step-number">1</span><div className="migration-step-content"><b>احفظ نسخة مستقلة من بيانات العيادة القديمة</b><p>استخدم صفحة النسخ الاحتياطي أو جهّز النسخة النهائية قبل إيقاف الخادم القديم.</p><CommandCard id="fresh-source" title="إيقاف الخادم القديم" description="على الجهاز القديم — PowerShell بصلاحية Administrator. ينشئ نسخة مشفرة أخيرة قبل التعطيل." command={sourceSnapshotCommand} copied={copied} onCopy={copyCommand}/></div></div>
+          <div className="migration-step"><span className="migration-step-number">2</span><div className="migration-step-content"><b>ثبّت Vet med على الجهاز الجديد وأنشئ المدير الأول</b><p>بعد إيقاف الخادم القديم، شغّل المثبّت على الجهاز الجديد كخادم جديد، ثم أنشئ حساب المدير الأول. لا تشغّل أي أمر استقبال أو استعادة بيانات في هذا المسار.</p></div></div>
+          <div className="migration-step"><span className="migration-step-number">3</span><div className="migration-step-content"><b>حوّل الجهاز القديم إلى عميل</b><p>انسخ حزمة الانضمام التي أنشأها الخادم الجديد إلى الجهاز القديم، ثم نفّذ أمر التحويل التالي.</p><label className="migration-field">مسار حزمة الانضمام الجديدة<input dir="ltr" value={joinPackagePath} onChange={event => setJoinPackagePath(event.target.value)}/></label><CommandCard id="fresh-demote" title="ضم الجهاز القديم" description="على الجهاز القديم — PowerShell بصلاحية Administrator." command={demoteCommand} copied={copied} disabled={!demoteCommand} onCopy={copyCommand}/></div></div>
+        </section>
+      </>}
+
+      <div className="migration-bottom-note">
+        <b>حدود التنفيذ الحالية</b>
+        <p>هذه الصفحة تختار المسار وتكتشف الأجهزة وتجهّز أوامر التشغيل وتتابع حالة خادم Vet med. تنفيذ أوامر التثبيت والإيقاف والاستعادة يتم من PowerShell بصلاحية Administrator على كل جهاز؛ التطبيق لا ينفّذ أوامر مرتفعة الصلاحية عن بُعد ولا يعرض نجاح خطوة لم يتم التحقق منها.</p>
+      </div>
+    </div>
+  );
+}

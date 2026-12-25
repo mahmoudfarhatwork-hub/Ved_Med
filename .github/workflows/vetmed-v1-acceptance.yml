@@ -78,7 +78,7 @@ jobs:
           cargo update -p serde_core --precise 1.0.230
           cargo update -p serde_derive --precise 1.0.230
           cargo update -p pin-project-lite --precise 0.2.19
-          cargo update -p sha2 --precise 0.11.3
+          cargo update -p sha2@0.11.2 --precise 0.11.3
       - name: Commit refreshed dependency lockfiles
         working-directory: apps/desktop
         run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund

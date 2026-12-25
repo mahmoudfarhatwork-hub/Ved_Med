@@ -23,6 +23,9 @@ foreach ($path in @($Python, $CaFile)) {
 if (Test-Path -LiteralPath $TokenFile) {
     throw 'A migration receiver token already exists. Do not overwrite or reissue it; complete or securely remove the prior preparation first.'
 }
+if (Test-Path -LiteralPath ($TokenFile + '.processing')) {
+    throw 'A migration receiver token is currently claimed or was left processing after interruption. Do not create a second token; inspect the pending archive and use recover-server-migration-receiver.ps1 if no archive was staged.'
+}
 if (Test-Path -LiteralPath $PendingFile) {
     throw 'A migration package is already staged on this target. Complete or inspect it before preparing another transfer.'
 }

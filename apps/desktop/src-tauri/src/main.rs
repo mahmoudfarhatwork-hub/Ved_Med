@@ -3,11 +3,16 @@
 #[tauri::command]
 fn get_api_base_url() -> String {
     if cfg!(debug_assertions) {
-        "http://127.0.0.1:8765".to_string()
+        option_env!("VITE_API_BASE_URL")
+            .unwrap_or("http://127.0.0.1:8765")
+            .to_string()
     } else {
-        // Both first-run host setup and client join configure vetmed.local in
-        // the Windows hosts file: loopback on the host, the LAN IP on clients.
-        "https://vetmed.local:8765".to_string()
+        // The Windows build script may supply a reviewed HTTPS origin.
+        // By default, first-run host setup and client join configure
+        // vetmed.local in the Windows hosts file for loopback/LAN routing.
+        option_env!("VITE_API_BASE_URL")
+            .unwrap_or("https://vetmed.local:8765")
+            .to_string()
     }
 }
 

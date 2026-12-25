@@ -83,7 +83,7 @@ def test_migration_receiver_consumes_token_only_after_verified_staging(client, m
     response = _https_post(client, {
         "x-vetmed-migration-token": "B" * 64,
         "x-vetmed-migration-sha256": "c" * 64,
-        "x-vetmed-backup-passphrase": "MigrationPassphrase-2026",
+        "x-vetmed-backup-passphrase-b64": _PASS_B64,
     })
     assert response.status_code == 201, response.text
     assert response.json()["status"] == "verified_pending_offline_restore"
@@ -102,7 +102,7 @@ def test_migration_receiver_restores_token_after_rejected_authorization(client, 
     response = _https_post(client, {
         "x-vetmed-migration-token": "E" * 64,
         "x-vetmed-migration-sha256": "0" * 64,
-        "x-vetmed-backup-passphrase": "MigrationPassphrase-2026",
+        "x-vetmed-backup-passphrase-b64": _PASS_B64,
     })
     assert response.status_code == 401
     assert token_file.read_text(encoding="ascii") == "D" * 64

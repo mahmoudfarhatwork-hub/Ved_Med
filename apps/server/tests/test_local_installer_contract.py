@@ -1419,6 +1419,8 @@ def test_server_migration_workspace_is_primary_admin_only_and_discovers_verified
     assert "install-server-migration-target.ps1" in page
     assert "complete-server-migration.ps1" in page
     assert "demote-old-server-to-client.ps1" in page
+    assert "discover-and-join-clinic.ps1" in page
+    assert "كل أجهزة العيادة الأخرى" in page
 
 
 def test_server_migration_workspace_distinguishes_data_transfer_from_fresh_clinic():
@@ -1431,6 +1433,13 @@ def test_server_migration_workspace_distinguishes_data_transfer_from_fresh_clini
     assert "لا يتم نقل المرضى أو الحسابات أو السجلات" in page
     assert "pending_restore" in page
     assert "verification_code" in page
+    assert '7 خطوات' in page
+    assert '4 خطوات' in page
+    assert "discover-and-join-clinic.ps1" in page
+    docs = (repository_root / "docs" / "SERVER_MIGRATION.md").read_text(encoding="utf-8")
+    assert "Reconnect every remaining client PC" in docs
+    assert 'discover-and-join-clinic.ps1' in docs
+    assert "Existing clients may still map" in docs
 
 
 def test_standby_migration_target_installer_bypasses_discovery_without_bootstrapping_users():

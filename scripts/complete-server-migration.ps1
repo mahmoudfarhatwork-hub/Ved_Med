@@ -6,8 +6,10 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $InstallRoot = Join-Path $env:ProgramData 'VetMed'
-$DataRoot = Join-Path $InstallRoot 'data'
 $ScriptsRoot = Join-Path $InstallRoot 'scripts'
+$ServerRoot = Join-Path $InstallRoot 'apps\server'
+. (Join-Path $ScriptsRoot 'load-server-env.ps1') -EnvFile 'apps/server/.env'
+$DataRoot = if ($env:VETMED_DATA_DIR) { [IO.Path]::GetFullPath($env:VETMED_DATA_DIR) } else { Join-Path $InstallRoot 'data' }
 $Pending = Join-Path $DataRoot 'server-migration\pending-server-transfer.vmbak'
 $TaskName = 'VetMed API'
 $RestoreScript = Join-Path $ScriptsRoot 'restore-backup.ps1'
@@ -58,8 +60,6 @@ try {
 
     # Restored databases can be from an older clinic build. Apply forward-only
     # Alembic migrations with the protected owner credential before API startup.
-    $ServerRoot = Join-Path $InstallRoot 'apps\server'
-    . (Join-Path $ScriptsRoot 'load-server-env.ps1') -EnvFile 'apps/server/.env'
     $Python = Join-Path $ServerRoot '.venv\Scripts\python.exe'
     $MigrationSecretFile = Join-Path (Join-Path $InstallRoot 'secrets') 'database-migration-url.secret'
     if (!(Test-Path -LiteralPath $MigrationSecretFile -PathType Leaf)) {

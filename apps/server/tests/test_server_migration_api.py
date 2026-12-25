@@ -8,7 +8,7 @@ from sqlalchemy import delete
 from app import server_migration_api as migration_api
 from app.models import AuthSession, User, UserPermission
 
-_PASS_B64 = base64.b64encode(b\"MigrationPassphrase-2026\").decode(\"ascii\")
+_PASS_B64 = base64.b64encode(b"MigrationPassphrase-2026").decode("ascii")
 
 
 def _clear_target_users(client) -> None:

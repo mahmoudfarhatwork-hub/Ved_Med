@@ -105,6 +105,7 @@ def test_stage_verified_migration_backup_rejects_bad_digest_without_pending_file
 
 def test_stage_verified_migration_backup_rejects_wrong_passphrase(tmp_path, monkeypatch):
     backup = _make_sqlite_backup(tmp_path)
+
     class Parsed:
         def get_backend_name(self):
             return "sqlite"
@@ -117,6 +118,7 @@ def test_stage_verified_migration_backup_rejects_wrong_passphrase(tmp_path, monk
             passphrase="IncorrectMigrationPassphrase",
             database_url="postgresql+psycopg://vetmed:secret@127.0.0.1/vetmed",
             data_dir=tmp_path / "target-data",
+            allow_sqlite=True,
         )
     assert not pending_migration_path(tmp_path / "target-data").exists()
 

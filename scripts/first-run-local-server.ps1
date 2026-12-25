@@ -1012,6 +1012,9 @@ ipconfig.exe /flushdns *> $null
 Get-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -ErrorAction SilentlyContinue |
     Remove-NetFirewallRule -ErrorAction SilentlyContinue
 New-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 -Profile Private -InterfaceAlias $script:VetMedServerInterfaceAlias -RemoteAddress LocalSubnet | Out-Null
+Get-NetFirewallRule -DisplayName 'Vet med clinic discovery' -ErrorAction SilentlyContinue |
+    Remove-NetFirewallRule -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'Vet med clinic discovery' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 8766 -Profile Private -InterfaceAlias $script:VetMedServerInterfaceAlias -RemoteAddress LocalSubnet | Out-Null
 
 Write-Host '[Vet med] Registering and starting the clinic API...' -ForegroundColor Cyan
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptsRoot 'install-api-task.ps1') -EnvFile 'apps/server/.env'

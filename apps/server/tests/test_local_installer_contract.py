@@ -1315,3 +1315,55 @@ def test_existing_local_clinic_server_is_preserved_during_reinstall():
     assert "[EXISTING SERVER]" in discovery
     assert "Refusing to create or join another clinic server" in discovery
     assert "Refusing first-run setup to protect the existing clinic data" in discovery
+
+
+def test_server_migration_receiver_is_tls_only_and_refuses_initialized_targets():
+    repository_root = Path(__file__).resolve().parents[3]
+    api = (repository_root / "apps" / "server" / "app" / "server_migration_api.py").read_text(encoding="utf-8")
+    main = _main_api_script()
+    migration = (repository_root / "apps" / "server" / "app" / "server_migration.py").read_text(encoding="utf-8")
+
+    assert "app.include_router(server_migration_router)" in main
+    assert 'if APP_ENV != "production":' in api
+    assert 'request.url.scheme.lower() != "https"' in api
+    assert "server-migration-receiver.token" in api
+    assert "claim_receiver_token" in api
+    assert "release_receiver_token_claim" in api
+    assert "Target clinic already has user accounts" in api
+    assert "verified_pending_offline_restore" in api
+    assert "database.dump" in migration
+    assert "database.sqlite" in migration
+    assert "MAX_ARCHIVE_BYTES" in migration
+
+
+def test_server_migration_scripts_are_bundled_and_preserve_single_host_cutover():
+    repository_root = Path(__file__).resolve().parents[3]
+    bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
+    source = (repository_root / "scripts" / "prepare-server-migration-source.ps1").read_text(encoding="utf-8")
+    target = (repository_root / "scripts" / "prepare-server-migration-target.ps1").read_text(encoding="utf-8")
+    sender = (repository_root / "scripts" / "send-server-migration.py").read_text(encoding="utf-8")
+    restore = (repository_root / "scripts" / "complete-server-migration.ps1").read_text(encoding="utf-8")
+    demote = (repository_root / "scripts" / "demote-old-server-to-client.ps1").read_text(encoding="utf-8")
+
+    for script_name in (
+        "prepare-server-migration-source.ps1",
+        "prepare-server-migration-target.ps1",
+        "send-server-migration.ps1",
+        "send-server-migration.py",
+        "complete-server-migration.ps1",
+        "demote-old-server-to-client.ps1",
+    ):
+        assert script_name in bundle
+    assert "Stop-ScheduledTask -TaskName $TaskName" in source
+    assert "Disable-ScheduledTask -TaskName $TaskName" in source
+    assert "create --destination $outbox" in source
+    assert "384" not in target  # token entropy comes from 48 random bytes below.
+    assert "GetBytes($bytes)" in target
+    assert "FileMode]::CreateNew" in target
+    assert "ca_sha256" in sender
+    assert "server_hostname=self.host" in sender
+    assert "X-VetMed-Migration-SHA256" in sender
+    assert "alembic upgrade head" in restore
+    assert "restore-backup.ps1" in restore
+    assert "Disable-ScheduledTask -TaskName $TaskName" in demote
+    assert "join-clinic.ps1" in demote

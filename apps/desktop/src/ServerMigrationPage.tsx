@@ -133,6 +133,7 @@ export default function ServerMigrationPage() {
   const demoteCommand = joinPackagePath.trim()
     ? '& "$env:ProgramData\\VetMed\\scripts\\demote-old-server-to-client.ps1" -PackagePath ' + psQuote(joinPackagePath.trim())
     : '';
+  const reconnectClientsCommand = '& "$env:ProgramData\\VetMed\\scripts\\discover-and-join-clinic.ps1"';
 
   return (
     <div className="server-migration-page">
@@ -197,7 +198,7 @@ export default function ServerMigrationPage() {
         </section>
 
         <section className="panel migration-steps-panel">
-          <div className="panel-heading"><div><h2>خطوات نقل البيانات</h2><p className="muted">نفّذ الخطوات بالترتيب على الأجهزة الموضحة؛ لا تستأنف عمل العيادة قبل نجاح الاستعادة.</p></div><span className="migration-pill">6 خطوات</span></div>
+          <div className="panel-heading"><div><h2>خطوات نقل البيانات</h2><p className="muted">نفّذ الخطوات بالترتيب على الأجهزة الموضحة؛ لا تستأنف عمل العيادة قبل نجاح الاستعادة.</p></div><span className="migration-pill">7 خطوات</span></div>
           <div className="migration-step">
             <span className="migration-step-number">1</span>
             <div className="migration-step-content">
@@ -260,14 +261,23 @@ export default function ServerMigrationPage() {
               <CommandCard id="demote" title="ضم الجهاز القديم كعميل" description="على الجهاز القديم — PowerShell بصلاحية Administrator." command={demoteCommand} copied={copied} disabled={!demoteCommand} onCopy={copyCommand}/>
             </div>
           </div>
+          <div className="migration-step">
+            <span className="migration-step-number">7</span>
+            <div className="migration-step-content">
+              <b>كل أجهزة العيادة الأخرى — إعادة الاتصال بالخادم الجديد</b>
+              <p>على كل جهاز موظف غير الخادم الجديد والجهاز القديم، شغّل أمر إعادة الاكتشاف من PowerShell بصلاحية Administrator. عنوان vetmed.local المحفوظ على الأجهزة الحالية قد يظل يشير إلى IP الخادم القديم، لذلك لن تتحول تلقائيًا. طابق رمز CA مع الرمز الظاهر على الخادم الجديد، ثم تحقق من جاهزية الاتصال على كل جهاز قبل استئناف العمل.</p>
+              <CommandCard id="reconnect-clients" title="إعادة اكتشاف الخادم على هذا الجهاز" description="نفّذ على كل جهاز عميل موجود — PowerShell بصلاحية Administrator." command={reconnectClientsCommand} copied={copied} onCopy={copyCommand}/>
+            </div>
+          </div>
         </section>
       </> : <>
         <section className="panel migration-steps-panel">
-          <div className="panel-heading"><div><h2>إنشاء خادم جديد دون نقل البيانات</h2><p className="muted">استخدم هذا المسار عندما تريد بدء قاعدة بيانات مستقلة تمامًا.</p></div><span className="migration-pill">3 خطوات</span></div>
+          <div className="panel-heading"><div><h2>إنشاء خادم جديد دون نقل البيانات</h2><p className="muted">استخدم هذا المسار عندما تريد بدء قاعدة بيانات مستقلة تمامًا.</p></div><span className="migration-pill">4 خطوات</span></div>
           <div className="notice warning">سيظل تاريخ العيادة القديمة على جهازها القديم فقط. لا تستخدم هذا الاختيار إن كنت تحتاج ملفات المرضى أو الفواتير أو المخزون أو سجل التدقيق على الخادم الجديد.</div>
           <div className="migration-step"><span className="migration-step-number">1</span><div className="migration-step-content"><b>احفظ نسخة مستقلة من بيانات العيادة القديمة</b><p>استخدم صفحة النسخ الاحتياطي أو جهّز النسخة النهائية قبل إيقاف الخادم القديم.</p><CommandCard id="fresh-source" title="إيقاف الخادم القديم" description="على الجهاز القديم — PowerShell بصلاحية Administrator. ينشئ نسخة مشفرة أخيرة قبل التعطيل." command={sourceSnapshotCommand} copied={copied} onCopy={copyCommand}/></div></div>
           <div className="migration-step"><span className="migration-step-number">2</span><div className="migration-step-content"><b>ثبّت Vet med على الجهاز الجديد وأنشئ المدير الأول</b><p>بعد إيقاف الخادم القديم، شغّل المثبّت على الجهاز الجديد كخادم جديد، ثم أنشئ حساب المدير الأول. لا تشغّل أي أمر استقبال أو استعادة بيانات في هذا المسار.</p></div></div>
           <div className="migration-step"><span className="migration-step-number">3</span><div className="migration-step-content"><b>حوّل الجهاز القديم إلى عميل</b><p>انسخ حزمة الانضمام التي أنشأها الخادم الجديد إلى الجهاز القديم، ثم نفّذ أمر التحويل التالي.</p><label className="migration-field">مسار حزمة الانضمام الجديدة<input dir="ltr" value={joinPackagePath} onChange={event => setJoinPackagePath(event.target.value)}/></label><CommandCard id="fresh-demote" title="ضم الجهاز القديم" description="على الجهاز القديم — PowerShell بصلاحية Administrator." command={demoteCommand} copied={copied} disabled={!demoteCommand} onCopy={copyCommand}/></div></div>
+          <div className="migration-step"><span className="migration-step-number">4</span><div className="migration-step-content"><b>أعد ربط كل أجهزة العيادة الأخرى</b><p>نفّذ أمر الاكتشاف التالي على كل جهاز عميل موجود بصلاحية Administrator. الأجهزة الحالية قد تحتفظ بعنوان الخادم القديم؛ طابق رمز CA مع الخادم الجديد وتأكد من جاهزية الاتصال على كل جهاز قبل استئناف العمل.</p><CommandCard id="fresh-reconnect-clients" title="إعادة اكتشاف الخادم الجديد" description="نفّذ على كل جهاز عميل موجود — PowerShell بصلاحية Administrator." command={reconnectClientsCommand} copied={copied} onCopy={copyCommand}/></div></div>
         </section>
       </>}
 

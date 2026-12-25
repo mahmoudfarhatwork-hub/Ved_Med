@@ -14,6 +14,9 @@ from zoneinfo import ZoneInfo
 SERVER_SOURCE = Path(__file__).resolve().parents[1] / "apps" / "server"
 sys.path.insert(0, str(SERVER_SOURCE))
 
+# This database-only integration test does not provision Windows TLS/UDP discovery.
+os.environ["VETMED_DISCOVERY_ENABLED"] = "false"
+
 import httpx2 as httpx
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import sessionmaker

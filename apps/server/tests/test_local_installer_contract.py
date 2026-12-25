@@ -1265,3 +1265,32 @@ def test_application_environment_mode_is_normalized_and_rejects_unknown_values()
     assert '{"development", "production", "test"}' in config
     assert "VETMED_ENV must be one of: development, production, test" in config
 
+
+
+
+def test_production_api_advertises_nonce_bound_public_ca_discovery():
+    discovery = (Path(__file__).resolve().parents[1] / "app" / "discovery.py").read_text(encoding="utf-8")
+    main = _main_api_script()
+    assert "vetmed-clinic-discovery" in discovery
+    assert "MAX_PROBE_BYTES" in discovery
+    assert "ca_sha256" in discovery and "nonce" in discovery
+    assert "vetmed-root-ca.crt.pem" in main
+    assert "start_clinic_discovery_listener" in main
+    assert "UDP/%s" in discovery
+
+
+def test_installer_discovers_existing_private_lan_server_before_first_host_setup():
+    repository_root = Path(__file__).resolve().parents[3]
+    hook = (repository_root / "apps" / "desktop" / "src-tauri" / "windows" / "installer-hooks.nsh").read_text(encoding="utf-8")
+    discovery = (repository_root / "scripts" / "discover-and-join-clinic.ps1").read_text(encoding="utf-8")
+    bundle = (repository_root / "scripts" / "prepare-server-bundle.ps1").read_text(encoding="utf-8")
+    smoke = (repository_root / "scripts" / "test-installer-smoke.ps1").read_text(encoding="utf-8")
+    assert "discover-and-join-clinic.ps1" in hook
+    assert 'StrCmp $1 "10" vetmed_setup_no_server' in hook
+    assert "UdpClient" in discovery
+    assert "vetmed-clinic-discovery" in discovery
+    assert "discover-and-join-clinic.ps1" in bundle
+    assert "discover-and-join-clinic.ps1" in smoke
+    assert "discovery.py" in smoke
+    assert "More than one independent Vet med clinic server" in discovery
+    assert "Verify the displayed CA code" in discovery

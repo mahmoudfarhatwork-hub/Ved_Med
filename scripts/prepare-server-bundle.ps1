@@ -33,6 +33,7 @@ $ScriptNames = @(
     'run-api-service.ps1',
     'allow-lan-api.ps1',
     'join-clinic.ps1',
+    'discover-and-join-clinic.ps1',
     'restore-backup.ps1',
     'set-backup-destination.ps1',
     'renew-lan-server-certificate.ps1',

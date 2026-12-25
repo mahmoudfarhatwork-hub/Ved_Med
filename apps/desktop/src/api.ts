@@ -263,6 +263,8 @@ export const api = {
     }
   },
   verifyAudit: () => request<{valid:boolean;first_invalid_event_id:number|null}>('/api/audit/verify'),
+  serverMigrationStatus: () => request<{production:boolean;receiver_prepared:boolean;receiver_processing:boolean;pending_restore:boolean;server_database:string;can_manage:boolean}>('/api/server-migration/status'),
+  discoverServerMigrationTargets: () => request<{targets:Array<{ip_address:string;hostname:string;api_port:number;ca_sha256:string;verification_code:string}>;discovery_port:number;timeout_seconds:number}>('/api/server-migration/discover-targets',{method:'POST'}),
   backups: () => request<BackupsSnapshot>('/api/backups'),
   createBackup: (passphrase:string) => request<{filename:string;size_bytes:number;sha256:string;modified_at:string}>('/api/backups',{method:'POST',body:JSON.stringify({passphrase})}),
   verifyBackup: (filename:string,passphrase:string) => request<BackupVerifyResult>(`/api/backups/${encodeURIComponent(filename)}/verify`,{method:'POST',body:JSON.stringify({passphrase})}),

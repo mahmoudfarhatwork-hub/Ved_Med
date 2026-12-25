@@ -122,7 +122,7 @@ export default function ServerMigrationPage() {
   const targetInstallerCommand = targetInstallerPath.trim()
     ? '$installer = ' + psQuote(targetInstallerPath.trim()) + '; $previous = $env:VETMED_SKIP_SERVER_SETUP; $env:VETMED_SKIP_SERVER_SETUP = \'1\'; try { $process = Start-Process -FilePath $installer -Wait -PassThru; if ($process.ExitCode -ne 0) { throw \'Vet med installer failed or was cancelled.\' } } finally { if ($null -eq $previous) { Remove-Item Env:\\VETMED_SKIP_SERVER_SETUP -ErrorAction SilentlyContinue } else { $env:VETMED_SKIP_SERVER_SETUP = $previous } }'
     : '';
-  const targetPrepareCommand = '& ' + psQuote(targetInstallDirectory.trim() + '\\\\resources\\\\server-package\\\\scripts\\\\install-server-migration-target.ps1') + ' -InstallDirectory ' + psQuote(targetInstallDirectory.trim());
+  const targetPrepareCommand = '& ' + psQuote(targetInstallDirectory.trim() + '\\resources\\server-package\\scripts\\install-server-migration-target.ps1') + ' -InstallDirectory ' + psQuote(targetInstallDirectory.trim());
   const sendCommand = archivePath.trim() && targetIp
     ? '& "$env:ProgramData\\VetMed\\scripts\\send-server-migration.ps1" -BackupFile ' + psQuote(archivePath.trim()) + ' -TargetIPv4 ' + psQuote(targetIp)
     : '';

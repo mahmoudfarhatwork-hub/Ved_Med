@@ -9,9 +9,10 @@ import BackupPage from './BackupPage';
 import ClinicalEntryPanel from './ClinicalEntryPanel';
 import ClinicalRecordsPanel from './ClinicalRecordsPanel';
 import ClinicSettingsPage from './ClinicSettingsPage';
+import ServerMigrationPage from './ServerMigrationPage';
 import PatientTimeline from './PatientTimeline';
 
-type Section = 'overview' | 'owners' | 'cases' | 'audit' | 'users' | 'finance' | 'inventory' | 'backups' | 'settings';
+type Section = 'overview' | 'owners' | 'cases' | 'audit' | 'users' | 'finance' | 'inventory' | 'backups' | 'settings' | 'migration';
 
 function ErrorNotice({ children }: {children: ReactNode}) {
   return <div className="notice error" role="alert">{children}</div>;
@@ -725,12 +726,13 @@ export default function App() {
         {can('inventory.view') && <button type="button" className={section === 'inventory' ? 'nav active' : 'nav'} onClick={() => navigate('inventory')}><span>💊</span> المخزون والأدوية</button>}
         {can('backups.view') && <button type="button" className={section === 'backups' ? 'nav active' : 'nav'} onClick={() => navigate('backups')}><span>▣</span> النسخ الاحتياطي</button>}
         {can('clinic.manage') && <button type="button" className={section === 'settings' ? 'nav active' : 'nav'} onClick={() => navigate('settings')}><span>⚙</span> إعدادات العيادة</button>}
+        {user.is_primary_admin && <button type="button" className={section === 'migration' ? 'nav active' : 'nav'} onClick={() => navigate('migration')}><span>⇄</span> نقل الخادم</button>}
       </nav>
       <div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{user.full_name.slice(0,1)}</div><div className="user-info"><b>{user.full_name}</b><span>{user.is_primary_admin ? 'المدير الرئيسي' : user.is_admin ? 'مدير النظام' : 'موظف'}</span></div></div><button type="button" className="logout" onClick={() => { setError(''); setShowPasswordChange(true); }}>تغيير كلمة المرور</button><button type="button" className="logout" onClick={logout}>تسجيل الخروج ↗</button></div>
     </aside>
     {mobileNavOpen && <button type="button" className="mobile-nav-backdrop" aria-label="إغلاق القائمة" onClick={() => setMobileNavOpen(false)} />}
     <main className="main-area">
-      <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label={mobileNavOpen ? "إغلاق القائمة" : "فتح القائمة"} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(v => !v)}><span aria-hidden="true">{mobileNavOpen ? '×' : '☰'}</span></button><div><span className="crumb">Vet med / </span><b>{section === 'overview' ? 'نظرة عامة' : section === 'owners' ? 'أصحاب الحيوانات' : section === 'cases' ? 'الملفات الطبية' : section === 'audit' ? 'سجل التدقيق' : section === 'users' ? 'المستخدمون والصلاحيات' : section === 'inventory' ? 'المخزون والأدوية' : section === 'backups' ? 'النسخ الاحتياطي والاستعادة' : section === 'settings' ? 'إعدادات العيادة' : 'المالية'}</b></div><div className="top-meta"><span className={serverOnline ? "status-dot" : "status-dot offline"}></span> {serverOnline ? "متصل بالخادم المحلي" : "الخادم المحلي غير متصل"} <span className="top-divider"></span><span>{new Date().toLocaleDateString('ar-EG')}</span></div></header>
+      <header className="topbar"><button type="button" className="mobile-menu-toggle" aria-label={mobileNavOpen ? "إغلاق القائمة" : "فتح القائمة"} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(v => !v)}><span aria-hidden="true">{mobileNavOpen ? '×' : '☰'}</span></button><div><span className="crumb">Vet med / </span><b>{section === 'overview' ? 'نظرة عامة' : section === 'owners' ? 'أصحاب الحيوانات' : section === 'cases' ? 'الملفات الطبية' : section === 'audit' ? 'سجل التدقيق' : section === 'users' ? 'المستخدمون والصلاحيات' : section === 'inventory' ? 'المخزون والأدوية' : section === 'backups' ? 'النسخ الاحتياطي والاستعادة' : section === 'settings' ? 'إعدادات العيادة' : section === 'migration' ? 'نقل خادم العيادة' : 'المالية'}</b></div><div className="top-meta"><span className={serverOnline ? "status-dot" : "status-dot offline"}></span> {serverOnline ? "متصل بالخادم المحلي" : "الخادم المحلي غير متصل"} <span className="top-divider"></span><span>{new Date().toLocaleDateString('ar-EG')}</span></div></header>
       <div className="content">
         {error && <ErrorNotice>{error}</ErrorNotice>}
         <div className="page-transition" key={section}>
@@ -779,6 +781,7 @@ export default function App() {
         {section === 'inventory' && <InventoryPage canCreate={can('inventory.create')} canManage={can('inventory.manage')} canPay={can('finance.create')} canViewFinance={can('finance.view')}/>}
         {section === 'backups' && <BackupPage canCreate={can('backups.create')} canVerify={can('backups.verify')}/>}
         {section === 'settings' && <><div className="page-heading"><div><p className="eyebrow">CLINIC CONFIGURATION</p><h1>إعدادات العيادة</h1><p className="muted">بيانات الهوية التي تظهر في التقارير والإيصالات.</p></div></div><ClinicSettingsPage onSaved={setClinicProfile}/></>}
+        {section === 'migration' && user.is_primary_admin && <ServerMigrationPage/>}
         {section === 'audit' && canViewAudit && <>
           <div className="page-heading">
             <div><p className="eyebrow">SECURITY & TRACEABILITY</p><h1>سجل التدقيق</h1><p className="muted">{user.is_admin ? (auditLiveConnected ? 'اتصال مباشر: تظهر أنشطة الموظفين فور تسجيلها.' : 'جارٍ الاتصال بسجل نشاط الموظفين المباشر…') : 'أحداث الدخول والتغييرات المسجلة، مع فحص سلامة سلسلة التدقيق.'}</p></div>

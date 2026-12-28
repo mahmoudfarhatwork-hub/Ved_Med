@@ -1,14 +1,15 @@
 # Vet med 0.4.21 — Windows build and clinic trial deployment
 
+> **Current status — 28 December 2026:** This runbook contains inherited deployment steps and must be matched to the exact source branch being built. The canonical repository `mahmoudfarhatwork-hub/Ved_Med` currently has no published GitHub Release; its 17 releases are draft/test builds. `0.4.21` is a source candidate, not a production installer. PR #18 and #19 have each passed 16/16 exact-head CI jobs; PR #20's duplicate-candidate pagination fix is under exact-head validation in [run #52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492). See [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) before using any installer or server instructions.
+
 ## Current source and release status
 
-- Source candidate: `0.4.21` (PR #14 and PR #15 merged into `main`; release pending).
-- Latest published installer: `v0.4.20`.
-- Workflow #131 passed all four Linux/PostgreSQL jobs, including 86 backend tests, protected-ledger checks, concurrent FEFO dispensing, concurrent supplier-credit collection, concurrent customer-invoice payment, and encrypted backup/restore.
-- The first Windows build on that head caught a Tauri version mismatch: Rust `tauri 2.12.7` vs JavaScript `@tauri-apps/api 2.8.0`. The candidate has now been aligned to `@tauri-apps/api 2.12.5` and `@tauri-apps/cli 2.12.6`, and the npm lockfile was regenerated successfully.
-- Latest PR head: `d7589624e0c21fa8e8d1bafb13ba181d7868eaa3`. A fresh full CI run, including Windows NSIS installation, launch and uninstall, is required before merge.
-- Rust dependencies are locked in `apps/desktop/src-tauri/Cargo.lock` and validated with `cargo metadata --locked`.
-
+- Canonical source: `mahmoudfarhatwork-hub/Ved_Med`.
+- Source candidate: `0.4.21`; **not released**.
+- Published GitHub Releases in the canonical repository: **0**. It currently contains 17 draft/test-build releases.
+- Historical `v0.4.20` was published in the source repository `veterinarydev-png/Ved_Med`; its tag and installer have not been migrated to the canonical repository.
+- Windows artifacts attached to PR runs are test builds only. They are temporary, exact-commit artifacts, not production releases or signed installers.
+- The latest tested source branch uses the Tauri 2.12.x toolchain and a committed npm lockfile. Build from the exact branch/commit being tested; do not assume an old local checkout is current.
 
 ## Important: what the EXE contains
 
@@ -20,14 +21,11 @@ The NSIS EXE is the **Windows desktop client only**. It does not install Postgre
 
 All desktop clients connect to one API. Only the server connects to PostgreSQL. Never share a live SQLite file across PCs.
 
-## Download and verify the release
+## Download and verify the candidate
 
-After PR #12 is merged, the `main` push workflow is configured to build and publish `v0.4.20` as a GitHub Release, including:
+There is currently **no published production installer** in the canonical repository. Do not follow older instructions to download a `v0.4.20` asset from the canonical Releases page.
 
-- `Vet.med_0.4.21_x64-setup.exe`
-- `Vet-med-release-manifest.txt`
-
-Download both files from the `v0.4.20` Releases page. Compare the installer SHA-256 with the manifest before distributing it. The installer is not code-signed in the current pipeline; SHA-256 verification confirms file identity, not publisher identity or malware-free status.
+For isolated QA only, use the Windows installer artifact attached to a successful GitHub Actions run for the exact branch and commit under test. Verify the artifact name, run SHA, manifest and installer SHA-256 before using it. Do not deploy a PR artifact to a live clinic or treat its SHA-256 as proof of publisher identity. A production installer requires the final accepted main SHA, a published release manifest and Authenticode signing.
 
 ## Build from source (Windows 10/11 x64)
 
@@ -65,7 +63,7 @@ docker compose --env-file apps/server/.env up -d postgres
 ```
 
 6. Run `scripts/start-server.ps1`. It installs the API runtime requirements, runs Alembic migrations, and starts the API. Production mode refuses SQLite.
-7. Before a LAN certificate exists, the API binds to loopback only. Create the first administrator from the server PC using the local development UI pointed at `http://127.0.0.1:8765`; use the one-time bootstrap token stored under `apps/server/data/bootstrap.token`.
+7. **Match onboarding to the branch being tested.** The current main baseline uses loopback-only first-administrator bootstrap with a one-time token stored under `apps/server/data/bootstrap.token`. PR #18 replaces this with a first-administrator flow restricted to the server computer and removes the bootstrap token. Do not mix the two procedures; use the one implemented by the exact build you installed.
 8. Create the clinic certificate on the server, replacing the sample IP:
 
 ```powershell
@@ -79,7 +77,7 @@ Keep PostgreSQL port 5432 loopback-only. Do not port-forward 5432 or 8765 to the
 
 ## Install client PCs
 
-1. Install the verified `v0.4.20` NSIS EXE on each Windows client PC.
+1. For isolated QA only, install the Windows artifact built from the exact candidate commit. No production installer is currently published.
 2. Trust the clinic CA certificate on that PC.
 3. Confirm `vetmed.local` resolves to the server.
 4. Open the app and sign in using an administrator-created account.
@@ -87,7 +85,7 @@ Keep PostgreSQL port 5432 loopback-only. Do not port-forward 5432 or 8765 to the
 
 ## Clinic trial acceptance
 
-Use dummy owners, dummy animals and fictional financial records only. Do not enter real patient or owner information until the clinic owner accepts the live deployment.
+For software acceptance, use two disposable Windows VMs or test PCs on an isolated private LAN with synthetic owners, animals and financial records. No real clinic, clinic-owner approval or real patient data is required to complete software QA. A separate real-clinic pilot is an optional operational rollout check; do not enter real patient or owner information before the clinic authorizes live deployment.
 
 - [ ] Clean installation and first launch on every client PC.
 - [ ] Server starts after reboot; API Task Scheduler task recovers after a controlled restart.
@@ -103,6 +101,6 @@ Use dummy owners, dummy animals and fictional financial records only. Do not ent
 
 ## Release and safety boundary
 
-GitHub Actions success proves the automated checks passed on the tested commit. It does not certify the clinic network, Windows service account, firewall, printers, physical backup media or real clinic workflows. Keep the pilot on dummy data until all applicable clinic acceptance items pass.
+GitHub Actions success proves the automated checks passed on the tested commit. It does not certify the clinic network, Windows service account, firewall, printers, physical backup media or real clinic workflows. Keep software QA on synthetic data. The mandatory software acceptance gate is the two-client isolated-LAN test in [VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md](docs/maintenance/VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md); real-clinic sign-off and live clinical operations are separate operational rollout checks.
 
 Restore is destructive and must be rehearsed on staging first. Keep the backup passphrase separate from the backup drive.

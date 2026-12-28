@@ -95,29 +95,120 @@ class ClinicDiscoveryProtocol(asyncio.DatagramProtocol):
         logger.debug("Clinic discovery UDP error: %s", exc)
 
 
+
+def _local_ipv4_addresses() -> list[str]:
+    """Return concrete private IPv4 interface addresses; never use a wildcard bind."""
+    addresses: set[str] = set()
+    try:
+        records = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET, socket.SOCK_DGRAM)
+        for record in records:
+            candidate = record[4][0]
+            parsed = ipaddress.ip_address(candidate)
+            if (
+                parsed.version == 4
+                and parsed.is_private
+                and not parsed.is_loopback
+                and not parsed.is_link_local
+                and not parsed.is_unspecified
+            ):
+                addresses.add(str(parsed))
+    except OSError:
+        logger.debug("Could not enumerate local IPv4 interfaces for clinic discovery.")
+
+    # Some Windows hosts do not publish a useful hostname A record. A UDP
+    # route lookup discovers the active private interface without sending data.
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect(("192.0.2.1", 9))
+            candidate = probe.getsockname()[0]
+            parsed = ipaddress.ip_address(candidate)
+            if (
+                parsed.version == 4
+                and parsed.is_private
+                and not parsed.is_loopback
+                and not parsed.is_link_local
+                and not parsed.is_unspecified
+            ):
+                addresses.add(str(parsed))
+        finally:
+            probe.close()
+    except OSError:
+        logger.debug("Could not identify the active IPv4 route for clinic discovery.")
+
+    return sorted(addresses)
+
+
+class ClinicDiscoveryListener:
+    """Own all interface-specific UDP transports created for LAN discovery."""
+
+    def __init__(self, transports: list[asyncio.DatagramTransport]) -> None:
+        self._transports = tuple(transports)
+
+    def close(self) -> None:
+        for transport in self._transports:
+            transport.close()
+
+
 async def start_clinic_discovery_listener(
-    certificate_path: Path, *, host: str = "0.0.0.0", port: int = DISCOVERY_PORT
-) -> asyncio.DatagramTransport | None:
-    """Start optional LAN discovery; API startup must not depend on UDP availability."""
+    certificate_path: Path, *, host: str | None = None, port: int = DISCOVERY_PORT
+) -> ClinicDiscoveryListener | None:
+    """Start optional LAN discovery on concrete private interfaces only."""
     try:
         ca_certificate = _load_der_ca_certificate(certificate_path)
     except (OSError, ValueError) as exc:
         logger.warning("LAN discovery is disabled because its public CA certificate is unavailable: %s", exc)
         return None
-    if not 1 <= port <= 65535:
+    if type(port) is not int or not 1 <= port <= 65535:
         logger.warning("LAN discovery is disabled because UDP port %s is invalid.", port)
         return None
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        # Wildcard binding is required to receive subnet/global UDP broadcasts.
-        # The Windows installer restricts UDP/%s to the selected Private adapter and LocalSubnet.
-        sock.bind((host, port))
-        sock.setblocking(False)
-        loop = asyncio.get_running_loop()
-        transport, _ = await loop.create_datagram_endpoint(lambda: ClinicDiscoveryProtocol(ca_certificate), sock=sock)
-        logger.info("Vet med LAN discovery is listening on UDP/%s", port)
-        return transport
-    except OSError as exc:
-        sock.close()
-        logger.warning("LAN discovery is disabled because UDP/%s could not be bound: %s", port, exc)
+
+    if host is None:
+        bind_addresses = _local_ipv4_addresses()
+    else:
+        try:
+            parsed_host = ipaddress.ip_address(host)
+        except ValueError:
+            logger.warning("LAN discovery is disabled because bind address %r is invalid.", host)
+            return None
+        if parsed_host.version != 4 or parsed_host.is_unspecified or parsed_host.is_multicast:
+            logger.warning("LAN discovery is disabled because bind address %r is not a concrete IPv4 address.", host)
+            return None
+        bind_addresses = [str(parsed_host)]
+
+    if not bind_addresses:
+        logger.warning("LAN discovery is disabled because no private IPv4 interface is available.")
         return None
+
+    loop = asyncio.get_running_loop()
+    transports: list[asyncio.DatagramTransport] = []
+    for bind_address in bind_addresses:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            # Bind one socket per concrete interface. The listener therefore
+            # cannot accept discovery traffic through unrelated/public adapters.
+            sock.bind((bind_address, port))
+            sock.setblocking(False)
+            transport, _ = await loop.create_datagram_endpoint(
+                lambda: ClinicDiscoveryProtocol(ca_certificate), sock=sock
+            )
+            transports.append(transport)
+        except OSError as exc:
+            sock.close()
+            logger.warning(
+                "LAN discovery is unavailable on interface %s UDP/%s: %s",
+                bind_address,
+                port,
+                exc,
+            )
+
+    if not transports:
+        logger.warning("LAN discovery is disabled because no private interface could bind UDP/%s.", port)
+        return None
+
+    logger.info(
+        "Vet med LAN discovery is listening on UDP/%s on %s",
+        port,
+        ", ".join(bind_addresses),
+    )
+    return ClinicDiscoveryListener(transports)

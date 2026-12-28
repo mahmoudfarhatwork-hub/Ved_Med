@@ -1,3 +1,5 @@
+> **Historical document — 28 December 2026:** This snapshot is retained as project history, not current status. The canonical repository and present pipeline are `mahmoudfarhatwork-hub/Ved_Med`. Use [`docs/PROJECT_STATUS.md`](PROJECT_STATUS.md) for current branches, exact commits, test results, merge decisions and release state.
+
 # Vet med 0.4.11 — Five independent review passes
 
 **Review date:** 22 November 2026  

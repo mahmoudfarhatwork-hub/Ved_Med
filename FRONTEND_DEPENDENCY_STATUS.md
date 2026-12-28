@@ -1,3 +1,5 @@
+> **Historical dependency snapshot — 28 December 2026:** This file describes the inherited 0.4.21 source-candidate dependency review. The `v0.4.20` published installer statement refers to the source repository, not the canonical repository `mahmoudfarhatwork-hub/Ved_Med`, which currently has no published releases. See [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) for the canonical release and CI state.
+
 # Vet med — Desktop dependency and build reproducibility status
 
 **Source candidate:** `0.4.21`  

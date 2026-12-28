@@ -64,21 +64,26 @@ The earlier #18 failures #52355046453 and #52355953418 were on superseded SHAs a
 | #12 | Old security/backup snapshot is superseded in relevant areas by newer main-branch code; merging it as a tree snapshot risks regression. |
 | #14 | Old upload/login hardening overlaps main and merged PR #16; its alternate `0016_login_attempt_indexes` conflicts with canonical migration history. Port only a demonstrably missing isolated improvement. |
 
-## Remaining merge and V1 release gates
+## Integration and V1 software-acceptance gates
 
-**Still required before merging the feature stack to main**
-- Complete Windows clean first-run provisioning and candidate artifact/checksum upload on all three exact heads.
-- Review the resulting installer artifact and current CI results.
-- Physical two-PC LAN discovery/join and server migration/cutover.
-- Host power-loss/reboot recovery and restore from external USB media to an isolated target.
-- Printer/peripheral and clinic-owner/field acceptance.
+**Feature integration into `main`**
+- #18 and #19 have passed 16/16 exact-head CI jobs, including Windows clean first-run.
+- #20's current pagination/truncation fix is under exact-head CI in run [#52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492).
+- Merge only after the latest exact-head workflow passes, the dependency stack is clean, and there are no unresolved critical/high security findings. Merge in order #18 → #19 → #20.
+- Merging feature code into `main` does **not** mean Local V1 is software-accepted or ready for deployment.
 
-**Still required before production release**
-- Final security review and clean install/upgrade/rollback/recovery checks.
-- Final immutable main SHA, installer manifest and verified SHA-256.
-- Authenticode signing and publisher identity verification.
+**Required before declaring Local V1 software-accepted**
+- Complete Sections 1–7 of [the Software Acceptance Checklist](maintenance/VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md).
+- Most importantly, Section 5 requires **two disposable Windows VMs or test PCs on an isolated private LAN**: one test server and one client; verify onboarding/join, HTTPS trust, separate roles, synthetic CRUD, simultaneous inventory/financial updates, disconnect/reconnect and server restart.
+- Verify encrypted PostgreSQL backup restoration to a separate disposable VM/database, integrity checks and failed-restore rollback.
+- Complete clean Windows install/first-run, restart, upgrade/repair and uninstall checks; review UI/localization/accessibility and security scans.
+- Use synthetic owners, animals and financial data only.
 
-A GitHub Actions Windows runner is a real Windows test environment, but it does not replace a physical two-PC private-LAN migration/restore test. No user-connected remote Windows desktop was available during this review.
+**Optional real-clinic rollout checks**
+- A real clinic pilot, clinic-owner approval, real patient data, clinic printers/peripherals and live clinical sign-off are **not required to complete the software project**. They should be completed under the clinic's own operational approval before deploying to a live clinic.
+- Do not use real clinic data in the isolated software QA environment.
+
+A GitHub Actions Windows runner validates one Windows machine; it does not replace the required two-client isolated-LAN test. No user-connected remote Windows desktop was available during this review.
 
 ## Remaining V1 roadmap
 

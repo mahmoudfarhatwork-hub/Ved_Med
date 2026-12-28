@@ -170,12 +170,19 @@ def test_default_discovery_listener_disables_itself_without_private_interfaces(m
     )
     assert result is None
 
-def test_discovery_udp_bind_failure_is_non_fatal(monkeypatch, tmp_path):
+def test_discovery_rejects_invalid_non_private_and_non_ipv4_bind_addresses(monkeypatch, tmp_path):
     monkeypatch.setattr(discovery_module, "_load_der_ca_certificate", lambda _path: b"public-ca")
 
-    result = asyncio.run(
-        discovery_module.start_clinic_discovery_listener(
-            tmp_path / "ca.pem", host="999.999.999.999"
+    for host in (
+        "999.999.999.999",
+        "0.0.0.0",
+        "8.8.8.8",
+        "127.0.0.1",
+        "169.254.1.10",
+        "224.0.0.1",
+        "::1",
+    ):
+        result = asyncio.run(
+            discovery_module.start_clinic_discovery_listener(tmp_path / "ca.pem", host=host)
         )
-    )
-    assert result is None
+        assert result is None

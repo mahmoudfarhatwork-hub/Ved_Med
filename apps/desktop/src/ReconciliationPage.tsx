@@ -54,6 +54,10 @@ function tableLabel(key: string) {
 export default function ReconciliationPage({ canManageOwners, canManagePets }: Props) {
   const [entityType, setEntityType] = useState<ReconciliationEntityType>('owner');
   const [candidates, setCandidates] = useState<ReconciliationCandidate[]>([]);
+  const [candidateCount, setCandidateCount] = useState(0);
+  const [candidateOffset, setCandidateOffset] = useState(0);
+  const [candidateHasMore, setCandidateHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [history, setHistory] = useState<EntityMergeSummary[]>([]);
   const [selectedCandidate, setSelectedCandidate] = useState<ReconciliationCandidate | null>(null);
   const [sourceId, setSourceId] = useState<number | null>(null);
@@ -79,10 +83,13 @@ export default function ReconciliationPage({ canManageOwners, canManagePets }: P
     setError('');
     try {
       const [candidateResult, mergeResult] = await Promise.all([
-        api.reconciliationCandidates(entityType, 100),
+        api.reconciliationCandidates(entityType, 100, 0),
         api.entityMerges(entityType, 100),
       ]);
       setCandidates(candidateResult.candidates);
+      setCandidateCount(candidateResult.candidate_count);
+      setCandidateOffset(candidateResult.offset + candidateResult.candidates.length);
+      setCandidateHasMore(candidateResult.has_more);
       setHistory(mergeResult);
     } catch (e) {
       setError((e as Error).message);
@@ -91,7 +98,28 @@ export default function ReconciliationPage({ canManageOwners, canManagePets }: P
     }
   }, [entityType]);
 
+  async function loadMoreCandidates() {
+    if (!candidateHasMore || loadingMore || loading || busy) return;
+    setLoadingMore(true);
+    setError('');
+    try {
+      const result = await api.reconciliationCandidates(entityType, 100, candidateOffset);
+      setCandidates(current => [...current, ...result.candidates]);
+      setCandidateCount(result.candidate_count);
+      setCandidateOffset(result.offset + result.candidates.length);
+      setCandidateHasMore(result.has_more);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
   useEffect(() => {
+    setCandidates([]);
+    setCandidateCount(0);
+    setCandidateOffset(0);
+    setCandidateHasMore(false);
     setSelectedCandidate(null);
     setPreview(null);
     setSelectedMerge(null);
@@ -212,8 +240,8 @@ export default function ReconciliationPage({ canManageOwners, canManagePets }: P
           </p>
         </div>
         <div className="reconciliation-tabs" role="group" aria-label="نوع السجلات">
-          <button type="button" className={entityType === 'owner' ? 'primary' : 'secondary'} onClick={() => setEntityType('owner')}>المالكون</button>
-          <button type="button" className={entityType === 'pet' ? 'primary' : 'secondary'} onClick={() => setEntityType('pet')}>الحيوانات</button>
+          <button type="button" className={entityType === 'owner' ? 'primary' : 'secondary'} onClick={() => setEntityType('owner')} disabled={loading || loadingMore}>المالكون</button>
+          <button type="button" className={entityType === 'pet' ? 'primary' : 'secondary'} onClick={() => setEntityType('pet')} disabled={loading || loadingMore}>الحيوانات</button>
         </div>
       </section>
 
@@ -225,9 +253,9 @@ export default function ReconciliationPage({ canManageOwners, canManagePets }: P
           <div className="panel-heading">
             <div>
               <h2>المرشحون للمراجعة</h2>
-              <p className="muted">{candidates.length} تطابق محتمل · لا يوجد دمج تلقائي</p>
+              <p className="muted">{candidateCount} تطابق محتمل · تم عرض {candidates.length} · لا يوجد دمج تلقائي</p>
             </div>
-            <button type="button" className="secondary" onClick={() => void refresh()} disabled={loading || busy}>
+            <button type="button" className="secondary" onClick={() => void refresh()} disabled={loading || loadingMore || busy}>
               {loading ? 'جارٍ الفحص…' : 'تحديث ↻'}
             </button>
           </div>
@@ -263,6 +291,18 @@ export default function ReconciliationPage({ canManageOwners, canManagePets }: P
               ))}
             </div>
           }
+          {candidateHasMore && (
+            <div className="reconciliation-card-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => void loadMoreCandidates()}
+                disabled={loadingMore || loading || busy}
+              >
+                {loadingMore ? 'جارٍ تحميل المزيد…' : 'تحميل المزيد'}
+              </button>
+            </div>
+          )}
         </section>
 
         <section className="panel reconciliation-preview-panel">

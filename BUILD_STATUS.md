@@ -30,7 +30,7 @@ The first two failed #18 runs are superseded: they exposed test-fixture issues t
 ## Required path to V1
 
 1. Finish the latest exact-head CI run for PR #20's duplicate-candidate pagination fix.
-2. Merge #18 → #19 → #20 into `main` only after each exact-head workflow and security review is green.
+2. Merge the stacked PRs in reverse dependency order: #20 into #19, #19 into #18, then #18 into `main`, with a fresh exact-head workflow after each stack update.
 3. Complete the software acceptance checklist using synthetic data, including the two-disposable-Windows-VM isolated-LAN test (server + client), TLS trust, roles, concurrent finance/inventory updates, disconnect/reconnect and server restart.
 4. Complete isolated encrypted-backup restore and clean Windows lifecycle checks, then finish UI/accessibility and security review.
 5. Build from the final main SHA, verify installer checksum/manifest and sign with Authenticode.

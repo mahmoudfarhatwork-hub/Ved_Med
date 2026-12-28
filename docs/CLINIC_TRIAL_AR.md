@@ -1,5 +1,7 @@
 # دليل تجربة Vet_Med V1 داخل العيادة — 0.4.21
 
+> **توضيح الحالة — 28 ديسمبر 2026:** أدلة CI الواردة أدناه تاريخية وتخص SHA قديمًا من مرشح 0.4.21؛ ولا تثبت نجاح PRs #18–#20 على رؤوسها الحالية. راجع [`PROJECT_STATUS.md`](PROJECT_STATUS.md) للحالة الحالية. رابط التشغيل الصحيح أدناه هو #50686135217.
+
 **الحالة:** جميع بوابات القبول الآلية نجحت في 20 ديسمبر 2026. الاختبارات الميدانية على أجهزة العيادة لم تُنفذ بعد.
 
 ## شكل التشغيل
@@ -12,7 +14,7 @@
 
 ## دليل الإثبات الآلي
 
-Workflow: [#50688119398](https://github.com/veterinarydev-png/Ved_Med/actions/runs/50686135217) — **11/11 jobs ناجحة**.
+Workflow: [#50686135217](https://github.com/veterinarydev-png/Ved_Med/actions/runs/50686135217) — **11/11 jobs ناجحة**.
 
 - 231/231 Backend tests على Python 3.12 و231/231 على Python 3.14.
 - TypeScript وFrontend production build وnpm audit وpip-audit نجحت.
@@ -28,7 +30,7 @@ Workflow: [#50688119398](https://github.com/veterinarydev-png/Ved_Med/actions/ru
 - تم اختبار المثبت داخل Windows Server 2022 runner.
 - المثبت غير موقّع Authenticode حاليًا؛ لا تعتبر SHA-256 إثباتًا لهوية الناشر.
 - Artifact ID: `17391383719`; ZIP SHA-256: `4722ed6541d86d05d9a80589533f36edfa129d78c6cba28f6d4f5bf3a32352a9`.
-- الملف Artifact تجريبي وليس Release منشورًا. أحدث إصدار منشور ما زال 0.4.20.
+- الملف Artifact تجريبي وليس Release منشورًا. هذا الملف المرشح Artifact تجريبي وليس Release منشورًا في المستودع المعتمد. لا توجد حاليًا إصدارات منشورة في `mahmoudfarhatwork-hub/Ved_Med`.
 
 ## خطوات تجربة العيادة
 

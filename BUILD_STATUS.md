@@ -12,11 +12,11 @@
 
 ## Current feature stack
 
-- **PR #18:** head `d44f1c0ed74517e0b1dd1d581da78b5a46f2155e`, run [#52357569889](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357569889): 14/15 jobs passed; Windows clean first-run provisioning is active.
-- **PR #19:** head `1dcde32c5995db2edda4d72cd4aef32966cce7e1`, run [#52357647107](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357647107): 14/15 jobs passed; Windows clean first-run provisioning is active.
-- **PR #20:** head `383f3742fa021a03d5aa2c78fba3f2d085b7333c`, run [#52357700589](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357700589): 14/15 jobs passed; Windows NSIS build is active.
+- **PR #18:** head `d44f1c0ed74517e0b1dd1d581da78b5a46f2155e`, run [#52357569889](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357569889): **16/16 jobs passed**, including Windows NSIS build, install/launch/uninstall and clean first-run provisioning.
+- **PR #19:** head `1dcde32c5995db2edda4d72cd4aef32966cce7e1`, run [#52357647107](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357647107): **16/16 jobs passed**, including Windows NSIS build, install/launch/uninstall and clean first-run provisioning.
+- **PR #20:** current head `44577be9e468198256a5ae6fe54856f66db9570b`, run [#52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492): pagination/truncation fix and 3,002-record regression test added; latest run is in progress. Previous head run #52357700589 passed 16/16, but does not validate this fix.
 
-All three exact heads passed backend tests on Python 3.12/3.14, branch coverage, CodeQL, Gitleaks, PostgreSQL 17 migration/concurrency/backup-restore, Python/npm/Rust dependency audits and frontend quality. On #18 and #19, Windows NSIS build and install/launch/uninstall smoke tests also passed. Their first-run provisioning jobs remain active; #20's installer build remains active.
+PRs #18 and #19 passed exact-head backend tests on Python 3.12/3.14, branch coverage, CodeQL, Gitleaks, PostgreSQL 17 migration/concurrency/backup-restore, Python/npm/Rust dependency audits, frontend quality and Windows install/launch/uninstall/clean-first-run tests (16/16 each). PR #20's previous head passed the same 16/16 gate, but its new pagination correction is being retested on head `44577be9...` in run #52360940492.
 
 The first two failed #18 runs are superseded: they exposed test-fixture issues that were corrected before current runs. See the status file for details.
 

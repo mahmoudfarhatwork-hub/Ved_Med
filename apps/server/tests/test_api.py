@@ -3579,7 +3579,7 @@ def test_invoice_stock_return_rejects_excess_quantity_and_non_original_batch(cli
     original_batch_id = invoice_item["stock_allocations"][0]["batch_id"]
     other_batch = next(
         batch for batch in receipt.json()["batches"]
-        if batch["id"] != original_batch_id
+        if batch["batch_id"] != original_batch_id
     )
 
     wrong_batch = client.post(
@@ -3590,7 +3590,7 @@ def test_invoice_stock_return_rejects_excess_quantity_and_non_original_batch(cli
             "idempotency_key": "stock-return-wrong-batch",
             "lines": [{
                 "invoice_item_id": invoice_item["id"],
-                "batch_id": other_batch["id"],
+                "batch_id": other_batch["batch_id"],
                 "quantity": "1.000",
                 "disposition": "restock",
             }],

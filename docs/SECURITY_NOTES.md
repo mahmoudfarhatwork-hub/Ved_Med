@@ -1,3 +1,5 @@
+> **Current-status pointer — 28 December 2026:** These notes describe security controls on the canonical main branch unless a section explicitly says candidate/PR. The current discovery-interface hardening is still on PR #18 and is not part of main until merged. See [`docs/PROJECT_STATUS.md`](PROJECT_STATUS.md) for exact branch and scan status.
+
 # Vet med — Security Notes
 
 ## Trust boundaries
@@ -81,3 +83,12 @@
 ## Scope of automated review
 
 The V1 acceptance workflow includes npm and Python dependency audits but does not currently run CodeQL/SAST, secret scanning, Rust `cargo audit`, a coverage threshold, or a long-duration soak/load test. These remain separate security/quality tasks if the project requires a broader assurance level.
+
+
+## Candidate LAN discovery hardening — PR #18 (not merged)
+
+- The PR #18 candidate replaces UDP discovery wildcard binding with separate sockets bound to enumerated concrete private IPv4 interface addresses. It refuses wildcard, multicast and non-IPv4 explicit bind addresses.
+- If no eligible private interface exists, or socket binding fails, optional LAN discovery is disabled without preventing API startup.
+- Regression tests cover concrete-interface binding and the no-private-interface path.
+- The first current-head CI run found a test-fixture defect (port 0 was passed even though the API correctly rejects port 0). The fixture has been corrected to reserve a real ephemeral port. A subsequent run on the corrected SHA is required before this change is accepted.
+- Do not treat the candidate fix as present in main or as production-verified until PR #18 is merged after the exact-head checks pass.

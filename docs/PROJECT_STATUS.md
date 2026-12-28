@@ -69,7 +69,7 @@ The earlier #18 failures #52355046453 and #52355953418 were on superseded SHAs a
 **Feature integration into `main`**
 - #18 and #19 have passed 16/16 exact-head CI jobs, including Windows clean first-run.
 - #20's current pagination/truncation fix is under exact-head CI in run [#52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492).
-- Merge only after the latest exact-head workflow passes, the dependency stack is clean, and there are no unresolved critical/high security findings. Merge in order #18 → #19 → #20.
+- Merge only after the latest exact-head workflow passes, the dependency stack is clean, and there are no unresolved critical/high security findings. Because the PRs are stacked by base branch, merge in reverse dependency order: #20 into #19, then #19 into #18, then #18 into `main`.
 - Merging feature code into `main` does **not** mean Local V1 is software-accepted or ready for deployment.
 
 **Required before declaring Local V1 software-accepted**

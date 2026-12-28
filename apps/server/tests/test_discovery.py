@@ -3,6 +3,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import socket
 from app import discovery as discovery_module
 from app.discovery import DISCOVERY_PROTOCOL, ClinicDiscoveryProtocol, build_discovery_response
 
@@ -124,12 +125,64 @@ def test_missing_discovery_ca_does_not_raise_or_block_api_startup(tmp_path):
     assert result is None
 
 
-def test_discovery_udp_bind_failure_is_non_fatal(monkeypatch, tmp_path):
+
+def test_default_discovery_listener_binds_each_concrete_interface_not_wildcard(monkeypatch, tmp_path):
     monkeypatch.setattr(discovery_module, "_load_der_ca_certificate", lambda _path: b"public-ca")
+    monkeypatch.setattr(
+        discovery_module,
+        "_local_ipv4_addresses",
+        lambda: ["127.0.0.1", "127.0.0.2"],
+    )
+
+    # The listener deliberately rejects port 0; reserve a free real UDP port
+    # first, then bind both concrete loopback interfaces to that same port.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+
+    async def exercise_listener():
+        listener = await discovery_module.start_clinic_discovery_listener(
+            tmp_path / "ca.pem", port=port
+        )
+        assert listener is not None
+        try:
+            return {
+                transport.get_extra_info("sockname")[0]
+                for transport in listener._transports
+            }
+        finally:
+            listener.close()
+            # Let asyncio deliver connection_lost before asyncio.run closes
+            # the event loop that owns the UDP transports.
+            await asyncio.sleep(0)
+
+    bound_addresses = asyncio.run(exercise_listener())
+    assert bound_addresses == {"127.0.0.1", "127.0.0.2"}
+    assert "0.0.0.0" not in bound_addresses
+
+
+def test_default_discovery_listener_disables_itself_without_private_interfaces(monkeypatch, tmp_path):
+    monkeypatch.setattr(discovery_module, "_load_der_ca_certificate", lambda _path: b"public-ca")
+    monkeypatch.setattr(discovery_module, "_local_ipv4_addresses", lambda: [])
 
     result = asyncio.run(
-        discovery_module.start_clinic_discovery_listener(
-            tmp_path / "ca.pem", host="999.999.999.999"
-        )
+        discovery_module.start_clinic_discovery_listener(tmp_path / "ca.pem")
     )
     assert result is None
+
+def test_discovery_rejects_invalid_non_private_and_non_ipv4_bind_addresses(monkeypatch, tmp_path):
+    monkeypatch.setattr(discovery_module, "_load_der_ca_certificate", lambda _path: b"public-ca")
+
+    for host in (
+        "999.999.999.999",
+        "0.0.0.0",
+        "8.8.8.8",
+        "127.0.0.1",
+        "169.254.1.10",
+        "224.0.0.1",
+        "::1",
+    ):
+        result = asyncio.run(
+            discovery_module.start_clinic_discovery_listener(tmp_path / "ca.pem", host=host)
+        )
+        assert result is None

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from './api';
-import type { CashbookSnapshot, ClinicProfile, InventoryItem, InventoryUnitConversion, Invoice, InvoiceDetail } from './types';
+import type { CashbookSnapshot, ClinicProfile, InventoryItem, InventoryUnitConversion, Invoice, InvoiceDetail, InvoiceStockReturnLine } from './types';
 
 type EntryMode = 'payment' | 'refund' | null;
 type InvoiceDraftItem = {id:string;description:string;quantity:string;unit_price:string;inventory_item_id?:number;unit_conversion_id?:number};
@@ -11,7 +11,7 @@ function emptyInvoiceDraft():InvoiceDraft {
   return {visit_id:'',items:[{id:'item-1',description:'كشف / خدمة',quantity:'1',unit_price:''}],discount:'0',idempotency_key:crypto.randomUUID()};
 }
 
-export default function FinancePage({ canCreate, canPay, canRefund, canPrint, canCreateExpense, canSetOpeningBalance, canViewInventory, clinicProfile }: {canCreate:boolean; canPay:boolean; canRefund:boolean; canPrint:boolean; canCreateExpense:boolean; canSetOpeningBalance:boolean; canViewInventory:boolean; clinicProfile:ClinicProfile}) {
+export default function FinancePage({ canCreate, canPay, canRefund, canPrint, canCreateExpense, canSetOpeningBalance, canViewInventory, canManageInventory, clinicProfile }: {canCreate:boolean; canPay:boolean; canRefund:boolean; canPrint:boolean; canCreateExpense:boolean; canSetOpeningBalance:boolean; canViewInventory:boolean; canManageInventory:boolean; clinicProfile:ClinicProfile}) {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [cashbook, setCashbook] = useState<CashbookSnapshot | null>(null);
   const [cashbookLoading, setCashbookLoading] = useState(true);
@@ -21,6 +21,11 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
   const [openingDraft, setOpeningDraft] = useState({amount:'',direction:'income' as 'income'|'expense'});
   const [selected, setSelected] = useState<Invoice | null>(null);
   const [details, setDetails] = useState<InvoiceDetail | null>(null);
+  const [stockReturnOpen, setStockReturnOpen] = useState(false);
+  const [stockReturnAction, setStockReturnAction] = useState<'return'|'void'>('return');
+  const [stockReturnReason, setStockReturnReason] = useState('');
+  const [stockReturnKey, setStockReturnKey] = useState('');
+  const [stockReturnDraft, setStockReturnDraft] = useState<Record<string,{quantity:string;disposition:'restock'|'quarantine'|'discard'}>>({});
   const [entryMode, setEntryMode] = useState<EntryMode>(null);
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('cash');
@@ -38,16 +43,17 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   useEffect(() => {
-    if (!creating && !details && !(selected && entryMode)) return;
+    if (!creating && !details && !(selected && entryMode) && !stockReturnOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || busy) return;
       if (creating) setCreating(false);
+      else if (stockReturnOpen) setStockReturnOpen(false);
       else if (selected && entryMode) { setSelected(null); setEntryMode(null); }
       else setDetails(null);
     };
     window.addEventListener('keydown',handleKeyDown);
     return () => window.removeEventListener('keydown',handleKeyDown);
-  },[creating,details,selected,entryMode,busy]);
+  },[creating,details,selected,entryMode,stockReturnOpen,busy]);
 
   async function load() { setLoading(true); setError(''); try { setInvoices(await api.invoices()); } catch(e) { setError((e as Error).message); } finally { setLoading(false); } }
   async function loadCashbook() { setCashbookLoading(true); try { setCashbook(await api.cashbook()); } catch(e) { setError((e as Error).message); } finally { setCashbookLoading(false); } }
@@ -175,13 +181,87 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
   }
 
   const moneyLabel = (v: string|number, _legacyCurrency?: string) => `${Number(v).toLocaleString('en-US',{maximumFractionDigits:2})} ج.م.`;
-  const statusLabel = (s:string) => s==='paid'?'مدفوعة':s==='partial'?'مدفوعة جزئيًا':s==='refunded'?'مستردة':'غير مدفوعة';
+  const statusLabel = (s:string) => s==='void'?'ملغاة':s==='paid'?'مدفوعة':s==='partial'?'مدفوعة جزئيًا':s==='refunded'?'مستردة':'غير مدفوعة';
   async function openDetails(invoice:Invoice) {
     setError(''); setMessage('');
     setDetailLoading(true);
     try { setDetails(await api.invoiceDetail(invoice.id)); }
     catch(e) { setError((e as Error).message); }
     finally { setDetailLoading(false); }
+  }
+
+  function openStockReturn(action:'return'|'void') {
+    if (!details || !canRefund || !canManageInventory) return;
+    const draft:Record<string,{quantity:string;disposition:'restock'|'quarantine'|'discard'}> = {};
+    for (const item of details.items) {
+      for (const allocation of item.stock_allocations || []) {
+        draft[`${item.id}:${allocation.batch_id}`] = {
+          quantity: action === 'void' ? allocation.returnable_quantity : '',
+          disposition: 'restock',
+        };
+      }
+    }
+    setStockReturnAction(action);
+    setStockReturnReason('');
+    setStockReturnKey(crypto.randomUUID());
+    setStockReturnDraft(draft);
+    setStockReturnOpen(true);
+    setError('');
+  }
+
+  function updateStockReturnDraft(
+    itemId:number,
+    batchId:number,
+    patch:Partial<{quantity:string;disposition:'restock'|'quarantine'|'discard'}>
+  ) {
+    const key = `${itemId}:${batchId}`;
+    setStockReturnDraft(current => ({
+      ...current,
+      [key]: {...(current[key] || {quantity:'',disposition:'restock'}),...patch},
+    }));
+  }
+
+  async function submitStockReturn(event:FormEvent) {
+    event.preventDefault();
+    if (!details || !canRefund || !canManageInventory || !stockReturnKey) return;
+    const lines = details.items.flatMap(item => (item.stock_allocations || []).flatMap(allocation => {
+      const draft = stockReturnDraft[`${item.id}:${allocation.batch_id}`];
+      const quantity = Number(draft?.quantity || 0);
+      if (!Number.isFinite(quantity) || quantity <= 0) return [];
+      return [{
+        invoice_item_id:item.id,
+        batch_id:allocation.batch_id,
+        quantity:quantity.toFixed(3),
+        disposition:draft.disposition,
+      }];
+    }));
+    if (stockReturnAction === 'return' && !lines.length) {
+      setError('حدد كمية واحدة على الأقل للمرتجع.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await api.createInvoiceStockReturn(details.id,{
+        action:stockReturnAction,
+        reason:stockReturnReason.trim(),
+        idempotency_key:stockReturnKey,
+        lines,
+      });
+      const updated = await api.invoiceDetail(details.id);
+      setDetails(updated);
+      setStockReturnOpen(false);
+      setStockReturnReason('');
+      setMessage(stockReturnAction === 'void'
+        ? 'تم إلغاء الفاتورة وتسجيل تسوية المخزون.'
+        : 'تم تسجيل المرتجع المادي وتحديث كميات المخزون. لم يتم رد الأموال تلقائيًا.');
+      await refreshFinancialData();
+    } catch(e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function printDetails() {

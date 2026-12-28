@@ -8,7 +8,7 @@ Vet med is built around a longitudinal medical record for every animal, linked t
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist.
 
-> **Release status (28 December 2026):** `0.4.21` is a candidate, not a published release. The canonical repository has no published GitHub Releases; its 17 releases are draft/test builds. Historical `v0.4.20` belongs to the source repository and has not been migrated. PRs #18–#20 are a correctly stacked Draft sequence. Their current exact-head runs each have 14/15 jobs passed; the remaining Windows first-run/build stage is still active. See [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) for exact heads, run links and physical acceptance gates.
+> **Release status (28 December 2026):** `0.4.21` is a candidate, not a published release. The canonical repository has no published GitHub Releases; its 17 releases are draft/test builds. Historical `v0.4.20` belongs to the source repository and has not been migrated. PR #18 and #19 each passed 16/16 exact-head CI jobs, including Windows first-run. PR #20 received an additional fix for silent duplicate-candidate truncation and pagination; its new exact-head run [#52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492) is running. See [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) for exact heads, run links and physical acceptance gates.
 
 ## What is implemented
 

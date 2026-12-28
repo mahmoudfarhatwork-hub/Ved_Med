@@ -3,6 +3,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import socket
 from app import discovery as discovery_module
 from app.discovery import DISCOVERY_PROTOCOL, ClinicDiscoveryProtocol, build_discovery_response
 
@@ -133,9 +134,15 @@ def test_default_discovery_listener_binds_each_concrete_interface_not_wildcard(m
         lambda: ["127.0.0.1", "127.0.0.2"],
     )
 
+    # The listener deliberately rejects port 0; reserve a free real UDP port
+    # first, then bind both concrete loopback interfaces to that same port.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+
     listener = asyncio.run(
         discovery_module.start_clinic_discovery_listener(
-            tmp_path / "ca.pem", port=0
+            tmp_path / "ca.pem", port=port
         )
     )
     assert listener is not None

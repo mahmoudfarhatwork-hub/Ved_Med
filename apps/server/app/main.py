@@ -4022,6 +4022,7 @@ def list_entity_merges(
 @app.get("/api/reconciliation/merges/{merge_id}")
 def get_entity_merge(
     merge_id: int,
+    request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -4031,6 +4032,17 @@ def get_entity_merge(
     _merge_permission(db, user, "owners.view" if merge.entity_type == "owner" else "pets.view")
     result = _entity_merge_output(db, merge)
     result["source_snapshot"] = merge.source_snapshot
+    if merge.entity_type == "pet" and (
+        user.is_admin or _has_permission(db, user.id, "medical_history.view")
+    ):
+        source_pet = db.get(Pet, merge.source_id)
+        if source_pet is not None:
+            result["source_medical_history"] = source_pet.medical_history or {}
+    log_event(
+        db, request, user, "VIEW_RECONCILIATION_MERGE", "entity_merge", merge.id,
+        new_value={"entity_type": merge.entity_type, "source_id": merge.source_id, "target_id": merge.target_id},
+    )
+    db.commit()
     result["moves"] = [
         {
             "table_key": row.table_key, "record_id": row.record_id,

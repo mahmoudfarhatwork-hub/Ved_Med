@@ -1756,9 +1756,16 @@ def _invoice_stock_return_payload(
             InventoryBatch.batch_number,
             InventoryItem.name,
             InventoryItem.stock_unit,
+            StockMovement.movement_code,
         )
         .join(InventoryBatch, InventoryBatch.id == InvoiceStockReturnLine.batch_id)
         .join(InventoryItem, InventoryItem.id == InvoiceStockReturnLine.inventory_item_id)
+        .outerjoin(
+            StockMovement,
+            (StockMovement.source_type == "invoice_return")
+            & (StockMovement.source_id == InvoiceStockReturnLine.id)
+            & (StockMovement.direction == "in"),
+        )
         .where(InvoiceStockReturnLine.return_id == record.id)
         .order_by(InvoiceStockReturnLine.id)
     ).all()
@@ -1781,8 +1788,9 @@ def _invoice_stock_return_payload(
                 "quantity": str(line.quantity),
                 "stock_unit": stock_unit,
                 "disposition": line.disposition,
+                "movement_code": movement_code,
             }
-            for line, batch_number, inventory_name, stock_unit in rows
+            for line, batch_number, inventory_name, stock_unit, movement_code in rows
         ],
     }
 

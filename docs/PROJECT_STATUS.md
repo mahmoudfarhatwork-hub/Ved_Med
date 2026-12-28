@@ -28,11 +28,11 @@ All three feature branches now form a continuous stack, with latest parent commi
 
 | PR | Branch → base | Current head | Latest run | Status |
 |---|---|---|---|---|
-| [#18 — clinic onboarding, LAN discovery and server migration](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/18) | `feat/tokenless-first-admin-staff-profiles` → `main` | `d44f1c0ed74517e0b1dd1d581da78b5a46f2155e` | [#52357569889](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357569889) | Draft; 14/15 jobs passed; Windows clean first-run provisioning is still running. |
-| [#19 — invoice stock returns and safe voids](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/19) | `feat/invoice-stock-returns` → #18 | `1dcde32c5995db2edda4d72cd4aef32966cce7e1` | [#52357647107](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357647107) | Draft; 14/15 jobs passed; Windows clean first-run provisioning is still running. |
-| [#20 — reversible owner/pet duplicate reconciliation](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/20) | `feat/owner-pet-reconciliation` → #19 | `383f3742fa021a03d5aa2c78fba3f2d085b7333c` | [#52357700589](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357700589) | Draft; 14/15 jobs passed; Windows installer build is still running. |
+| [#18 — clinic onboarding, LAN discovery and server migration](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/18) | `feat/tokenless-first-admin-staff-profiles` → `main` | `d44f1c0ed74517e0b1dd1d581da78b5a46f2155e` | [#52357569889](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357569889) | Draft; **16/16 jobs passed**, including Windows clean first-run. |
+| [#19 — invoice stock returns and safe voids](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/19) | `feat/invoice-stock-returns` → #18 | `1dcde32c5995db2edda4d72cd4aef32966cce7e1` | [#52357647107](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357647107) | Draft; **16/16 jobs passed**, including Windows clean first-run. |
+| [#20 — reversible owner/pet duplicate reconciliation](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/20) | `feat/owner-pet-reconciliation` → #19 | `44577be9e468198256a5ae6fe54856f66db9570b` | [#52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492) | Draft; pagination/truncation fix and 3,002-record regression test added; exact-head CI is running. Previous head #383f374 passed 16/16. |
 
-### Validation already passed on all three exact heads
+### Exact-head validation
 
 - Python 3.12 and 3.14 backend regression/migration suites.
 - Python branch coverage (configured floor: 75%).
@@ -44,9 +44,9 @@ All three feature branches now form a continuous stack, with latest parent commi
 - Full-history secret scanning.
 - Python, npm and Rust dependency audits.
 - Frontend typecheck/build; Windows baseline, PowerShell validation, FlaUI test-project build and npm lockfile checks.
-- On #18 and #19, Windows NSIS build and install/launch/uninstall smoke test also passed. Their clean first-run provisioning step remains active; #20 is at its Windows NSIS build step.
+- On #18 and #19, Windows NSIS build, install/launch/uninstall smoke test and clean first-run provisioning all passed. PR #20's previous head also passed 16/16 including Windows; the current pagination-fix head is being retested in run #52360940492.
 
-The earlier failures #52355046453 and #52355953418 were on superseded #18 SHAs. They exposed two test-fixture issues (invalid UDP port 0 and closing transports after the event loop closed). Both were corrected before the current exact-head runs.
+The earlier #18 failures #52355046453 and #52355953418 were on superseded SHAs and exposed two test-fixture issues (invalid UDP port 0 and closing transports after the event loop closed); both were corrected before #18's successful exact-head run. A later manual review found silent candidate truncation in #20; the current fix removes the 3,000-record and first-20 cutoffs, adds offset pagination, and tests a 3,002-owner duplicate group.
 
 ### Branch topology and decisions
 

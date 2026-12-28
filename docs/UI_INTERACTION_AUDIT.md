@@ -1,3 +1,5 @@
+> **Historical UI audit snapshot — 28 December 2026:** The detailed screen/action matrix below was last audited against the 0.4.20 candidate. It is not a live audit of the newest branch heads. Current PR and build status is in [`docs/PROJECT_STATUS.md`](PROJECT_STATUS.md). PR #19 adds invoice-linked stock returns and safe unpaid-invoice voids; PR #20 adds manual owner/pet duplicate reconciliation with paginated candidates. These branch-only actions must not be described as available in a published installer.
+
 # Vet med — UI Interaction Audit (0.4.20 candidate)
 
 ## Scope and rule
@@ -89,3 +91,16 @@ This is a source/interaction map. It does not replace testing the built applicat
 - Finance users with `finance.create` can record an actual supplier refund against an issued credit note, in one or multiple instalments. The form shows the original credit, collected amount and outstanding balance; it rejects overcollection and prevents paying a fully settled note again.
 - Each received instalment creates an immutable supplier-credit settlement record and a cashbook income row in the same database transaction. Issuing the credit note alone creates no cashbook entry. Settlement history requires `finance.view`.
 - Supplier-return header snapshot fields and return-line snapshots are protected against ordinary UPDATE/DELETE. Settlement status can move only from issued to partially settled/settled, or partially settled to settled; the original supplier, credit-note reference, reason and amount remain fixed.
+
+
+## New V1 candidate workflows — PR #19 and PR #20
+
+These workflows are in the current feature-branch stack, not in a published production release.
+
+- **Invoice stock returns (PR #19):** authorized inventory staff can record an invoice-linked physical return against the original sold line and FEFO batch, with cumulative quantity limits, batch expiry checks, an immutable return ledger, and visible return history. Physical return does not automatically refund a payment.
+- **Unpaid invoice void (PR #19):** void is limited to invoices without payment/refund history and requires their linked stock quantities to be accounted for. Posting is idempotent, atomic and audited.
+- **Owner/pet duplicate review (PR #20):** authorized users review candidate pairs, inspect a merge preview, choose the surviving record, and review an immutable merge history. Candidate detection never merges automatically.
+- **Large candidate groups (PR #20):** the current candidate API scans all active records, returns paginated results with a total count and `has_more`, and exposes a “Load more” action in the desktop UI. Each record in a large match group remains represented without generating a quadratic all-pairs set.
+- **Reversible merge (PR #20):** merge history records every moved reference. Reversal restores only references still pointing to the expected target and stops instead of overwriting later changes.
+
+Exact implementation and validation status is maintained in [`docs/PROJECT_STATUS.md`](PROJECT_STATUS.md).

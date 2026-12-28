@@ -295,6 +295,9 @@ export type ReconciliationCandidates = {
   entity_type: ReconciliationEntityType;
   candidate_count: number;
   candidates: ReconciliationCandidate[];
+  offset: number;
+  limit: number;
+  has_more: boolean;
 };
 export type EntityMergePreview = {
   entity_type: ReconciliationEntityType;

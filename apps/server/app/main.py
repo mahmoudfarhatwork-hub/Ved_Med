@@ -1613,6 +1613,26 @@ def invoice_detail(invoice_id: int, request: Request, user: User = Depends(requi
         ).all()
         for movement, batch in movement_rows:
             invoice_stock_movements.setdefault(movement.source_id, []).append((movement, batch))
+    returned_rows = db.execute(
+        select(
+            InvoiceStockReturnLine.invoice_item_id,
+            InvoiceStockReturnLine.batch_id,
+            func.sum(InvoiceStockReturnLine.quantity),
+        )
+        .join(InvoiceStockReturn, InvoiceStockReturn.id == InvoiceStockReturnLine.return_id)
+        .where(InvoiceStockReturn.invoice_id == invoice.id)
+        .group_by(InvoiceStockReturnLine.invoice_item_id, InvoiceStockReturnLine.batch_id)
+    ).all()
+    returned_by_source_batch = {
+        (invoice_item_id, batch_id): stock_quantity(Decimal(quantity))
+        for invoice_item_id, batch_id, quantity in returned_rows
+    }
+    stock_return_records = db.scalars(
+        select(InvoiceStockReturn)
+        .where(InvoiceStockReturn.invoice_id == invoice.id)
+        .order_by(InvoiceStockReturn.created_at.desc(), InvoiceStockReturn.id.desc())
+        .limit(200)
+    ).all()
     log_event(db, request, user, "VIEW_FINANCIAL_DETAIL", "invoice", invoice.id)
     db.commit()
     return {
@@ -1639,11 +1659,20 @@ def invoice_detail(invoice_id: int, request: Request, user: User = Depends(requi
                 "batch_id": movement.batch_id,
                 "batch_number": batch.batch_number,
                 "quantity": str(movement.quantity),
-                "returned_quantity": str(stock_quantity(Decimal("0"))),
-                "returnable_quantity": str(stock_quantity(Decimal(movement.quantity))),
+                "returned_quantity": str(
+                    returned_by_source_batch.get((row.id, movement.batch_id), Decimal("0.000"))
+                ),
+                "returnable_quantity": str(max(
+                    Decimal("0.000"),
+                    Decimal(movement.quantity)
+                    - returned_by_source_batch.get((row.id, movement.batch_id), Decimal("0.000")),
+                )),
                 "movement_code": movement.movement_code,
             } for movement, batch in invoice_stock_movements.get(row.id, [])],
         } for row in invoice.items],
+        "stock_returns": [
+            _invoice_stock_return_payload(db, record) for record in stock_return_records
+        ],
         "payments": [{"id": row.id, "amount": str(row.amount), "method": row.method,
                       "reference": row.reference, "kind": row.kind, "paid_at": row.paid_at,
                       "created_by": row.created_by} for row in sorted(invoice.payments, key=lambda item: item.paid_at)],

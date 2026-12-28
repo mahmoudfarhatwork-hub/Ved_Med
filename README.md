@@ -8,7 +8,7 @@ Vet med is built around a longitudinal medical record for every animal, linked t
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist.
 
-> **Release status (24 December 2026):** `v0.4.20` remains the latest published Windows installer; the canonical `main` tree is a V1 software-release candidate. Its matching source tree passed 11/11 automated acceptance jobs (239/239 backend tests on Python 3.12 and 239/239 on Python 3.14, PostgreSQL 17, encrypted backup/restore, frontend build/audits and Windows installer checks). The successful run was executed in the source repository; the canonical repository's own rerun is still blocked before runner allocation. Clinic-specific pilots, clinic-owner approval and real patient data are explicitly not required for software completion. See [`BUILD_STATUS.md`](BUILD_STATUS.md) and [`docs/maintenance/VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md`](docs/maintenance/VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md).
+> **Release status (28 December 2026):** `0.4.21` is still a source candidate, not a published release. The canonical repository currently has no published GitHub Releases; its 17 releases are draft/test builds. The historical `v0.4.20` published release belongs to the source repository and has not been migrated here. PRs #18–#20 remain open Drafts and are being validated as a stacked sequence; their older green CI runs do not validate the latest heads. The discovery listener security fix is committed on PR #18, with its latest CI/security rescan pending. See [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) for the authoritative branch, PR, test and release status.
 
 ## What is implemented
 
@@ -26,7 +26,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 - Editable singleton clinic identity (name, phone, email, address and license) protected by `clinic.manage`, with per-field old/new audit entries. Financial currency is fixed to Egyptian Pound (EGP / ج.م.) at the API, desktop and database layers. Legacy foreign-currency invoice snapshots are never relabeled; migration `0007_egyptian_pound_only` stops for a documented reconciliation.
 - Invoices, invoice items, discounts, partial payments and refunds with server-side balance checks and PostgreSQL invoice row locking. EGP-only expenses and an append-only cashbook ledger capture payments, refunds, expenses and a one-time opening balance; historical payments/refunds are backfilled by migration 0008. Inventory purchasing uses batch receipts with supplier, lot, expiry, quantity and unit cost; paid receipts create an ordinary medicines expense and cashbook outflow, while unpaid receipts can be settled once later.
 - Inventory tracks medications, vaccines, consumables and equipment by SKU and unit, with batch-level quantity, supplier, cost, lot and expiry. Stock receipts, FEFO issues, adjustments, physical stocktake reconciliation and supplier returns create auditable quantity movements. Versioned package-to-base-unit conversions are merged: receipt conversions are calculated server-side, historical batch snapshots remain immutable, and base-unit costs retain 8-decimal precision. Items can be edited or deactivated while historical batch units/categories are protected. Supplier credit notes support partial/full collection; each actual instalment posts to the same EGP cashbook, with remaining-credit and overcollection controls. Medication prescriptions and vaccine administrations can optionally dispense from stock; paid purchases post to the existing expense/cashbook ledger.
-- Append-only audit events with hash chaining and application/DB protection against ordinary edits/deletes. PR #22 adds an administrator-only live staff-activity feed over SSE, incremental cursor retrieval, reconnect handling and a fallback audit event for otherwise-untracked authenticated API requests.
+- Append-only audit events with hash chaining and application/DB protection against ordinary edits/deletes. The administrator-only live staff-activity feed uses SSE, incremental cursor retrieval, reconnect handling and fallback audit events for otherwise-untracked authenticated API requests.
 - Private clinic CA / HTTPS certificate generator, LocalSubnet firewall helper, database-backed readiness probe (`/health/ready`) and Windows Task Scheduler scripts for automatic API startup/restart.
 - Encrypted backup using chunked AES-256-GCM streaming (VMBK02), Scrypt key derivation, SHA-256 manifests, path-safe extraction, verification, PostgreSQL dump/restore support and rollback preparation for failed restores. Older VMBK01 backups remain readable within a size cap. Local file writes coordinate with PostgreSQL backup locking. Version 0.4.17 adds in-app backup listing, encrypted backup creation and integrity verification against an explicit server-configured destination; destructive restore remains an offline operator procedure.
 
@@ -44,19 +44,11 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 
 ## Remaining software work
 
-- Latest published Windows installer: `v0.4.20`; the current `main` source is a V1 release candidate, not yet a published installer.
-- Canonical Actions must complete on the exact release candidate. A runner-allocation failure is not a code failure, but it is not a passing test either.
-- PR #16 login-throttling hardening remains Draft pending canonical PostgreSQL concurrency/migration tests. Older PRs with competing Alembic revision IDs must be reconciled before merge.
-- Complete the security/code review, static analysis, secret scanning, native-dependency review, documented coverage threshold and longer concurrency/recovery tests.
-- Re-run clean Windows installer lifecycle tests and isolated two-client LAN tests using disposable VMs and synthetic data.
-- Finish the UI/localization/accessibility review, backup-restore failure tests, release manifest/changelog and signing verification.
-- Clinic-specific field trials, clinic-owner approval, printers/peripherals and live clinical operations are **not software completion requirements**.
-- PR #21 package-unit conversions are merged into source candidate `0.4.21`, but are not included in the published `v0.4.20` installer.
-- Cloud sync, local-to-cloud failover and the Android remote-management application remain separate V2 scope.
-- Google sign-in and phone OTP are intentionally excluded; account access remains username/password provisioned by the administrator.
-- Destructive restore remains an offline maintenance operation; in-app backup listing, creation and integrity verification are implemented.
-- Duplicate owner/pet merge, consent/emergency workflows, species-specific clinical decision support, branded PDF/receipt templates and English/LTR localization remain items to review against the accepted V1 scope.
+The current pipeline and exact blockers are maintained in [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). The immediate dependency order is PR #18 (clinic onboarding/LAN/migration), then PR #19 (invoice stock returns/safe voids), then PR #20 (reversible owner/pet reconciliation). They are open Drafts; do not treat historical CI runs as acceptance of their current heads.
 
+After those branches are accepted, remaining Local V1 work is consent/emergency workflows, clinic-branded A4/PDF documents, server/backup operations UX, Arabic/English accessibility/localization, and final security/Windows lifecycle/recovery validation. V1 is not released: the canonical repository has no published release, and the current installer candidate is unsigned.
+
+Cloud backup, R2/Supabase integration, Local/Cloud synchronization and Android remain separate V2 scope. Species-specific clinical decision support/reference content is outside the agreed scope.
 
 ## Repository layout
 

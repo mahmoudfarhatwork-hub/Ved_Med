@@ -3739,10 +3739,23 @@ def _normalise_phone_for_match(value: str | None) -> str:
 
 
 def _candidate_pairs(groups: dict[str, list], reason: str, candidate_map: dict[tuple[int, int], set[str]]) -> None:
+    """Suggest bounded pairs while ensuring every record in a match group is represented.
+
+    Small groups get the full pair set for easier review. Large groups use
+    adjacent pairs in stable ID order: this keeps work linear rather than
+    quadratic and, unlike the old first-20 cap, does not silently omit later
+    records from duplicate review.
+    """
     for records in groups.values():
         ordered = sorted(records, key=lambda row: row.id)
-        for index, left in enumerate(ordered[:20]):
-            for right in ordered[index + 1:20]:
+        if len(ordered) < 2:
+            continue
+        if len(ordered) <= 20:
+            for index, left in enumerate(ordered):
+                for right in ordered[index + 1:]:
+                    candidate_map.setdefault((left.id, right.id), set()).add(reason)
+        else:
+            for left, right in zip(ordered, ordered[1:]):
                 candidate_map.setdefault((left.id, right.id), set()).add(reason)
 
 
@@ -3750,16 +3763,19 @@ def _candidate_pairs(groups: dict[str, list], reason: str, candidate_map: dict[t
 def reconciliation_candidates(
     entity_type: str = "owner",
     limit: int = 100,
+    offset: int = 0,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     if limit < 1 or limit > 200:
         raise HTTPException(422, "limit must be between 1 and 200")
+    if offset < 0 or offset > 1_000_000:
+        raise HTTPException(422, "offset must be between 0 and 1000000")
 
     if entity_type == "owner":
         _merge_permission(db, user, "owners.view")
         records = db.scalars(
-            select(Owner).where(Owner.archived.is_(False)).order_by(Owner.id).limit(3000)
+            select(Owner).where(Owner.archived.is_(False)).order_by(Owner.id)
         ).all()
         phone_groups: dict[str, list[Owner]] = {}
         email_groups: dict[str, list[Owner]] = {}
@@ -3774,8 +3790,10 @@ def reconciliation_candidates(
         _candidate_pairs(phone_groups, "same_normalised_phone", candidates)
         _candidate_pairs(email_groups, "same_email", candidates)
         by_id = {row.id: row for row in records}
+        ordered_candidates = sorted(candidates.items())
+        total_count = len(ordered_candidates)
         result = []
-        for (left_id, right_id), reasons in sorted(candidates.items()):
+        for (left_id, right_id), reasons in ordered_candidates[offset:offset + limit]:
             left, right = by_id[left_id], by_id[right_id]
             result.append({
                 "first": {
@@ -3789,14 +3807,16 @@ def reconciliation_candidates(
                 "reasons": sorted(reasons),
                 "automatic_merge": False,
             })
-            if len(result) >= limit:
-                break
-        return {"entity_type": "owner", "candidate_count": len(result), "candidates": result}
+        return {
+            "entity_type": "owner", "candidate_count": total_count,
+            "candidates": result, "offset": offset, "limit": limit,
+            "has_more": offset + len(result) < total_count,
+        }
 
     if entity_type == "pet":
         _merge_permission(db, user, "pets.view")
         records = db.scalars(
-            select(Pet).where(Pet.archived.is_(False)).order_by(Pet.id).limit(3000)
+            select(Pet).where(Pet.archived.is_(False)).order_by(Pet.id)
         ).all()
         chip_groups: dict[str, list[Pet]] = {}
         composite_groups: dict[str, list[Pet]] = {}
@@ -3814,8 +3834,10 @@ def reconciliation_candidates(
         _candidate_pairs(chip_groups, "same_normalised_microchip", candidates)
         _candidate_pairs(composite_groups, "same_owner_name_species_and_birth_date", candidates)
         by_id = {row.id: row for row in records}
+        ordered_candidates = sorted(candidates.items())
+        total_count = len(ordered_candidates)
         result = []
-        for (left_id, right_id), reasons in sorted(candidates.items()):
+        for (left_id, right_id), reasons in ordered_candidates[offset:offset + limit]:
             left, right = by_id[left_id], by_id[right_id]
             result.append({
                 "first": {
@@ -3832,9 +3854,11 @@ def reconciliation_candidates(
                 "automatic_merge": False,
                 "requires_same_owner": left.owner_id != right.owner_id,
             })
-            if len(result) >= limit:
-                break
-        return {"entity_type": "pet", "candidate_count": len(result), "candidates": result}
+        return {
+            "entity_type": "pet", "candidate_count": total_count,
+            "candidates": result, "offset": offset, "limit": limit,
+            "has_more": offset + len(result) < total_count,
+        }
 
     raise HTTPException(422, "entity_type must be owner or pet")
 

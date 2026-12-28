@@ -11,7 +11,10 @@ on:
       - 'BUILD_STATUS.md'
       - 'CHANGELOG.md'
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - feat/tokenless-first-admin-staff-profiles
+      - feat/invoice-stock-returns
 
 permissions:
   contents: read

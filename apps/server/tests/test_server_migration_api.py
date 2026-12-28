@@ -189,3 +189,9 @@ def test_migration_receiver_restores_token_when_archive_verification_fails(clien
     assert migration_directory.is_dir()
     assert list(migration_directory.iterdir()) == []
 
+
+
+
+def test_discovery_returns_no_candidates_when_no_private_interface_exists(monkeypatch):
+    monkeypatch.setattr(migration_api, "_local_ipv4_addresses", lambda: set())
+    assert migration_api._discover_clinic_peers() == []

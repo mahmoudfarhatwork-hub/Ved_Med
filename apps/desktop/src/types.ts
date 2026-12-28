@@ -321,6 +321,7 @@ export type EntityMergeSummary = {
 };
 export type EntityMergeDetail = EntityMergeSummary & {
   source_snapshot: Record<string, unknown>;
+  source_medical_history?: Record<string, unknown>;
   moves: Array<{
     table_key: string;
     record_id: number;

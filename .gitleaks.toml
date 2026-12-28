@@ -10,4 +10,5 @@ regexes = [
   '''parent/child''',
   '''invoice-stock-idempotency-001''',
   '''invoice-stock-shortage-001''',
+  '''stock-(?:return|void)-[a-z0-9-]+''',
 ]

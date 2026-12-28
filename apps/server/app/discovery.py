@@ -171,8 +171,18 @@ async def start_clinic_discovery_listener(
         except ValueError:
             logger.warning("LAN discovery is disabled because bind address %r is invalid.", host)
             return None
-        if parsed_host.version != 4 or parsed_host.is_unspecified or parsed_host.is_multicast:
-            logger.warning("LAN discovery is disabled because bind address %r is not a concrete IPv4 address.", host)
+        if (
+            parsed_host.version != 4
+            or not parsed_host.is_private
+            or parsed_host.is_loopback
+            or parsed_host.is_link_local
+            or parsed_host.is_unspecified
+            or parsed_host.is_multicast
+        ):
+            logger.warning(
+                "LAN discovery is disabled because bind address %r is not a usable private IPv4 interface.",
+                host,
+            )
             return None
         bind_addresses = [str(parsed_host)]
 

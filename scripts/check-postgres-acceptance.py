@@ -31,6 +31,10 @@ from app.models import (
     SupplierReturnLine,
     SupplierCreditSettlement,
     InventoryAdjustment,
+    Invoice,
+    InvoiceItem,
+    InvoiceStockReturn,
+    InvoiceStockReturnLine,
     User,
     Vaccination,
     Visit,
@@ -116,6 +120,7 @@ def main() -> None:
                 "expenses", "cashbook_entries", "inventory_items",
                 "inventory_receipts", "inventory_batches",
                 "stock_movements", "inventory_dispenses", "supplier_returns", "supplier_return_lines", "supplier_credit_settlements", "inventory_unit_conversions",
+                "invoice_stock_returns", "invoice_stock_return_lines",
             }
             existing_tables = set(
                 connection.execute(
@@ -227,6 +232,54 @@ def main() -> None:
             session.add(batch)
             session.flush()
 
+            invoice = Invoice(
+                invoice_code=f"PG-INV-{suffix}",
+                visit_id=visit.id,
+                owner_id=owner.id,
+                subtotal=Decimal("1.00"),
+                discount=Decimal("0.00"),
+                total=Decimal("1.00"),
+                currency="EGP",
+                status="unpaid",
+            )
+            session.add(invoice)
+            session.flush()
+            invoice_item = InvoiceItem(
+                invoice_id=invoice.id,
+                description="PostgreSQL invoice return acceptance item",
+                quantity=Decimal("1.000"),
+                unit_price=Decimal("1.00"),
+                line_total=Decimal("1.00"),
+                inventory_item_id=item.id,
+                inventory_sku_snapshot=item.sku,
+                inventory_name_snapshot=item.name,
+                inventory_unit_label=item.stock_unit,
+                base_units_per_sale_unit=Decimal("1.000000"),
+            )
+            session.add(invoice_item)
+            session.flush()
+            invoice_stock_return = InvoiceStockReturn(
+                return_code=f"PG-RET-{suffix}",
+                invoice_id=invoice.id,
+                idempotency_key=f"PG-RET-IDEM-{suffix}",
+                request_fingerprint=hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+                action="return",
+                reason="PostgreSQL invoice stock return acceptance probe",
+                created_by=user.id,
+            )
+            session.add(invoice_stock_return)
+            session.flush()
+            invoice_stock_return_line = InvoiceStockReturnLine(
+                return_id=invoice_stock_return.id,
+                invoice_item_id=invoice_item.id,
+                inventory_item_id=item.id,
+                batch_id=batch.id,
+                quantity=Decimal("1.000"),
+                disposition="restock",
+            )
+            session.add(invoice_stock_return_line)
+            session.flush()
+
             supplier_return = SupplierReturn(
                 return_code=f"PG-SRT-{suffix}",
                 supplier=receipt.supplier,
@@ -313,7 +366,19 @@ def main() -> None:
                 dispensed_quantity=Decimal("1.000"),
                 created_by=user.id,
             )
-            session.add_all([audit_event, cashbook_entry, stock_movement, dispense])
+            invoice_return_movement = StockMovement(
+                movement_code=f"PG-RET-MOV-{suffix}",
+                item_id=item.id,
+                batch_id=batch.id,
+                source_type="invoice_return",
+                source_id=invoice_stock_return_line.id,
+                direction="in",
+                quantity=Decimal("1.000"),
+                unit_cost=Decimal("1.00"),
+                reason="PostgreSQL invoice return movement acceptance probe",
+                created_by=user.id,
+            )
+            session.add_all([audit_event, cashbook_entry, stock_movement, dispense, invoice_return_movement])
             session.flush()
 
             rejected = 0
@@ -349,6 +414,14 @@ def main() -> None:
                 session, SupplierReturnLine, supplier_return_line.id, "supplier_return_lines",
                 {"quantity": Decimal("2.000")},
             )
+            rejected += expect_append_only_rejection(
+                session, InvoiceStockReturn, invoice_stock_return.id, "invoice_stock_returns",
+                {"reason": "tampered"},
+            )
+            rejected += expect_append_only_rejection(
+                session, InvoiceStockReturnLine, invoice_stock_return_line.id, "invoice_stock_return_lines",
+                {"quantity": Decimal("2.000")},
+            )
             # Deactivation is the only allowed update. The immutable definition
             # cannot be altered, reactivated or deleted after it has been created.
             conversion.is_active = False
@@ -369,12 +442,12 @@ def main() -> None:
             conversion_rejected += expect_conversion_guard_rejection(
                 session, InventoryUnitConversion, conversion.id, None, "DELETE", "cannot be deleted",
             )
-            require(rejected == 16, f"Expected 16 rejected ledger mutations, received {rejected}.")
+            require(rejected == 20, f"Expected 20 rejected ledger mutations, received {rejected}.")
             require(conversion_rejected == 4, f"Expected 4 rejected package-unit definition mutations, received {conversion_rejected}.")
             session.rollback()
 
         print(f"PostgreSQL 17 migration: PASS (Alembic head {revision})")
-        print("PostgreSQL append-only guards: PASS (16 UPDATE/DELETE attempts rejected across 7 protected ledger tables)")
+        print("PostgreSQL append-only guards: PASS (20 UPDATE/DELETE attempts rejected across 9 protected ledger tables)")
         print("PostgreSQL package-unit immutability: PASS (3 definition mutations rejected)")
         print("PostgreSQL acceptance: PASS")
     finally:

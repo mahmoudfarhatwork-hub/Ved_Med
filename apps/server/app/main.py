@@ -44,6 +44,7 @@ from .database import Base, SQLITE_VISIT_ANESTHESIA_GUARD, engine, get_db
 from .models import (
     AnesthesiaObservation, AnesthesiaRecord, Attachment, AuthSession, AuditEvent, CashbookEntry,
     Diagnosis, DiagnosticTest, Expense, FollowUp, Hospitalization, InventoryAdjustment, InventoryBatch,
+    InvoiceStockReturn, InvoiceStockReturnLine,
     InventoryItem, InventoryDispense, InventoryReceipt, InventoryUnitConversion, SupplierCreditSettlement, SupplierReturn, SupplierReturnLine, StockMovement, ClinicProfile, Invoice, InvoiceItem, LoginAttempt,
     Owner, Payment, Pet, Prescription, ProcedureRecord, ProfilePhoto, User, UserPermission,
     UserProfilePhoto, Vaccination, Visit, VitalSign,
@@ -51,7 +52,7 @@ from .models import (
 from .schemas import (
     AnesthesiaObservationIn, AnesthesiaRecordCreateIn, AnesthesiaRecordIn, AnesthesiaRecordOut, BootstrapIn, ClinicProfileUpdate, DiagnosisIn, DiagnosticTestIn, DischargeIn, FollowUpIn, HospitalizationIn,
     BackupPassphraseIn, ExpenseCreate, InventoryAdjustmentCreate, InventoryItemCreate, InventoryItemUpdate, InventoryUnitConversionCreate, InventoryReceiptCreate, InventoryReceiptPay, InventoryStocktake, SupplierCreditSettlementCreate, SupplierReturnCreate,
-    InvoiceCreate, ChangePasswordIn, LoginIn, MedicalHistoryIn, OpeningBalanceCreate, OwnerCreate, OwnerOut, PaymentIn, PetCreate,
+    InvoiceCreate, InvoiceStockReturnCreate, ChangePasswordIn, LoginIn, MedicalHistoryIn, OpeningBalanceCreate, OwnerCreate, OwnerOut, PaymentIn, PetCreate,
     PetOut, PermissionIn, PrescriptionIn, ProcedureIn, RefundIn, UserCreate, UserOut,
     VaccinationIn, VisitCreate, VisitOut, VitalIn,
 )
@@ -1664,6 +1665,8 @@ def add_payment(invoice_id: int, payload: PaymentIn, request: Request, user: Use
     invoice = db.scalar(select(Invoice).where(Invoice.id == invoice_id).with_for_update())
     if not invoice:
         raise HTTPException(404, "Invoice not found")
+    if invoice.status == "void":
+        raise HTTPException(409, "Voided invoices cannot accept payments")
     paid, total = _invoice_balances(db, invoice)
     amount = money(payload.amount)
     if amount <= 0:
@@ -1691,6 +1694,8 @@ def refund_payment(invoice_id: int, payload: RefundIn, request: Request, user: U
     invoice = db.scalar(select(Invoice).where(Invoice.id == invoice_id).with_for_update())
     if not invoice:
         raise HTTPException(404, "Invoice not found")
+    if invoice.status == "void":
+        raise HTTPException(409, "Voided invoices cannot accept refunds")
     paid, total = _invoice_balances(db, invoice)
     amount = money(payload.amount)
     if amount <= 0:
@@ -1711,6 +1716,348 @@ def refund_payment(invoice_id: int, payload: RefundIn, request: Request, user: U
     log_event(db, request, user, "REFUND", "invoice", invoice.id, old_value={"net_paid": str(paid)}, new_value={"net_paid": str(net), "refund": str(amount)})
     db.commit()
     return {"refund_id": row.id, "net_paid": str(net), "outstanding": str(total - net), "status": invoice.status}
+
+
+def _invoice_stock_return_payload(
+    db: Session, record: InvoiceStockReturn, *, duplicate_request: bool = False
+) -> dict:
+    rows = db.execute(
+        select(
+            InvoiceStockReturnLine,
+            InventoryBatch.batch_number,
+            InventoryItem.name,
+            InventoryItem.stock_unit,
+        )
+        .join(InventoryBatch, InventoryBatch.id == InvoiceStockReturnLine.batch_id)
+        .join(InventoryItem, InventoryItem.id == InvoiceStockReturnLine.inventory_item_id)
+        .where(InvoiceStockReturnLine.return_id == record.id)
+        .order_by(InvoiceStockReturnLine.id)
+    ).all()
+    return {
+        "id": record.id,
+        "return_code": record.return_code,
+        "invoice_id": record.invoice_id,
+        "action": record.action,
+        "reason": record.reason,
+        "created_at": record.created_at,
+        "duplicate_request": duplicate_request,
+        "lines": [
+            {
+                "id": line.id,
+                "invoice_item_id": line.invoice_item_id,
+                "inventory_item_id": line.inventory_item_id,
+                "inventory_name": inventory_name,
+                "batch_id": line.batch_id,
+                "batch_number": batch_number,
+                "quantity": str(line.quantity),
+                "stock_unit": stock_unit,
+                "disposition": line.disposition,
+            }
+            for line, batch_number, inventory_name, stock_unit in rows
+        ],
+    }
+
+
+@app.get("/api/finance/invoices/{invoice_id}/stock-returns")
+def list_invoice_stock_returns(
+    invoice_id: int,
+    user: User = Depends(require_permission("finance.view")),
+    db: Session = Depends(get_db),
+):
+    if not user.is_admin and not _has_permission(db, user.id, "inventory.view"):
+        raise HTTPException(403, "Inventory view permission is required")
+    invoice = db.get(Invoice, invoice_id)
+    if not invoice:
+        raise HTTPException(404, "Invoice not found")
+    records = db.scalars(
+        select(InvoiceStockReturn)
+        .where(InvoiceStockReturn.invoice_id == invoice.id)
+        .order_by(InvoiceStockReturn.created_at.desc(), InvoiceStockReturn.id.desc())
+        .limit(200)
+    ).all()
+    return [_invoice_stock_return_payload(db, row) for row in records]
+
+
+@app.post("/api/finance/invoices/{invoice_id}/stock-returns")
+def create_invoice_stock_return(
+    invoice_id: int,
+    payload: InvoiceStockReturnCreate,
+    request: Request,
+    user: User = Depends(require_permission("finance.manage")),
+    db: Session = Depends(get_db),
+):
+    if not user.is_admin and not _has_permission(db, user.id, "inventory.manage"):
+        request.state.denied_permission = "inventory.manage"
+        raise HTTPException(403, "Inventory manage permission is required for invoice stock returns")
+
+    invoice = db.scalar(
+        select(Invoice).where(Invoice.id == invoice_id).with_for_update()
+    )
+    if not invoice:
+        raise HTTPException(404, "Invoice not found")
+
+    fingerprint_payload = {
+        "invoice_id": invoice.id,
+        **payload.model_dump(mode="json", exclude={"idempotency_key"}),
+    }
+    request_fingerprint = hashlib.sha256(
+        json.dumps(
+            fingerprint_payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+    existing = db.scalar(
+        select(InvoiceStockReturn).where(
+            InvoiceStockReturn.idempotency_key == payload.idempotency_key
+        )
+    )
+    if existing:
+        if existing.request_fingerprint != request_fingerprint:
+            raise HTTPException(409, "This idempotency key was already used for a different return")
+        if existing.invoice_id != invoice.id:
+            raise HTTPException(409, "This idempotency key belongs to another invoice")
+        return _invoice_stock_return_payload(db, existing, duplicate_request=True)
+
+    if invoice.status == "void":
+        raise HTTPException(409, "This invoice has already been voided")
+
+    if payload.action == "void":
+        if invoice.status != "unpaid":
+            raise HTTPException(409, "Only an unpaid invoice with no recorded payments can be voided")
+        payment_count = db.scalar(
+            select(func.count()).select_from(Payment).where(Payment.invoice_id == invoice.id)
+        ) or 0
+        if payment_count:
+            raise HTTPException(409, "An invoice with payment or refund history cannot be voided")
+
+    invoice_items = db.scalars(
+        select(InvoiceItem)
+        .where(InvoiceItem.invoice_id == invoice.id)
+        .order_by(InvoiceItem.id)
+        .with_for_update()
+    ).all()
+    invoice_items_by_id = {row.id: row for row in invoice_items}
+
+    original_movements = db.scalars(
+        select(StockMovement)
+        .join(InvoiceItem, InvoiceItem.id == StockMovement.source_id)
+        .where(
+            InvoiceItem.invoice_id == invoice.id,
+            StockMovement.source_type == "invoice",
+            StockMovement.direction == "out",
+        )
+        .order_by(StockMovement.item_id, StockMovement.source_id, StockMovement.batch_id)
+        .with_for_update()
+    ).all()
+
+    original_by_key: dict[tuple[int, int], Decimal] = {}
+    item_id_by_key: dict[tuple[int, int], int] = {}
+    for movement in original_movements:
+        key = (movement.source_id, movement.batch_id)
+        original_by_key[key] = original_by_key.get(key, Decimal("0.000")) + stock_quantity(
+            Decimal(movement.quantity)
+        )
+        item_id_by_key[key] = movement.item_id
+
+    previous_return_rows = db.execute(
+        select(
+            InvoiceStockReturnLine.invoice_item_id,
+            InvoiceStockReturnLine.batch_id,
+            func.sum(InvoiceStockReturnLine.quantity),
+        )
+        .join(
+            InvoiceStockReturn,
+            InvoiceStockReturn.id == InvoiceStockReturnLine.return_id,
+        )
+        .where(InvoiceStockReturn.invoice_id == invoice.id)
+        .group_by(
+            InvoiceStockReturnLine.invoice_item_id,
+            InvoiceStockReturnLine.batch_id,
+        )
+    ).all()
+    previously_returned = {
+        (invoice_item_id, batch_id): stock_quantity(Decimal(quantity))
+        for invoice_item_id, batch_id, quantity in previous_return_rows
+    }
+
+    current_quantities: dict[tuple[int, int], Decimal] = {}
+    for line in payload.lines:
+        key = (line.invoice_item_id, line.batch_id)
+        invoice_item = invoice_items_by_id.get(line.invoice_item_id)
+        original = original_by_key.get(key)
+        if invoice_item is None or invoice_item.inventory_item_id is None or original is None:
+            raise HTTPException(422, "Every returned stock line must reference an item and original batch from this invoice")
+        if item_id_by_key.get(key) != invoice_item.inventory_item_id:
+            raise HTTPException(409, "The returned batch does not match the inventory item sold on this invoice")
+        current_quantities[key] = stock_quantity(
+            current_quantities.get(key, Decimal("0.000")) + line.quantity
+        )
+        already_returned = previously_returned.get(key, Decimal("0.000"))
+        if already_returned + current_quantities[key] > original:
+            raise HTTPException(409, "Returned quantity exceeds the quantity originally sold from this batch")
+
+    if payload.action == "void":
+        for key, original in original_by_key.items():
+            accounted = previously_returned.get(key, Decimal("0.000")) + current_quantities.get(
+                key, Decimal("0.000")
+            )
+            if accounted != original:
+                raise HTTPException(
+                    409,
+                    "Voiding requires every stock-linked invoice quantity to be physically accounted for by this request or a prior return",
+                )
+
+    inventory_item_ids = sorted(set(item_id_by_key.values()))
+    inventory_rows = db.scalars(
+        select(InventoryItem)
+        .where(InventoryItem.id.in_(inventory_item_ids))
+        .order_by(InventoryItem.id)
+        .with_for_update()
+    ).all() if inventory_item_ids else []
+    inventory_by_id = {row.id: row for row in inventory_rows}
+
+    batch_ids = sorted({movement.batch_id for movement in original_movements})
+    batch_rows = db.scalars(
+        select(InventoryBatch)
+        .where(InventoryBatch.id.in_(batch_ids))
+        .order_by(InventoryBatch.id)
+        .with_for_update()
+    ).all() if batch_ids else []
+    batches_by_id = {row.id: row for row in batch_rows}
+
+    for line in payload.lines:
+        key = (line.invoice_item_id, line.batch_id)
+        inventory_item = inventory_by_id.get(item_id_by_key[key])
+        batch = batches_by_id.get(line.batch_id)
+        if inventory_item is None or batch is None or batch.item_id != inventory_item.id:
+            raise HTTPException(409, "The original inventory item or batch is no longer available")
+        if line.disposition != "restock":
+            continue
+        if not inventory_item.is_active:
+            raise HTTPException(409, "Inactive inventory items cannot be returned to saleable stock")
+        today = clinic_today()
+        if inventory_item.category in ("medication", "vaccine"):
+            valid_for_restock = batch.expiry_date is not None and batch.expiry_date >= today
+        else:
+            valid_for_restock = batch.expiry_date is None or batch.expiry_date >= today
+        if not valid_for_restock:
+            raise HTTPException(
+                422,
+                "Expired or undated medication/vaccine batches cannot be restocked; choose quarantine or discard",
+            )
+        new_remaining = stock_quantity(Decimal(batch.remaining_quantity) + line.quantity)
+        if new_remaining > Decimal("999999999.999"):
+            raise HTTPException(422, "Returned quantity exceeds the supported batch stock precision")
+
+    return_record = InvoiceStockReturn(
+        return_code=next_code(db, InvoiceStockReturn, "return_code", "RET"),
+        invoice_id=invoice.id,
+        idempotency_key=payload.idempotency_key,
+        request_fingerprint=request_fingerprint,
+        action=payload.action,
+        reason=payload.reason,
+        created_by=user.id,
+    )
+    db.add(return_record)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        existing = db.scalar(
+            select(InvoiceStockReturn).where(
+                InvoiceStockReturn.idempotency_key == payload.idempotency_key
+            )
+        )
+        if existing and existing.request_fingerprint == request_fingerprint:
+            return _invoice_stock_return_payload(db, existing, duplicate_request=True)
+        raise HTTPException(409, "A return request with this idempotency key already exists") from exc
+    finalize_code(return_record, "return_code", "RET")
+
+    returned_payload = []
+    for line in payload.lines:
+        invoice_item = invoice_items_by_id[line.invoice_item_id]
+        inventory_item = inventory_by_id[invoice_item.inventory_item_id]
+        batch = batches_by_id[line.batch_id]
+        return_line = InvoiceStockReturnLine(
+            return_id=return_record.id,
+            invoice_item_id=invoice_item.id,
+            inventory_item_id=inventory_item.id,
+            batch_id=batch.id,
+            quantity=stock_quantity(line.quantity),
+            disposition=line.disposition,
+        )
+        db.add(return_line)
+        db.flush()
+        if line.disposition == "restock":
+            batch.remaining_quantity = stock_quantity(
+                Decimal(batch.remaining_quantity) + line.quantity
+            )
+            movement = _create_stock_movement(
+                db,
+                item_id=inventory_item.id,
+                batch_id=batch.id,
+                source_type="invoice_return",
+                source_id=return_line.id,
+                direction="in",
+                quantity=line.quantity,
+                unit_cost=Decimal(batch.unit_cost),
+                reason=f"Returned on invoice {invoice.invoice_code}: {payload.reason}",
+                created_by=user.id,
+            )
+            movement_code = movement.movement_code
+        else:
+            movement_code = None
+        returned_payload.append({
+            "invoice_item_id": invoice_item.id,
+            "inventory_item_id": inventory_item.id,
+            "inventory_name": inventory_item.name,
+            "batch_id": batch.id,
+            "batch_number": batch.batch_number,
+            "quantity": str(line.quantity),
+            "stock_unit": inventory_item.stock_unit,
+            "disposition": line.disposition,
+            "movement_code": movement_code,
+        })
+
+    if payload.action == "void":
+        old_status = invoice.status
+        invoice.status = "void"
+        log_event(
+            db, request, user, "VOID", "invoice", invoice.id,
+            old_value={"status": old_status},
+            new_value={
+                "status": "void",
+                "stock_return_id": return_record.id,
+                "reason": payload.reason,
+                "stock_lines_accounted": len(original_by_key),
+            },
+        )
+
+    log_event(
+        db, request, user,
+        "INVOICE_STOCK_RETURN" if payload.action == "return" else "INVOICE_VOID_STOCK",
+        "invoice_stock_return", return_record.id,
+        new_value={
+            "invoice_id": invoice.id,
+            "invoice_code": invoice.invoice_code,
+            "action": payload.action,
+            "reason": payload.reason,
+            "lines": returned_payload,
+        },
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            409,
+            "Invoice stock return conflicted with another transaction; no partial stock change was committed",
+        ) from exc
+    return _invoice_stock_return_payload(db, return_record)
+
 
 
 @app.get("/api/finance/expenses")

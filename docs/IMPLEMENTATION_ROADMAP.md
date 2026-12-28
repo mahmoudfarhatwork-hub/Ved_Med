@@ -1,96 +1,84 @@
-# Vet med — Implementation Roadmap
+# Vet med — Current Implementation Roadmap
 
-This roadmap closes remaining gaps in small, independently tested phases. Do not start a dependent phase until its predecessor is merged and its acceptance checks are green.
+This roadmap is aligned with [the current project status](PROJECT_STATUS.md). Dependent stages are stacked and must be tested on their exact combined code before merge.
 
-## Phase 0 — Release and identity baseline
+## 0. Existing Local V1 foundation
 
-- Version all desktop/API manifests consistently as 0.4.21.
-- Verify administrator-provisioned username/password authentication only; no public registration, phone/email sign-in, OTP or Google OAuth.
-- Add a separate Linux frontend typecheck/build CI gate.
-- Publish production assets only from a matching version tag.
-- Keep owner/clinic phone and email fields as contact information.
+The current `main` branch contains the established Windows desktop client, local FastAPI service, PostgreSQL 17 persistence, authentication/permissions, clinical records, EGP finance, inventory, encrypted backup creation/verification, audit history and first-run installer tooling.
 
-PR #19 completed the source baseline and CI-gate work. PR #23 separately adds primary-admin protection and first-login password enforcement; it remains Draft pending a workflow run that visibly executes and passes all required checks. Keep the 0.4.21 production tag blocked until PR #23 is validated and every release gate passes.
+Inventory package-unit conversions, the login-throttling hardening (PR #16), current request-body upload limits and the anesthesia/visit deletion guard are already in the current code line. Do not re-import older snapshot PRs without a file-level comparison.
 
-## Phase 1 — Inventory units and package conversions
+## 1. Clinic onboarding, LAN and server migration — PR #18
 
-**Status: complete — merged in PR #21.**
+- First-administrator setup and manager-provisioned staff accounts.
+- Private-LAN clinic discovery and authenticated client joining.
+- Runtime desktop API selection and clinic CA/TLS trust.
+- Safe migration staging: source freeze, encrypted snapshot, verified transfer, offline target restore and old-host demotion.
+- Preserve the old database for rollback; never run two writable clinic hosts after cutover.
 
-The merged implementation provides versioned conversion definitions, server-side receipt conversion, immutable batch snapshots, 8-decimal base-unit cost precision, cumulative supplier-return rounding and an Arabic manager UI. Migration 0012 preserves legacy batch meaning and costs.
+**Merge gate:** latest CI and security scan on the edited head, discovery restricted to concrete private interfaces, Windows first-run checks, and end-to-end migration/recovery validation. Previous successful runs belong to older commits.
 
-Design and implement:
-- A canonical base stock unit for every inventory item.
-- Explicit sale/purchase units and conversion factors (for example, one box = N tablets).
-- Validation against zero/negative factors, incompatible dimensions and fractional quantities that the item cannot physically represent.
-- Historical receipt, batch and stock-movement quantities remain interpretable after later catalogue edits.
-- Arabic UI for choosing units and viewing the base-unit equivalent.
+## 2. Invoice stock returns and safe voids — PR #19
 
-Required tests: conversion math, rounding/precision, invalid units, historical records, expiry/FEFO across converted quantities, and migration/rollback.
+- Append-only invoice-linked return and return-line records.
+- Cap cumulative returns at the sold invoice-line quantity and original FEFO batch.
+- Quarantine/discard expired or undated medication/vaccine returns.
+- Do not infer a payment refund from a physical stock return.
+- Restrict voids to unpaid invoices with no payment/refund history and account for all linked stock.
+- Idempotency, row locking, atomic stock changes and audit events.
 
-## Phase 2 — Invoice-to-inventory posting
+**Merge gate:** rebuild on the accepted PR #18 head, run the full PostgreSQL 17/SQLite/Windows suite, and inspect return/void concurrency and rollback.
 
-After Phase 1:
-- Persist the selected inventory item ID on each invoice line; do not infer the item later from description text.
-- Define the stock-posting event with the clinic (invoice finalization vs. another explicit posting action). Draft previews must never change stock.
-- Post invoice and stock movements atomically with row locking and idempotency.
-- Reject insufficient stock; prevent duplicate posts under retries/concurrent requests.
-- Handle voids/refunds through audited compensating movements, never by editing old movements.
-- Enforce finance and inventory permissions independently.
+## 3. Reversible owner/pet duplicate reconciliation — PR #20
 
-Required tests: single/multi-line invoices, mixed manual/catalogue lines, concurrent oversell, retries, rollback on failure, void/refund reconciliation, and PostgreSQL 17 acceptance.
+- Manual candidate review and preview; never merge automatically.
+- Owner matching uses normalized phone/email; names alone are not sufficient.
+- Pet matching uses normalized microchip or matching identity fields under the same owner.
+- Preserve historical invoice ownership and original medical history.
+- Record each moved reference; reversal must stop rather than overwrite later changes.
+- Permission gates, idempotency and append-only audit/merge history.
 
-## Phase 3 — Cloud backup and cloud continuity design
+**Merge gate:** rebase on accepted PR #19 and rerun the full suite, including linked visits, vaccinations, follow-ups, hospitalization, attachments and reversal conflicts.
 
-Supabase and Cloudflare R2 are not currently implemented as a completed integration. Design separately:
-- Encrypted off-site backup/restore first, including key ownership, retention, integrity manifests and deletion policy.
-- Then, only if required, record-level synchronization with conflict/version handling and audit preservation.
-- Define what “switch to cloud” means operationally. A storage bucket alone is not a live failover database.
-- Never expose the encryption passphrase or private keys to the desktop client or repository.
-- Test offline operation, interrupted transfers, duplicate uploads, recovery-point and recovery-time objectives, and full restore to an isolated environment.
+## 4. Consent and emergency workflows
 
-No claim of live failover until a tested replicated database/API deployment and cutover procedure exist.
+- Versioned clinic-approved consent templates.
+- Record signer, responsible staff member, time, action and document version.
+- Preserve amendment and withdrawal history.
+- Emergency contacts, call attempts and escalation history.
+- Separate permissions and audit events. Never assume consent was given.
 
-## Phase 4 — Duplicate owner/pet reconciliation
+## 5. Clinic documents and PDF
 
-- Safe duplicate detection and review; never merge automatically based on name alone.
-- Preview every record and attachment reassignment before commit.
-- Preserve original identifiers in an immutable merge/audit event.
-- Add reversible operational recovery where feasible.
+- Clinic-branded A4 invoices, receipts and medical reports.
+- Print preview and reliable page breaks for long records.
+- PDF export and multi-page layouts.
+- Arabic glyphs, RTL alignment, numbers and totals; English/LTR layout.
+- Rendering tests and real printer validation before production distribution.
 
-Required tests: conflicting owners, duplicate microchips, linked visits/invoices/attachments, permissions and audit-chain verification.
+## 6. Operations, backup and user experience
 
-## Phase 5 — Consent and emergency workflows
+- Clear server/API/PostgreSQL and connection status.
+- Safe connection/host configuration and TLS/firewall diagnostics.
+- Backup/restore operator workflow with visible last-successful backup and logs.
+- Clear error and recovery instructions; destructive restore remains an offline operation.
+- Consistent Arabic/English screens, RTL/LTR, keyboard navigation, accessible contrast and responsive layouts.
 
-- Clinic-approved consent templates and captured authorization metadata.
-- Emergency contact and escalation workflow.
-- Timestamp, responsible staff member, document version and audit history.
-- No automatic clinical consent assumption.
+## 7. V1 release closeout
 
-Required tests: access boundaries, missing/withdrawn consent, amendment history and print/export.
+- Final independent review of authentication, permissions, audit integrity, uploads, network exposure, migrations and filesystem ACLs.
+- Fresh install, upgrade, rollback, service restart and failure-recovery tests on clean Windows environments.
+- PostgreSQL 17 migrations, concurrency and encrypted restore to an isolated database.
+- Two-client LAN checks using separate Windows environments.
+- One immutable release candidate SHA, verified installer checksum, manifest and changelog.
+- Authenticode signing and publisher verification before production distribution.
 
-## Phase 6 — Species-specific clinical support
+A workflow result for a different SHA or branch base does not satisfy a release gate.
 
-- Collect requirements from the clinic's veterinarians before implementation.
-- Keep clinical reference content sourced, versioned and reviewed by a qualified clinician.
-- Show warnings and reference ranges as decision support, not autonomous diagnosis or treatment.
-- Test species/age/unit boundaries and missing-data behavior.
+## V2 — Separate scope
 
-## Phase 7 — Clinic documents and localization
+Cloud backup, Cloudflare R2, Supabase-backed services, Local/Cloud synchronization/conflict resolution and Android are V2. They are not prerequisites for Local Windows V1.
 
-- Branded A4 medical report, invoice, receipt and export templates.
-- Print preview, page breaks, RTL/Arabic glyphs and totals.
-- English/LTR only after all core workflows have stable translation keys.
+## Explicitly out of scope
 
-Required tests: rendering snapshots, long names, multi-page records, Arabic fonts, totals and printer acceptance.
-
-## Production acceptance — separate from feature completion
-
-A release is not production-certified until the clinic records successful tests for:
-- Real LAN with at least two client PCs and server restart/network recovery.
-- Windows service account, HTTPS trust, firewall and filesystem ACLs.
-- Staff role matrix using real roles but dummy patient/financial data.
-- Physical backup-media restore on isolated staging.
-- Printer/PDF review and clinic-owner approval.
-- Retention/privacy review, code signing and SmartScreen handling.
-
-Use dummy data until all production gates are signed off.
+Species-specific clinical decision support, drug/reference ranges and automated medical recommendations are not part of the agreed project scope.

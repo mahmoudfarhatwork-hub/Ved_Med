@@ -1,3 +1,5 @@
+> **Provenance note — 28 December 2026:** The 0.4.21 and earlier entries preserve inherited source-repository history. PR numbers in those entries refer to the historical repository/PR sequence at the time; they do not describe the current canonical repository's open PR numbers or merge states. Current canonical state is maintained in [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).
+
 ## 0.4.21 — 2026-12-09 (source candidate; not released)
 
 - Merged PR #14: invoice drafts can select an active inventory catalogue item and copy its description and permitted default sale price; stock is not deducted by selection.

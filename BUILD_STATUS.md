@@ -1,94 +1,42 @@
-# Vet_Med — Software Build & Acceptance Status
+# Vet_Med — Current Build & Acceptance Status
 
-**Snapshot:** 24 December 2026  
+**Snapshot:** 28 December 2026  
 **Canonical repository:** `mahmoudfarhatwork-hub/Ved_Med`  
-**Main commit:** `8c906dfe0716057df7e554848f886c13f41937e3`  
-**Main tree:** `426d7938aa723bbc8e82ecc75ab1951c87a54cc9`  
-**Best verified V1 source tree:** matches canonical `main`  
-**Source automated acceptance:** PASS (11/11 jobs)  
-**Canonical-repository CI rerun:** BLOCKED before runner allocation  
-**Clinic-specific field acceptance:** OUT OF SCOPE — not a completion gate  
-**Decision:** Strong V1 software candidate. Final software release readiness remains subject to the open security follow-up, canonical CI, and the software QA gates below.
+**Main commit at snapshot:** `78e3e543911077569b6a7ef266ec73c369fba59b`  
+**Source version:** `0.4.21` candidate; no final release.
 
-## 1. Version-selection rule
+> For exact branch heads, CI runs, security findings and merge decisions, use [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md). This file is a brief index, not a second independent status database.
 
-The selected version is not automatically the branch with the newest commit date. The canonical baseline is the strongest verified combination of:
-- complete business functionality and coherent workflows;
-- security and data-integrity behavior;
-- test coverage and successful reproducible builds;
-- Windows installation, startup, upgrade and removal behavior;
-- interface completeness, accessibility and maintainability.
+## Release decision
 
-Feature branches are not considered superior merely because they are newer or contain more files. A branch must prove that it improves the product without dropping existing functionality or weakening verified behavior.
+**Not released.** The canonical repository has zero published GitHub Releases and 17 draft/test-build releases. The historical `v0.4.20` release is in the source repository and has not been migrated here. The `0.4.21` candidate is not a production installer and is not Authenticode-signed.
 
-## 2. Canonical repository and provenance
+## Current feature pipeline
 
-- Canonical repository: `mahmoudfarhatwork-hub/Ved_Med`.
-- PR [#15 — Import verified Vet_Med V1 readiness snapshot](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/15) merged the selected V1 source tree.
-- Source: [veterinarydev-png/Ved_Med#40](https://github.com/veterinarydev-png/Ved_Med/pull/40).
-- Source commit: `868075cecaeb447def4de03b348002cdfed022f0`.
-- Source PR #40 tree and canonical `main` tree were verified identical: `426d7938aa723bbc8e82ecc75ab1951c87a54cc9`.
-- Canonical merge commit: `8c906dfe0716057df7e554848f886c13f41937e3`.
-- No force-push was used; source repositories and their histories remain intact.
+- **PR #18:** clinic onboarding, LAN discovery and server migration. The security change binds discovery sockets to concrete private IPv4 interfaces and rejects public/loopback/link-local/multicast binds. Current head: `b08bbeddc8ab8bf1b63d4703d8533738d811f844`. Two defects in successive test fixtures were fixed; the latest head has no current CI result yet. Previous run #52355953418 failed on the earlier SHA `fb418130...` with 288 passed and 1 failed due to closing the asyncio loop before closing UDP transports.
+- **PR #19:** invoice stock returns and safe voids. It is stacked on #18 but remains dirty/diverged (24 commits ahead, 4 behind common merge base). Reconstruct/rebase it on the latest accepted #18 head.
+- **PR #20:** reversible owner/pet duplicate reconciliation. It is stacked on #19 but must be rebased and retested after #19 is rebuilt.
 
-## 3. Automated acceptance evidence
+Earlier runs #52249847343, #52250156640 and #52253461491 each reported 16/16 jobs successful on older SHAs and branch bases. They do not validate the current stacked heads.
 
-The selected source tree passed:
-- [Source Actions run #50796213062](https://github.com/veterinarydev-png/Ved_Med/actions/runs/50796213062): **11/11 jobs succeeded**.
-- Backend regression: **239/239 tests** on Python 3.12 and **239/239** on Python 3.14.
-- Frontend TypeScript/typecheck/production build and npm dependency audit.
-- Python dependency audit.
-- PostgreSQL 17 migrations, append-only ledger checks and restricted runtime-role isolation.
-- PostgreSQL 17 inventory/finance concurrency.
-- PostgreSQL 17 encrypted backup and restore.
-- Windows Server 2025 protection against overwriting an unrelated PostgreSQL installation.
-- Windows NSIS installer build, install, launch, uninstall and clean first-run provisioning.
+## Other outstanding Draft PRs
 
-The passed run was executed in the source repository. Its source tree matches canonical `main`, but this is not a substitute for a successful workflow run inside the canonical repository.
+- #9 and #10: documentation snapshots superseded by the current status file.
+- #11: old hardening snapshot conflicts with the canonical Alembic revision sequence; do not merge unchanged.
+- #12: old backup/security snapshot is superseded and risks regressing newer code.
+- #14: old upload/login hardening overlaps main and PR #16; its alternate migration conflicts with canonical history.
 
-### Canonical CI status
+## Required path to V1
 
-Canonical PR #15 workflow attempt #51390280746 failed before runner allocation: jobs reported `runner_id=0` and had no executed steps. This is an infrastructure blockage, not a code-test failure. A successful canonical run is still required.
+1. Validate #18 on its exact latest head and review current security findings.
+2. Reconstruct/rebase #19 on #18 and rerun full acceptance.
+3. Rebase #20 on #19 and rerun full acceptance.
+4. Merge in dependency order only after exact-head CI and the documented field-acceptance gates pass.
+5. Complete consent/emergency workflows, branded reports/PDF, admin/backup UX, localization/accessibility and final security/lifecycle/recovery checks.
+6. Build from final main SHA, verify installer checksums, publish a manifest and sign with Authenticode.
 
-## 4. Security follow-up — not merged
+## Validation boundaries
 
-PR [#16 — Serialize login throttling and prevent 429 attempt growth](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/16) remains Draft.
+Automated CI does not prove a real two-PC clinic LAN migration or external USB restore. No remote Windows device was connected during this review, so no GUI-level or physical two-PC acceptance is claimed. Use synthetic data for all test and recovery exercises.
 
-It proposes:
-- PostgreSQL transaction advisory locks around account/IP throttle checks;
-- no login-attempt rows for successful logins or requests already blocked with HTTP 429;
-- bounded cleanup of expired failed-attempt rows;
-- supporting indexes and migration `0017_login_attempt_throttle_indexes`.
-
-Do not merge it until its migration chain, concurrency behavior and regression tests pass on the canonical repository. Older PRs #11 and #14 contain competing Alembic revision definitions; they must be reconciled rather than merged as-is.
-
-## 5. Remaining software-release gates
-
-The following are software-quality requirements, not clinic deployment requirements:
-
-1. Run the full workflow successfully from the canonical repository on the exact release candidate.
-2. Complete independent review of authentication, permissions, audit integrity, uploads, backup/restore, migrations and error handling.
-3. Resolve and test the login-throttling follow-up and any migration conflicts.
-4. Add or verify static-analysis/security scanning, dependency review for native components, and a documented coverage threshold.
-5. Run longer concurrency/load and restart/recovery tests using synthetic data.
-6. Validate installation, first launch, upgrade/repair, uninstall and data-preservation behavior in clean Windows virtual machines.
-7. Validate two-client LAN behavior in isolated test machines or VMs, including permission boundaries, concurrent updates, disconnect/reconnect and server restart.
-8. Restore encrypted backups in a separate disposable environment and verify the database, attachment files, audit history and integrity checks.
-9. Complete Arabic RTL/English LTR, keyboard accessibility, responsive layout, visual consistency and critical user-flow review.
-10. Produce a versioned release artifact with checksum, manifest, changelog and verified signing status. A checksum proves integrity, not publisher identity.
-
-Use [VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md](VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md) to record evidence. Use synthetic data only.
-
-## 6. Explicitly excluded
-
-These are **not** required to declare the software build complete:
-- a real clinic pilot or parallel clinic deployment;
-- clinic-owner, doctor or receptionist sign-off;
-- testing on a real clinic's hardware or peripherals;
-- real patient data or operational clinical records.
-
-The project can be completed and released as software without claiming that a particular clinic has deployed or approved it. Any later real-world deployment decision is separate from this repository's engineering completion.
-
-## 7. V2 boundary
-
-Cloud/hybrid synchronization, remote management and Android remain separate V2 scope. They are not prerequisites for completing the local Windows V1 software.
+V2 (cloud backup, R2/Supabase, synchronization and Android) is separate from Local Windows V1. Species-specific clinical decision support is outside the agreed scope.

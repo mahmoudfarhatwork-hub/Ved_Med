@@ -183,8 +183,9 @@ async def start_clinic_discovery_listener(
     loop = asyncio.get_running_loop()
     transports: list[asyncio.DatagramTransport] = []
     for bind_address in bind_addresses:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock: socket.socket | None = None
         try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             # Bind one socket per concrete interface. The listener therefore
             # cannot accept discovery traffic through unrelated/public adapters.
             sock.bind((bind_address, port))
@@ -194,7 +195,8 @@ async def start_clinic_discovery_listener(
             )
             transports.append(transport)
         except OSError as exc:
-            sock.close()
+            if sock is not None:
+                sock.close()
             logger.warning(
                 "LAN discovery is unavailable on interface %s UDP/%s: %s",
                 bind_address,

@@ -3988,8 +3988,8 @@ def test_pet_duplicate_review_merge_moves_visits_and_reversal_restores_them(clie
     assert visits_after_merge.status_code == 200, visits_after_merge.text
     assert [row["id"] for row in visits_after_merge.json()] == [visit["id"]]
     assert client.get(
-        f"/api/pets/{source['id']}/visits", headers=admin_headers
-    ).json() == []
+        f"/api/pets/{source['id']}", headers=admin_headers
+    ).status_code == 404
 
     reversed_result = client.post(
         f"/api/reconciliation/merges/{merged.json()['id']}/reverse",
@@ -4010,7 +4010,7 @@ def test_pet_duplicate_review_merge_moves_visits_and_reversal_restores_them(clie
     assert source_detail.json()["pet"]["medical_history"]["allergies"] == ["Preserve this history"]
 
 
-def test_pet_merge_rejects_different_owners_and_merge_with_changed_records_cannot_reverse(client, admin_headers):
+def test_pet_merge_rejects_different_owners(client, admin_headers):
     first_owner = client.post(
         "/api/owners", headers=admin_headers,
         json={"full_name": "First Pet Owner", "phone": "+201055500345"},

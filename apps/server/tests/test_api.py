@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
+
+import app.main as main_module
 
 import pytest
 from sqlalchemy import delete, select, update
@@ -3442,3 +3445,393 @@ def test_invoice_inventory_posting_uses_selected_package_conversion(client, admi
     assert Decimal(line["base_units_per_sale_unit"]) == Decimal("5.000000")
     assert sum(Decimal(row["quantity"]) for row in line["stock_allocations"]) == Decimal("10.000")
     assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True
+
+
+
+def test_invoice_stock_return_is_atomic_idempotent_and_updates_returnable_quantities(client, admin_headers):
+    item = _create_inventory_item(
+        client, admin_headers, sku="RET-STOCK-001", name="Returnable Stock Capsule"
+    )
+    receipt = client.post(
+        "/api/inventory/receipts", headers=admin_headers,
+        json={
+            "supplier": "Return Supplier", "paid": False,
+            "items": [{
+                "inventory_item_id": item["id"],
+                "batch_number": "RET-BATCH-001",
+                "expiry_date": "2027-12-31",
+                "quantity": "10.000",
+                "unit_cost": "2.00",
+            }],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": item["name"], "quantity": "3.000",
+                "unit_price": "5.00", "inventory_item_id": item["id"],
+            }],
+            "idempotency_key": "return-invoice-001",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    invoice_detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    invoice_item = invoice_detail["items"][0]
+    allocation = invoice_item["stock_allocations"][0]
+    assert allocation["returnable_quantity"] == "3.000"
+
+    body = {
+        "action": "return",
+        "reason": "Customer returned two unopened units",
+        "idempotency_key": "stock-return-idem-0001",
+        "lines": [{
+            "invoice_item_id": invoice_item["id"],
+            "batch_id": allocation["batch_id"],
+            "quantity": "2.000",
+            "disposition": "restock",
+        }],
+    }
+    returned = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers, json=body,
+    )
+    assert returned.status_code == 200, returned.text
+    assert returned.json()["action"] == "return"
+    assert returned.json()["duplicate_request"] is False
+    assert returned.json()["lines"][0]["movement_code"]
+
+    replay = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers, json=body,
+    )
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["duplicate_request"] is True
+
+    batches = client.get(
+        f"/api/inventory/batches?item_id={item['id']}&include_depleted=true",
+        headers=admin_headers,
+    ).json()
+    assert batches[0]["remaining_quantity"] == "9.000"
+    latest = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    returned_allocation = latest["items"][0]["stock_allocations"][0]
+    assert returned_allocation["returned_quantity"] == "2.000"
+    assert returned_allocation["returnable_quantity"] == "1.000"
+    assert len(latest["stock_returns"]) == 1
+
+    movements = client.get(
+        f"/api/inventory/movements?item_id={item['id']}", headers=admin_headers
+    ).json()
+    returns = [
+        row for row in movements
+        if row["source_type"] == "invoice_return" and row["direction"] == "in"
+    ]
+    assert len(returns) == 1
+    assert Decimal(returns[0]["quantity"]) == Decimal("2.000")
+    assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True
+
+
+def test_invoice_stock_return_rejects_excess_quantity_and_non_original_batch(client, admin_headers):
+    item = _create_inventory_item(
+        client, admin_headers, sku="RET-STOCK-002", name="Return Batch Bound Capsule"
+    )
+    receipt = client.post(
+        "/api/inventory/receipts", headers=admin_headers,
+        json={
+            "supplier": "Return Batch Supplier", "paid": False,
+            "items": [
+                {
+                    "inventory_item_id": item["id"], "batch_number": "RET-EARLY",
+                    "expiry_date": "2027-02-28", "quantity": "2.000", "unit_cost": "2.00",
+                },
+                {
+                    "inventory_item_id": item["id"], "batch_number": "RET-LATE",
+                    "expiry_date": "2027-12-31", "quantity": "3.000", "unit_cost": "2.00",
+                },
+            ],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": item["name"], "quantity": "1.000",
+                "unit_price": "5.00", "inventory_item_id": item["id"],
+            }],
+            "idempotency_key": "return-invoice-002",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    invoice_item = detail["items"][0]
+    original_batch_id = invoice_item["stock_allocations"][0]["batch_id"]
+    other_batch = next(
+        batch for batch in receipt.json()["batches"]
+        if batch["id"] != original_batch_id
+    )
+
+    wrong_batch = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers,
+        json={
+            "reason": "Attempt wrong batch",
+            "idempotency_key": "stock-return-wrong-batch",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"],
+                "batch_id": other_batch["id"],
+                "quantity": "1.000",
+                "disposition": "restock",
+            }],
+        },
+    )
+    assert wrong_batch.status_code == 422
+
+    over_return = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers,
+        json={
+            "reason": "Attempt excess quantity",
+            "idempotency_key": "stock-return-over-quantity",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"],
+                "batch_id": original_batch_id,
+                "quantity": "2.000",
+                "disposition": "restock",
+            }],
+        },
+    )
+    assert over_return.status_code == 409
+    assert client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers,
+    ).json() == []
+
+
+def test_expired_invoice_stock_return_must_be_quarantined_or_discarded(client, admin_headers, monkeypatch):
+    item = _create_inventory_item(
+        client, admin_headers, sku="RET-STOCK-003", name="Expiry Return Capsule"
+    )
+    receipt = client.post(
+        "/api/inventory/receipts", headers=admin_headers,
+        json={
+            "supplier": "Expiry Return Supplier", "paid": False,
+            "items": [{
+                "inventory_item_id": item["id"], "batch_number": "RET-EXPIRY",
+                "expiry_date": "2027-06-30", "quantity": "2.000", "unit_cost": "2.00",
+            }],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": item["name"], "quantity": "1.000",
+                "unit_price": "5.00", "inventory_item_id": item["id"],
+            }],
+            "idempotency_key": "return-invoice-003",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    invoice_item = detail["items"][0]
+    allocation = invoice_item["stock_allocations"][0]
+    monkeypatch.setattr(main_module, "clinic_today", lambda: date(2028, 1, 1))
+
+    blocked = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers,
+        json={
+            "reason": "Expired unit returned",
+            "idempotency_key": "stock-return-expired-restock",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"], "batch_id": allocation["batch_id"],
+                "quantity": "1.000", "disposition": "restock",
+            }],
+        },
+    )
+    assert blocked.status_code == 422, blocked.text
+
+    quarantined = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers,
+        json={
+            "reason": "Expired unit returned",
+            "idempotency_key": "stock-return-expired-hold",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"], "batch_id": allocation["batch_id"],
+                "quantity": "1.000", "disposition": "quarantine",
+            }],
+        },
+    )
+    assert quarantined.status_code == 200, quarantined.text
+    assert quarantined.json()["lines"][0]["disposition"] == "quarantine"
+    batches = client.get(
+        f"/api/inventory/batches?item_id={item['id']}&include_depleted=true",
+        headers=admin_headers,
+    ).json()
+    assert batches[0]["remaining_quantity"] == "1.000"
+    movements = client.get(
+        f"/api/inventory/movements?item_id={item['id']}", headers=admin_headers
+    ).json()
+    assert not any(row["source_type"] == "invoice_return" for row in movements)
+
+
+def test_unpaid_invoice_void_requires_full_stock_accounting_and_blocks_future_payments(client, admin_headers):
+    item = _create_inventory_item(
+        client, admin_headers, sku="RET-STOCK-004", name="Voidable Stock Capsule"
+    )
+    receipt = client.post(
+        "/api/inventory/receipts", headers=admin_headers,
+        json={
+            "supplier": "Void Supplier", "paid": False,
+            "items": [{
+                "inventory_item_id": item["id"], "batch_number": "VOID-BATCH",
+                "expiry_date": "2027-12-31", "quantity": "4.000", "unit_cost": "2.00",
+            }],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": item["name"], "quantity": "2.000",
+                "unit_price": "5.00", "inventory_item_id": item["id"],
+            }],
+            "idempotency_key": "return-invoice-004",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    invoice_item = detail["items"][0]
+    allocation = invoice_item["stock_allocations"][0]
+    return_url = f"/api/finance/invoices/{invoice.json()['id']}/stock-returns"
+
+    partial_void = client.post(
+        return_url, headers=admin_headers,
+        json={
+            "action": "void", "reason": "Cancel before handover",
+            "idempotency_key": "stock-void-partial-0001",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"], "batch_id": allocation["batch_id"],
+                "quantity": "1.000", "disposition": "restock",
+            }],
+        },
+    )
+    assert partial_void.status_code == 409
+
+    voided = client.post(
+        return_url, headers=admin_headers,
+        json={
+            "action": "void", "reason": "Cancel before handover",
+            "idempotency_key": "stock-void-full-0001",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"], "batch_id": allocation["batch_id"],
+                "quantity": "2.000", "disposition": "restock",
+            }],
+        },
+    )
+    assert voided.status_code == 200, voided.text
+    assert voided.json()["action"] == "void"
+    refreshed = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    assert refreshed["status"] == "void"
+    assert refreshed["items"][0]["stock_allocations"][0]["returned_quantity"] == "2.000"
+
+    payment = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/payments",
+        headers=admin_headers, json={"amount": "1.00", "method": "cash"},
+    )
+    refund = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/refunds",
+        headers=admin_headers, json={"amount": "1.00", "method": "cash"},
+    )
+    assert payment.status_code == 409
+    assert refund.status_code == 409
+    batches = client.get(
+        f"/api/inventory/batches?item_id={item['id']}&include_depleted=true",
+        headers=admin_headers,
+    ).json()
+    assert batches[0]["remaining_quantity"] == "4.000"
+
+
+def test_physical_invoice_return_does_not_automatically_refund_money(client, admin_headers):
+    item = _create_inventory_item(
+        client, admin_headers, sku="RET-STOCK-005", name="Paid Return Capsule"
+    )
+    receipt = client.post(
+        "/api/inventory/receipts", headers=admin_headers,
+        json={
+            "supplier": "Paid Return Supplier", "paid": False,
+            "items": [{
+                "inventory_item_id": item["id"], "batch_number": "PAID-RETURN-BATCH",
+                "expiry_date": "2027-12-31", "quantity": "4.000", "unit_cost": "2.00",
+            }],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": item["name"], "quantity": "2.000",
+                "unit_price": "5.00", "inventory_item_id": item["id"],
+            }],
+            "idempotency_key": "return-invoice-005",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    invoice_id = invoice.json()["id"]
+    payment = client.post(
+        f"/api/finance/invoices/{invoice_id}/payments",
+        headers=admin_headers, json={"amount": "10.00", "method": "cash"},
+    )
+    assert payment.status_code == 200, payment.text
+    detail = client.get(f"/api/finance/invoices/{invoice_id}", headers=admin_headers).json()
+    invoice_item = detail["items"][0]
+    allocation = invoice_item["stock_allocations"][0]
+
+    returned = client.post(
+        f"/api/finance/invoices/{invoice_id}/stock-returns",
+        headers=admin_headers,
+        json={
+            "reason": "One unopened unit returned",
+            "idempotency_key": "stock-return-paid-0001",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"], "batch_id": allocation["batch_id"],
+                "quantity": "1.000", "disposition": "restock",
+            }],
+        },
+    )
+    assert returned.status_code == 200, returned.text
+    detail_after = client.get(
+        f"/api/finance/invoices/{invoice_id}", headers=admin_headers
+    ).json()
+    assert detail_after["paid"] == "10.00"
+    assert [row["kind"] for row in detail_after["payments"]] == ["payment"]
+    assert detail_after["items"][0]["stock_allocations"][0]["returned_quantity"] == "1.000"
+

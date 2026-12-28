@@ -3676,7 +3676,7 @@ def _entity_merge_snapshot(entity_type: str, row) -> dict:
         "sex": row.sex, "date_of_birth": row.date_of_birth.isoformat() if row.date_of_birth else None,
         "color": row.color, "distinguishing_marks": row.distinguishing_marks,
         "microchip_id": row.microchip_id, "reproductive_status": row.reproductive_status,
-        "medical_history": row.medical_history or {}, "archived": row.archived,
+        "archived": row.archived,
     }
 
 

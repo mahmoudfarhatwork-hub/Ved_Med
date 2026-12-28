@@ -1,3 +1,5 @@
+> **Current-status pointer — 28 December 2026:** These notes describe security controls on the canonical main branch unless a section explicitly says candidate/PR. The current discovery-interface hardening is still on PR #18 and is not part of main until merged. See [`docs/PROJECT_STATUS.md`](PROJECT_STATUS.md) for exact branch and scan status.
+
 # Vet med — Security Notes
 
 ## Trust boundaries
@@ -5,7 +7,7 @@
 - Windows client PCs call the local FastAPI service over HTTPS on the clinic LAN.
 - Only the server process connects to PostgreSQL. Port 5432 must remain loopback-only.
 - Internet access is not needed for ordinary clinic operation. Do not publish ports 5432 or 8765 on the public router.
-- First-admin setup status and creation are loopback-only. The API allows exactly one initial administrator while the users table is empty and serializes concurrent PostgreSQL requests with a transaction advisory lock. There is no shared or embedded activation code.
+- The first-admin bootstrap endpoint accepts loopback requests only and consumes a one-time token.
 
 ## Identity and sessions
 
@@ -68,21 +70,25 @@
 - Supplier-return audit events require `inventory.view`; actual cashbook settlement events and settlement history require `finance.view`. Recording collections requires `finance.create`.
 
 
-## Hardening and automated acceptance verified on 25 December 2026
+## Hardening verified on 20 December 2026
 
 - Login-attempt records are retained for 30 days. Old rows are removed in batches of at most 500 during login processing; an IP-address index supports throttling queries. This retention applies to `login_attempts`, not the clinical audit history.
 - Upload request bodies are capped before multipart spooling: 26 MiB for pet attachment requests and 6 MiB for profile-photo requests. The ASGI middleware checks declared Content-Length and counts streamed/chunked bytes. Route-level file limits remain separate.
-- Dependency pins require `cryptography>=50.0.0,<51`, `Pillow>=13,<14`, and the patched Vite release. The npm and Python dependency audits passed.
-- V1 acceptance run #51787724653 (run #97) completed successfully: all 15 acceptance jobs and the final V1 release gate passed.
-- CodeQL security-extended analysis ran for Python and JavaScript/TypeScript. Gitleaks scanned the PR changes and all fetched Git refs/history (549 commits, approximately 6.59 MB); no secrets were detected. Three exact deterministic fixture/prose matches are allowlisted in `.gitleaks.toml`.
-- RustSec `cargo audit` passed after updating `serde_json` to 1.0.157, the Serde family to 1.0.230, `pin-project-lite` to 0.2.19, and `sha2` 0.11 to 0.11.3. Three non-blocking transitive warnings remain: `chrono` is unmaintained, `proc-macro-error` is unmaintained, and `glib` has an unsoundness advisory. They are not reported as fixed.
-- Python backend branch coverage was 78.10% across 283 passing tests; CI now requires at least 75%. The workflow also runs a 30-second API readiness soak. This is a short regression soak, not a multi-hour load or endurance test.
-- PostgreSQL 17 migration, least-privilege runtime role, inventory/finance concurrency, and encrypted backup/restore jobs passed. Backend suites passed on Python 3.12 and 3.14.
-- Windows Server 2022 first-run acceptance passed on a clean hosted runner: installer build, install, launch, uninstall, fresh PostgreSQL 17 setup, database migrations, TLS trust, LocalService ACLs, runtime-role isolation, API readiness, and service-restart recovery. A standard non-admin Windows user also completed trusted HTTPS checks to localhost and the server LAN address. The pre-existing image PostgreSQL 14 service remained untouched.
-- Candidate installer: `Vet med_0.4.21_x64-setup.exe`. SHA-256: `E46A27B153E0077926411F207DE65AC583369DE45C175F053ED0384A15E70C6E`. It is not Authenticode-signed; a matching hash verifies integrity, not publisher identity.
-- Physical two-PC LAN migration/cutover, full power-loss/reboot recovery, external USB-media restore, printer/peripheral checks, and clinic-owner/field acceptance remain unverified and require physical testing.
+- Dependency pins now require `cryptography>=50.0.0,<51`, `Pillow>=13,<14`, and Vite 6.4.6. The CI npm audit and pip-audit jobs passed.
+- Automated acceptance run #50686135217 passed all 11 jobs, including 231 backend tests on both Python 3.12 and 3.14, PostgreSQL 17 migration/concurrency/backup-restore, and Windows Server 2022 install/first-run.
+- The 0.4.21 candidate installer is not Authenticode-signed. Verify the published SHA-256 before using it; a matching hash does not prove publisher identity.
+- These results do not replace physical clinic LAN, external-media restore, printer/peripheral, and clinic-owner acceptance.
 
 
 ## Scope of automated review
 
-The V1 acceptance workflow now includes CodeQL/SAST, PR and full-history secret scanning, RustSec `cargo audit`, npm and Python dependency audits, a Python branch-coverage floor, a 30-second readiness soak, PostgreSQL 17 migration/concurrency/backup-restore tests, and Windows installer/first-run acceptance. These checks do not replace physical clinic LAN and external-media acceptance or a longer-duration load/soak test.
+The V1 acceptance workflow includes npm and Python dependency audits but does not currently run CodeQL/SAST, secret scanning, Rust `cargo audit`, a coverage threshold, or a long-duration soak/load test. These remain separate security/quality tasks if the project requires a broader assurance level.
+
+
+## Candidate LAN discovery hardening — PR #18 (not merged)
+
+- The PR #18 candidate replaces UDP discovery wildcard binding with separate sockets bound to enumerated concrete private IPv4 interface addresses. It refuses wildcard, multicast and non-IPv4 explicit bind addresses.
+- If no eligible private interface exists, or socket binding fails, optional LAN discovery is disabled without preventing API startup.
+- Regression tests cover concrete-interface binding and the no-private-interface path.
+- Initial CI runs exposed two test-fixture defects: the first passed port 0 although the API correctly rejects it; the next closed UDP transports after `asyncio.run` had already closed their event loop. Both fixtures were corrected. The listener now also rejects explicit public, loopback, link-local, multicast, unspecified and non-IPv4 addresses. Current candidate head is `b08bbeddc8ab8bf1b63d4703d8533738d811f844`; no CI/security result has yet been recorded on that exact head.
+- Do not treat the candidate fix as present in main or as production-verified until PR #18 is merged after the exact-head checks pass.

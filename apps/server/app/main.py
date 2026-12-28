@@ -1928,6 +1928,7 @@ def create_invoice_stock_return(
     ).all() if batch_ids else []
     batches_by_id = {row.id: row for row in batch_rows}
 
+    restock_totals_by_batch: dict[int, Decimal] = {}
     for line in payload.lines:
         key = (line.invoice_item_id, line.batch_id)
         inventory_item = inventory_by_id.get(item_id_by_key[key])
@@ -1948,12 +1949,18 @@ def create_invoice_stock_return(
                 422,
                 "Expired or undated medication/vaccine batches cannot be restocked; choose quarantine or discard",
             )
-        new_remaining = stock_quantity(Decimal(batch.remaining_quantity) + line.quantity)
+        restock_totals_by_batch[batch.id] = stock_quantity(
+            restock_totals_by_batch.get(batch.id, Decimal("0.000")) + line.quantity
+        )
+
+    for batch_id, returned_quantity in restock_totals_by_batch.items():
+        batch = batches_by_id[batch_id]
+        new_remaining = stock_quantity(Decimal(batch.remaining_quantity) + returned_quantity)
         if new_remaining > Decimal("999999999.999"):
             raise HTTPException(422, "Returned quantity exceeds the supported batch stock precision")
 
     return_record = InvoiceStockReturn(
-        return_code=next_code(db, InvoiceStockReturn, "return_code", "RET"),
+        return_code=f"RET-{uuid.uuid4().hex[:16].upper()}",
         invoice_id=invoice.id,
         idempotency_key=payload.idempotency_key,
         request_fingerprint=request_fingerprint,
@@ -1974,7 +1981,6 @@ def create_invoice_stock_return(
         if existing and existing.request_fingerprint == request_fingerprint:
             return _invoice_stock_return_payload(db, existing, duplicate_request=True)
         raise HTTPException(409, "A return request with this idempotency key already exists") from exc
-    finalize_code(return_record, "return_code", "RET")
 
     returned_payload = []
     for line in payload.lines:

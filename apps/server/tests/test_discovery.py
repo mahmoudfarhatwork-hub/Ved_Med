@@ -140,21 +140,25 @@ def test_default_discovery_listener_binds_each_concrete_interface_not_wildcard(m
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
 
-    listener = asyncio.run(
-        discovery_module.start_clinic_discovery_listener(
+    async def exercise_listener():
+        listener = await discovery_module.start_clinic_discovery_listener(
             tmp_path / "ca.pem", port=port
         )
-    )
-    assert listener is not None
-    try:
-        bound_addresses = {
-            transport.get_extra_info("sockname")[0]
-            for transport in listener._transports
-        }
-        assert bound_addresses == {"127.0.0.1", "127.0.0.2"}
-        assert "0.0.0.0" not in bound_addresses
-    finally:
-        listener.close()
+        assert listener is not None
+        try:
+            return {
+                transport.get_extra_info("sockname")[0]
+                for transport in listener._transports
+            }
+        finally:
+            listener.close()
+            # Let asyncio deliver connection_lost before asyncio.run closes
+            # the event loop that owns the UDP transports.
+            await asyncio.sleep(0)
+
+    bound_addresses = asyncio.run(exercise_listener())
+    assert bound_addresses == {"127.0.0.1", "127.0.0.2"}
+    assert "0.0.0.0" not in bound_addresses
 
 
 def test_default_discovery_listener_disables_itself_without_private_interfaces(monkeypatch, tmp_path):

@@ -4002,6 +4002,11 @@ def test_pet_duplicate_review_merge_moves_visits_and_reversal_restores_them(clie
     )
     assert visits_after_merge.status_code == 200, visits_after_merge.text
     assert [row["id"] for row in visits_after_merge.json()] == [visit["id"]]
+    merge_detail = client.get(
+        f"/api/reconciliation/merges/{merged.json()['id']}", headers=admin_headers
+    )
+    assert merge_detail.status_code == 200, merge_detail.text
+    assert merge_detail.json()["source_medical_history"]["allergies"] == ["Preserve this history"]
     assert client.get(
         f"/api/pets/{source['id']}", headers=admin_headers
     ).status_code == 404

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import base64
+import ipaddress
 import hashlib
 import json
 import logging
@@ -16,6 +17,21 @@ MAX_PROBE_BYTES = 512
 MAX_CA_CERTIFICATE_BYTES = 8192
 MAX_RESPONSE_BYTES = 16384
 _NONCE_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _is_allowed_lan_peer(address: str) -> bool:
+    """Accept discovery probes only from private, routable IPv4 peers."""
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return (
+        parsed.version == 4
+        and parsed.is_private
+        and not parsed.is_loopback
+        and not parsed.is_link_local
+        and not parsed.is_unspecified
+    )
 
 
 def _load_der_ca_certificate(pem_path: Path) -> bytes:
@@ -69,6 +85,8 @@ class ClinicDiscoveryProtocol(asyncio.DatagramProtocol):
         self._transport = transport  # type: ignore[assignment]
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        if not _is_allowed_lan_peer(addr[0]):
+            return
         response = build_discovery_response(data, ca_certificate=self._ca_certificate, api_port=self._api_port)
         if response is not None and self._transport is not None:
             self._transport.sendto(response, addr)
@@ -79,15 +97,20 @@ class ClinicDiscoveryProtocol(asyncio.DatagramProtocol):
 
 async def start_clinic_discovery_listener(
     certificate_path: Path, *, host: str = "0.0.0.0", port: int = DISCOVERY_PORT
-) -> asyncio.DatagramTransport:
-    """Start the LAN discovery responder; the clinic API remains available if UDP is unavailable."""
+) -> asyncio.DatagramTransport | None:
+    """Start optional LAN discovery; API startup must not depend on UDP availability."""
     try:
         ca_certificate = _load_der_ca_certificate(certificate_path)
     except (OSError, ValueError) as exc:
-        logger.error("Production clinic discovery cannot start without its public CA certificate: %s", exc)
-        raise RuntimeError("Clinic LAN discovery cannot start because its public CA certificate is unavailable.") from exc
+        logger.warning("LAN discovery is disabled because its public CA certificate is unavailable: %s", exc)
+        return None
+    if not 1 <= port <= 65535:
+        logger.warning("LAN discovery is disabled because UDP port %s is invalid.", port)
+        return None
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
+        # Wildcard binding is required to receive subnet/global UDP broadcasts.
+        # The Windows installer restricts UDP/%s to the selected Private adapter and LocalSubnet.
         sock.bind((host, port))
         sock.setblocking(False)
         loop = asyncio.get_running_loop()
@@ -96,5 +119,5 @@ async def start_clinic_discovery_listener(
         return transport
     except OSError as exc:
         sock.close()
-        logger.error("Production clinic discovery cannot bind UDP/%s: %s", port, exc)
-        raise RuntimeError(f"Clinic LAN discovery could not bind UDP/{port}.") from exc
+        logger.warning("LAN discovery is disabled because UDP/%s could not be bound: %s", port, exc)
+        return None

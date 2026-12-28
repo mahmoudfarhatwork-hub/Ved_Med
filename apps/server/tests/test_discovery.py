@@ -1,7 +1,9 @@
 from __future__ import annotations
+import asyncio
 import base64
 import hashlib
 import json
+from app import discovery as discovery_module
 from app.discovery import DISCOVERY_PROTOCOL, ClinicDiscoveryProtocol, build_discovery_response
 
 class FakeTransport:
@@ -100,3 +102,44 @@ def test_server_migration_target_validation_checks_real_ca_certificate_and_nonce
     tampered = json.loads(response)
     tampered["ca_sha256"] = "0" * 64
     assert _validate_discovery_response(json.dumps(tampered).encode("utf-8"), nonce) is None
+
+
+
+def test_discovery_protocol_ignores_non_lan_source_addresses():
+    transport = FakeTransport()
+    protocol = ClinicDiscoveryProtocol(b"public-ca")
+    protocol.connection_made(transport)  # type: ignore[arg-type]
+
+    protocol.datagram_received(_probe(), ("8.8.8.8", 40000))
+    protocol.datagram_received(_probe(), ("127.0.0.1", 40000))
+    protocol.datagram_received(_probe(), ("169.254.1.5", 40000))
+
+    assert transport.sent == []
+
+
+def test_missing_discovery_ca_does_not_raise_or_block_api_startup(tmp_path):
+    result = asyncio.run(
+        discovery_module.start_clinic_discovery_listener(tmp_path / "missing-ca.pem")
+    )
+    assert result is None
+
+
+def test_discovery_udp_bind_failure_is_non_fatal(monkeypatch, tmp_path):
+    class BindFailSocket:
+        closed = False
+
+        def bind(self, address):
+            raise OSError("UDP discovery port unavailable")
+
+        def close(self):
+            self.closed = True
+
+    fake_socket = BindFailSocket()
+    monkeypatch.setattr(discovery_module, "_load_der_ca_certificate", lambda _path: b"public-ca")
+    monkeypatch.setattr(discovery_module.socket, "socket", lambda *_args, **_kwargs: fake_socket)
+
+    result = asyncio.run(
+        discovery_module.start_clinic_discovery_listener(tmp_path / "ca.pem")
+    )
+    assert result is None
+    assert fake_socket.closed

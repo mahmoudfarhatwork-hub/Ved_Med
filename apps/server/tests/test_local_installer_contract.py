@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 
 def _first_run_script() -> str:
@@ -1386,7 +1387,8 @@ def test_tauri_uses_the_joined_lan_clinic_endpoint_in_release_builds():
     assert "configureApiBase" in api
     assert "invoke<string>('get_api_base_url')" in desktop_main
     assert "get_api_base_url" in rust_main
-    assert "https://vetmed.local:8765" in rust_main
+    default_api_url = re.search(r'\.unwrap_or\("https://([^"/:]+):8765"\)', rust_main)
+    assert default_api_url and default_api_url.group(1) == "vetmed.local"
     assert "http://127.0.0.1:8765" in rust_main
     assert 'option_env!("VITE_API_BASE_URL")' in rust_main
     assert "$Entry = [string]$ServerIp + [char]9 + $Hostname" in join

@@ -358,6 +358,7 @@ export default function ReconciliationPage({ canManageOwners, canManagePets }: P
               {Object.entries(selectedMerge.moved_record_counts).map(([key,count]) => <div className="reconciliation-count" key={key}><span>{tableLabel(key)}</span><b>{count}</b></div>)}
             </div>
             <p className="muted">المصدر #{selectedMerge.source_id} ← السجل الباقي #{selectedMerge.target_id}</p>
+            {selectedMerge.source_medical_history && Object.keys(selectedMerge.source_medical_history).length > 0 && <section className="reconciliation-source-history"><h4>التاريخ الطبي المحفوظ على سجل المصدر المؤرشف</h4><pre dir="auto">{JSON.stringify(selectedMerge.source_medical_history, null, 2)}</pre></section>}
             {selectedMerge.reversed ? (
               <div className="notice notice-success">تم التراجع عن هذه العملية: {selectedMerge.reversal?.reason}</div>
             ) : (

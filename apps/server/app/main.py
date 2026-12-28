@@ -3769,8 +3769,8 @@ def reconciliation_candidates(
 ):
     if limit < 1 or limit > 200:
         raise HTTPException(422, "limit must be between 1 and 200")
-    if offset < 0 or offset > 1_000_000:
-        raise HTTPException(422, "offset must be between 0 and 1000000")
+    if offset < 0:
+        raise HTTPException(422, "offset must be zero or greater")
 
     if entity_type == "owner":
         _merge_permission(db, user, "owners.view")

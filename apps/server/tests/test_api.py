@@ -3855,6 +3855,15 @@ def test_owner_duplicate_review_merge_preserves_pets_and_can_be_reversed(client,
         f"/api/pets/{pet['id']}/visits", headers=admin_headers,
         json={"chief_complaint": "Preserve clinical history during owner reconciliation"},
     ).json()
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{"description": "Consultation", "quantity": "1.000", "unit_price": "100.00"}],
+            "idempotency_key": "owner-merge-invoice-001",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
 
     candidates = client.get(
         "/api/reconciliation/candidates?entity_type=owner",
@@ -3906,6 +3915,12 @@ def test_owner_duplicate_review_merge_preserves_pets_and_can_be_reversed(client,
     assert target_detail.status_code == 200, target_detail.text
     assert [row["id"] for row in target_detail.json()["pets"]] == [pet["id"]]
     assert client.get(f"/api/owners/{source['id']}", headers=admin_headers).status_code == 404
+    invoice_detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    )
+    assert invoice_detail.status_code == 200, invoice_detail.text
+    assert invoice_detail.json()["owner_id"] == source["id"]
+    assert invoice_detail.json()["pet_id"] == pet["id"]
 
     reversed_result = client.post(
         f"/api/reconciliation/merges/{merged.json()['id']}/reverse",

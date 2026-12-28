@@ -1,13 +1,13 @@
 # Temporary security exception: Pillow CVE-2026-137940
 
 **Status:** narrowly scoped, temporary exception  
-**Reviewed:** 2026-12-24  
+**Reviewed:** 2026-12-28  
 **Affected dependency:** Pillow 13.0.0  
 **Exception ID:** CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9
 
 ## Advisory status
 
-The GitHub-reviewed advisory states that versions through 13.0.0 are affected and, as of this review, lists no patched release. The upstream correction was merged in Pillow PR [#10641](https://github.com/python-pillow/Pillow/pull/10641), commit [f1d7ae17507a9131ee5f7599dd045a6ef4d40e08](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08), but a merged source change is not the same as a published, audited wheel. Pillow's release tracker lists 13.1.0 for January 2, 2027; that date is a plan, not an available fixed release as of this review.
+Rechecked on 28 December 2026: versions through Pillow 13.0.0 remain affected and no patched stable release is listed. Pillow's official release notes still mark 13.1.0 as **unreleased**; Pillow's release schedule lists January 2, 2027 as the planned next quarterly release, not as an available fix. The upstream correction was merged in Pillow PR [#10641](https://github.com/python-pillow/Pillow/pull/10641), commit [f1d7ae17507a9131ee5f7599dd045a6ef4d40e08](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08), but a merged source change is not the same as a published, audited wheel. Sources: [Pillow release notes](https://pillow.readthedocs.io/en/latest/releasenotes/) and [CVE-2026-137940 advisory](https://access.redhat.com/security/cve/cve-2026-137940).
 
 The issue is specific to ImageMath integer division/modulo when an application invokes those operations with a signed 32-bit minimum value and a divisor of -1. It is not a general failure of every Pillow image-open operation.
 
@@ -21,7 +21,7 @@ Regression coverage in `apps/server/tests/test_dependency_security.py` enforces 
 1. No server application source file imports or references `ImageMath`.
 2. A signed 32-bit TIFF payload disguised as a PNG is rejected with HTTP 415 before the image-verification/transform path.
 
-These controls make the specific ImageMath operation described by this advisory unreachable through the current Vet_Med server API. They do not make Pillow 13.0.0 patched, and they must not be treated as permission to add ImageMath use later.
+These controls make the specific ImageMath operation described by this advisory unreachable through the current Vet_Med server API. The current exact-head acceptance workflow also runs the dedicated dependency-security regression tests; the scoped advisory ignore remains active only while those tests and the strict release-expiry guard pass. They do not make Pillow 13.0.0 patched, and they must not be treated as permission to add ImageMath use later.
 
 ## CI handling
 

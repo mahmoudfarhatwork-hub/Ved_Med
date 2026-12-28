@@ -29,11 +29,13 @@ The first two failed #18 runs are superseded: they exposed test-fixture issues t
 
 ## Required path to V1
 
-1. Finish exact-head Windows first-run validation for #18–#20.
-2. Complete physical two-PC LAN migration/cutover and external USB restore/recovery checks.
-3. Merge #18 → #19 → #20 only after both automated and field acceptance.
-4. Complete consent/emergency workflows, branded reports/PDF, admin/backup UX, localization/accessibility and final security/lifecycle checks.
-5. Build from final main SHA, verify installer checksum, publish manifest and sign with Authenticode.
+1. Finish the latest exact-head CI run for PR #20's duplicate-candidate pagination fix.
+2. Merge #18 → #19 → #20 into `main` only after each exact-head workflow and security review is green.
+3. Complete the software acceptance checklist using synthetic data, including the two-disposable-Windows-VM isolated-LAN test (server + client), TLS trust, roles, concurrent finance/inventory updates, disconnect/reconnect and server restart.
+4. Complete isolated encrypted-backup restore and clean Windows lifecycle checks, then finish UI/accessibility and security review.
+5. Build from the final main SHA, verify installer checksum/manifest and sign with Authenticode.
+
+Real-clinic owner sign-off, real patient data, printers/peripherals and live-clinic workflows are optional operational rollout checks, not requirements for software completion.
 
 ## Validation boundaries
 

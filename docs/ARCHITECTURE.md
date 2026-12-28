@@ -1,3 +1,5 @@
+> **Architecture note — 28 December 2026:** This document describes the local-first Windows/LAN architecture. Its UI navigation map is an older 0.4.13 snapshot. The current branch stack, release status and software acceptance gate are maintained in [`docs/PROJECT_STATUS.md`](PROJECT_STATUS.md) and [`docs/maintenance/VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md`](maintenance/VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md).
+
 # Vet med — System Architecture
 
 ## 1. Deployment view
@@ -105,10 +107,10 @@ All financial values are Egyptian Pound only: `EGP` in storage/API and `ج.م.` 
 
 ## 6. Release and operational boundary
 
-The repository contains the application source and release automation. A Windows desktop installer is not the same thing as the clinic server deployment. Production acceptance still requires real PostgreSQL migration/backup-restore checks, Windows service and ACL checks, LAN/TLS checks, multi-PC concurrency checks, and an end-to-end clinic workflow test. Do not use live patient data until the acceptance gates in `BUILD_STATUS.md` and `docs/SECURITY_NOTES.md` pass.
+The repository contains the application source and release automation. A Windows desktop installer is not the same thing as the clinic server deployment. Software acceptance requires PostgreSQL migration/backup-restore checks, Windows service/ACL/lifecycle checks, and a two-client isolated-LAN test using disposable Windows VMs and synthetic data. A real clinic pilot and owner sign-off are optional operational rollout checks, not software-completion requirements. Do not use live patient data in software QA.
 
 
-## 7. Interactive UI map (0.4.13)
+## 7. Historical interactive UI map (0.4.13)
 
 The desktop shell exposes these role-filtered destinations: Overview, Owners, Medical Files, Audit, Users & Permissions, Finance, and Clinic Settings. On narrow screens the same permitted destinations are presented in a slide-in drawer; the active screen uses a short transition and the UI honors `prefers-reduced-motion`.
 

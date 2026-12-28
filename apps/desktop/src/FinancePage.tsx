@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from './api';
-import type { CashbookSnapshot, ClinicProfile, InventoryItem, InventoryUnitConversion, Invoice, InvoiceDetail, InvoiceStockReturnLine } from './types';
+import type { CashbookSnapshot, ClinicProfile, InventoryItem, InventoryUnitConversion, Invoice, InvoiceDetail } from './types';
 
 type EntryMode = 'payment' | 'refund' | null;
 type InvoiceDraftItem = {id:string;description:string;quantity:string;unit_price:string;inventory_item_id?:number;unit_conversion_id?:number};

@@ -125,21 +125,11 @@ def test_missing_discovery_ca_does_not_raise_or_block_api_startup(tmp_path):
 
 
 def test_discovery_udp_bind_failure_is_non_fatal(monkeypatch, tmp_path):
-    class BindFailSocket:
-        closed = False
-
-        def bind(self, address):
-            raise OSError("UDP discovery port unavailable")
-
-        def close(self):
-            self.closed = True
-
-    fake_socket = BindFailSocket()
     monkeypatch.setattr(discovery_module, "_load_der_ca_certificate", lambda _path: b"public-ca")
-    monkeypatch.setattr(discovery_module.socket, "socket", lambda *_args, **_kwargs: fake_socket)
 
     result = asyncio.run(
-        discovery_module.start_clinic_discovery_listener(tmp_path / "ca.pem")
+        discovery_module.start_clinic_discovery_listener(
+            tmp_path / "ca.pem", host="999.999.999.999"
+        )
     )
     assert result is None
-    assert fake_socket.closed

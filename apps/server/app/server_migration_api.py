@@ -110,6 +110,8 @@ def _validate_discovery_response(raw: bytes, nonce: str) -> dict | None:
 
 def _discover_clinic_peers(timeout_seconds: float = 1.8) -> list[dict]:
     local_addresses = _local_ipv4_addresses()
+    if not local_addresses:
+        return []
     local_ca_fingerprint = None
     try:
         from .discovery import _load_der_ca_certificate
@@ -117,7 +119,7 @@ def _discover_clinic_peers(timeout_seconds: float = 1.8) -> list[dict]:
         local_ca_fingerprint = hashlib.sha256(_load_der_ca_certificate(ca_path)).hexdigest().upper()
     except (OSError, ValueError):
         pass
-    bind_addresses = sorted(local_addresses) or ["0.0.0.0"]
+    bind_addresses = sorted(local_addresses)
     nonce = secrets.token_hex(16)
     probe = json.dumps({
         "protocol": DISCOVERY_PROTOCOL,

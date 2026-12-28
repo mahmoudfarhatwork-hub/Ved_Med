@@ -163,8 +163,8 @@ export const api = {
   deleteOwnerPhoto: (id:number) => request<{ok:boolean}>(`/api/owners/${id}/photo`,{method:'DELETE'}),
   uploadOwnerPhoto: (id:number, file:File) => { const form=new FormData(); form.append('file',file); return request<{id:number;sha256:string;size_bytes:number;content_type:string}>(`/api/owners/${id}/photo`,{method:'POST',body:form}); },
   owner: (id: number) => request<{owner: Owner; pet_count: number; pets: Pet[]}>(`/api/owners/${id}`),
-  reconciliationCandidates: (entityType:ReconciliationEntityType, limit=100) =>
-    request<ReconciliationCandidates>(`/api/reconciliation/candidates?entity_type=${entityType}&limit=${limit}`),
+  reconciliationCandidates: (entityType:ReconciliationEntityType, limit=100, offset=0) =>
+    request<ReconciliationCandidates>(`/api/reconciliation/candidates?entity_type=${entityType}&limit=${limit}&offset=${offset}`),
   previewEntityMerge: (entityType:ReconciliationEntityType, sourceId:number, targetId:number) =>
     request<EntityMergePreview>(`/api/reconciliation/${entityType}/${sourceId}/preview?target_id=${targetId}`),
   createEntityMerge: (entityType:ReconciliationEntityType, sourceId:number, body:{target_id:number;reason:string;idempotency_key:string}) =>

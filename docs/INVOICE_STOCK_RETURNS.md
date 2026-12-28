@@ -25,3 +25,6 @@ Voiding is available only for an unpaid invoice with no payment or refund histor
 Return headers, return lines, and stock movements are append-only. Each create request carries an idempotency key and a request fingerprint so a retry cannot post the same physical return twice. The invoice detail response reports original, returned, and still-returnable quantities, along with the return history.
 
 The migration downgrade intentionally refuses to remove return tables after any return/void ledger has been recorded.
+## Migration dependency
+
+This branch's Alembic revision `0019_invoice_stock_returns` follows the account/onboarding revision `0018_user_profile_details` from PR #18. The PostgreSQL acceptance and encrypted-backup restore gates include both revisions in their explicitly accepted schema-head set on the dependency branch.

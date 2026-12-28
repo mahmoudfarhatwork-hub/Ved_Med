@@ -489,7 +489,7 @@ class StockMovement(Base):
     __table_args__ = (
         UniqueConstraint("movement_code", name="uq_stock_movement_code"),
         UniqueConstraint("source_type", "source_id", "batch_id", name="uq_stock_movement_source_batch"),
-        CheckConstraint("source_type IN ('receipt', 'prescription', 'vaccination', 'adjustment', 'invoice')", name="ck_stock_movement_source_type"),
+        CheckConstraint("source_type IN ('receipt', 'prescription', 'vaccination', 'adjustment', 'invoice', 'invoice_return')", name="ck_stock_movement_source_type"),
         CheckConstraint("direction IN ('in', 'out')", name="ck_stock_movement_direction"),
         CheckConstraint("quantity > 0", name="ck_stock_movement_quantity_positive"),
         Index("ix_stock_movements_item_time", "item_id", "occurred_at"),
@@ -530,6 +530,56 @@ class InventoryDispense(Base):
     dispensed_quantity: Mapped[float] = mapped_column(Numeric(12, 3))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InvoiceStockReturn(Base):
+    __tablename__ = "invoice_stock_returns"
+    __table_args__ = (
+        UniqueConstraint("return_code", name="uq_invoice_stock_returns_return_code"),
+        UniqueConstraint("idempotency_key", name="uq_invoice_stock_returns_idempotency_key"),
+        CheckConstraint("action IN ('return', 'void')", name="ck_invoice_stock_returns_action"),
+        Index("ix_invoice_stock_returns_invoice_created", "invoice_id", "created_at"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    return_code: Mapped[str] = mapped_column(String(24), nullable=False)
+    invoice_id: Mapped[int] = mapped_column(ForeignKey("invoices.id", ondelete="RESTRICT"), nullable=False, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    action: Mapped[str] = mapped_column(String(16), nullable=False, default="return")
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class InvoiceStockReturnLine(Base):
+    __tablename__ = "invoice_stock_return_lines"
+    __table_args__ = (
+        UniqueConstraint(
+            "return_id", "invoice_item_id", "batch_id",
+            name="uq_invoice_stock_return_line_source_batch",
+        ),
+        CheckConstraint("quantity > 0", name="ck_invoice_stock_return_line_quantity_positive"),
+        CheckConstraint(
+            "disposition IN ('restock', 'quarantine', 'discard')",
+            name="ck_invoice_stock_return_line_disposition",
+        ),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    return_id: Mapped[int] = mapped_column(
+        ForeignKey("invoice_stock_returns.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    invoice_item_id: Mapped[int] = mapped_column(
+        ForeignKey("invoice_items.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    inventory_item_id: Mapped[int] = mapped_column(
+        ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    batch_id: Mapped[int] = mapped_column(
+        ForeignKey("inventory_batches.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    quantity: Mapped[float] = mapped_column(Numeric(12, 3), nullable=False)
+    disposition: Mapped[str] = mapped_column(String(12), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class FollowUp(Base):

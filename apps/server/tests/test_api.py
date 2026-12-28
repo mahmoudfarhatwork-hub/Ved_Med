@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from app.audit import verify_audit_chain
 from app.database import get_db
 from app.main import app
-from app.models import InventoryUnitConversion
+from app.models import InventoryUnitConversion, Owner
 
 
 def test_health(client):
@@ -3836,6 +3836,56 @@ def test_physical_invoice_return_does_not_automatically_refund_money(client, adm
     assert detail_after["items"][0]["stock_allocations"][0]["returned_quantity"] == "1.000"
 
 
+
+
+
+def test_owner_reconciliation_candidates_cover_large_groups_and_paginate(client, admin_headers):
+    session_factory = client.app.state.test_session_factory
+    with session_factory() as db:
+        owners = [
+            Owner(
+                owner_code=f"PAGE-{index:04d}",
+                full_name=f"Pagination Owner {index:04d}",
+                phone="+201099900001",
+                archived=False,
+            )
+            for index in range(3002)
+        ]
+        db.add_all(owners)
+        db.commit()
+        last_owner_id = owners[-1].id
+
+    first_page = client.get(
+        "/api/reconciliation/candidates?entity_type=owner&limit=100&offset=0",
+        headers=admin_headers,
+    )
+    assert first_page.status_code == 200, first_page.text
+    first_payload = first_page.json()
+    assert first_payload["candidate_count"] == 3001
+    assert len(first_payload["candidates"]) == 100
+    assert first_payload["offset"] == 0
+    assert first_payload["limit"] == 100
+    assert first_payload["has_more"] is True
+    assert last_owner_id not in {
+        row_id
+        for candidate in first_payload["candidates"]
+        for row_id in (candidate["first"]["id"], candidate["second"]["id"])
+    }
+
+    last_page = client.get(
+        "/api/reconciliation/candidates?entity_type=owner&limit=100&offset=3000",
+        headers=admin_headers,
+    )
+    assert last_page.status_code == 200, last_page.text
+    last_payload = last_page.json()
+    assert last_payload["candidate_count"] == 3001
+    assert len(last_payload["candidates"]) == 1
+    assert last_payload["offset"] == 3000
+    assert last_payload["has_more"] is False
+    assert last_owner_id in {
+        last_payload["candidates"][0]["first"]["id"],
+        last_payload["candidates"][0]["second"]["id"],
+    }
 
 
 def test_owner_duplicate_review_merge_preserves_pets_and_can_be_reversed(client, admin_headers):

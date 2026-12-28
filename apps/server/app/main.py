@@ -3729,7 +3729,11 @@ def _entity_merge_output(db: Session, merge: EntityMerge, *, duplicate_request: 
 
 def _normalise_phone_for_match(value: str | None) -> str:
     digits = re.sub(r"\D", "", value or "")
-    if digits.startswith("00"):
+    if digits.startswith("0020"):
+        digits = "0" + digits[4:]
+    elif digits.startswith("20") and len(digits) == 12:
+        digits = "0" + digits[2:]
+    elif digits.startswith("00"):
         digits = digits[2:]
     return digits if len(digits) >= 8 else ""
 
@@ -3801,8 +3805,8 @@ def reconciliation_candidates(
             if len(chip) >= 4:
                 chip_groups.setdefault(chip, []).append(row)
             if row.date_of_birth is not None:
-                name = row.name.strip().casefold()
-                species = row.species.strip().casefold()
+                name = re.sub(r"\s+", " ", row.name).strip().casefold()
+                species = re.sub(r"\s+", " ", row.species).strip().casefold()
                 if name and species:
                     key = f"{row.owner_id}|{name}|{species}|{row.date_of_birth.isoformat()}"
                     composite_groups.setdefault(key, []).append(row)

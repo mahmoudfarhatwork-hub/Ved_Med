@@ -124,6 +124,41 @@ def test_missing_discovery_ca_does_not_raise_or_block_api_startup(tmp_path):
     assert result is None
 
 
+
+def test_default_discovery_listener_binds_each_concrete_interface_not_wildcard(monkeypatch, tmp_path):
+    monkeypatch.setattr(discovery_module, "_load_der_ca_certificate", lambda _path: b"public-ca")
+    monkeypatch.setattr(
+        discovery_module,
+        "_local_ipv4_addresses",
+        lambda: ["127.0.0.1", "127.0.0.2"],
+    )
+
+    listener = asyncio.run(
+        discovery_module.start_clinic_discovery_listener(
+            tmp_path / "ca.pem", port=0
+        )
+    )
+    assert listener is not None
+    try:
+        bound_addresses = {
+            transport.get_extra_info("sockname")[0]
+            for transport in listener._transports
+        }
+        assert bound_addresses == {"127.0.0.1", "127.0.0.2"}
+        assert "0.0.0.0" not in bound_addresses
+    finally:
+        listener.close()
+
+
+def test_default_discovery_listener_disables_itself_without_private_interfaces(monkeypatch, tmp_path):
+    monkeypatch.setattr(discovery_module, "_load_der_ca_certificate", lambda _path: b"public-ca")
+    monkeypatch.setattr(discovery_module, "_local_ipv4_addresses", lambda: [])
+
+    result = asyncio.run(
+        discovery_module.start_clinic_discovery_listener(tmp_path / "ca.pem")
+    )
+    assert result is None
+
 def test_discovery_udp_bind_failure_is_non_fatal(monkeypatch, tmp_path):
     monkeypatch.setattr(discovery_module, "_load_der_ca_certificate", lambda _path: b"public-ca")
 

@@ -27,4 +27,4 @@ Return headers, return lines, and stock movements are append-only. Each create r
 The migration downgrade intentionally refuses to remove return tables after any return/void ledger has been recorded.
 ## Migration dependency
 
-This branch's Alembic revision `0019_invoice_stock_returns` follows the account/onboarding revision `0018_user_profile_details` from PR #18. The PostgreSQL acceptance and encrypted-backup restore gates include both revisions in their explicitly accepted schema-head set on the dependency branch. The dependency branch also enables acceptance workflows for this stacked pull request.
+This branch's Alembic revision `0019_invoice_stock_returns` follows the account/onboarding revision `0018_user_profile_details` from PR #18. The PostgreSQL acceptance and encrypted-backup restore gates include both revisions in their explicitly accepted schema-head set on the dependency branch. The PostgreSQL and encrypted-backup acceptance scripts explicitly recognize revision 0019 while keeping earlier accepted revisions unchanged.

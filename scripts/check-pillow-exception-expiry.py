@@ -18,11 +18,12 @@ def main() -> int:
         tls_context = ssl.create_default_context()
         tls_context.check_hostname = True
         tls_context.verify_mode = ssl.CERT_REQUIRED
-        with http.client.HTTPSConnection(  # nosemgrep: python.lang.security.audit.httpsconnection-detected.httpsconnection-detected -- fixed host and explicit certificate/hostname verification context.
+        connection = http.client.HTTPSConnection(  # nosemgrep: python.lang.security.audit.httpsconnection-detected.httpsconnection-detected -- fixed host and explicit certificate/hostname verification context.
             "pypi.org",
             timeout=15,
             context=tls_context,
-        ) as connection:
+        )
+        try:
             connection.request(
                 "GET",
                 "/pypi/Pillow/json",
@@ -32,6 +33,8 @@ def main() -> int:
             if response.status != 200:
                 raise OSError(f"PyPI returned HTTP {response.status}: {response.reason}")
             metadata = json.load(response)
+        finally:
+            connection.close()
         latest_text = metadata["info"]["version"]
         latest = Version(latest_text)
     except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, InvalidVersion) as exc:

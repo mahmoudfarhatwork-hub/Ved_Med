@@ -15,10 +15,13 @@ def main() -> int:
     try:
         # The HTTPS client fixes both the host and request path; there is no URL
         # parser that can accept file:// or another caller-controlled scheme.
-        with http.client.HTTPSConnection(
+        tls_context = ssl.create_default_context()
+        tls_context.check_hostname = True
+        tls_context.verify_mode = ssl.CERT_REQUIRED
+        with http.client.HTTPSConnection(  # nosemgrep: python.lang.security.audit.httpsconnection-detected.httpsconnection-detected -- fixed host and explicit certificate/hostname verification context.
             "pypi.org",
             timeout=15,
-            context=ssl.create_default_context(),
+            context=tls_context,
         ) as connection:
             connection.request(
                 "GET",

@@ -17,6 +17,7 @@ def main() -> int:
         headers={"User-Agent": "VetMed-Pillow-CVE-Exception-Expiry-Check/1.0"},
     )
     try:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected -- request URL is the fixed module constant PYPI_JSON; no user-controlled value can select a scheme or path.
         with urlopen(request, timeout=15) as response:
             metadata = json.load(response)
         latest_text = metadata["info"]["version"]

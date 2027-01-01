@@ -445,6 +445,36 @@ def test_restore_requires_explicit_destructive_confirmation(tmp_path):
         restore_backup(tmp_path / "missing.vmbak", "sqlite:///missing.sqlite", tmp_path / "data", PASSPHRASE, confirm=False)
 
 
+@pytest.mark.parametrize(
+    "member_type",
+    [tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE, tarfile.CHRTYPE, tarfile.BLKTYPE],
+)
+def test_backup_extractor_rejects_links_and_special_files(tmp_path, member_type):
+    archive_path = tmp_path / "special-entry.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        info = tarfile.TarInfo("unsafe-entry")
+        info.type = member_type
+        if member_type in (tarfile.SYMTYPE, tarfile.LNKTYPE):
+            info.linkname = "../outside.txt"
+        archive.addfile(info)
+
+    with pytest.raises(ValueError, match="Links and special files"):
+        _extract_verified_tar(archive_path, tmp_path / "extracted")
+
+
+def test_backup_extractor_enforces_total_expanded_size_limit(tmp_path, monkeypatch):
+    archive_path = tmp_path / "oversized-expanded.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        payload = b"x" * 33
+        info = tarfile.TarInfo("large-file.bin")
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+
+    monkeypatch.setattr(backup_tool, "MAX_EXTRACTED_BYTES", 32)
+    with pytest.raises(ValueError, match="extraction limit"):
+        _extract_verified_tar(archive_path, tmp_path / "extracted")
+
+
 def test_backup_extractor_rejects_path_traversal(tmp_path):
     archive_path = tmp_path / "unsafe.tar.gz"
     with tarfile.open(archive_path, "w:gz") as archive:

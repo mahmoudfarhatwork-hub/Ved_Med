@@ -8,7 +8,6 @@ import ssl
 from packaging.version import InvalidVersion, Version
 
 
-PYPI_JSON = "https://pypi.org/pypi/Pillow/json"
 PATCHED_RELEASE_THRESHOLD = Version("13.1.0")
 
 

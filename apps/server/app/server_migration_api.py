@@ -246,6 +246,14 @@ async def receive_server_migration(request: Request):
     passphrase_encoded = request.headers.get("x-vetmed-backup-passphrase-b64", "")
     if not supplied_token or not expected_sha256 or not passphrase_encoded:
         raise HTTPException(401, "Migration authorization and integrity headers are required.")
+    if len(supplied_token) != 64 or any(char not in "0123456789abcdef" for char in supplied_token):
+        raise HTTPException(401, "Migration receiver token is invalid.")
+    if len(expected_sha256) != 64 or any(char not in "0123456789abcdefABCDEF" for char in expected_sha256):
+        raise HTTPException(422, "Migration package SHA-256 header is invalid.")
+    # A 256-codepoint passphrase can occupy at most 1024 UTF-8 bytes.
+    # Reject oversized base64 headers before allocating decoded data.
+    if len(passphrase_encoded) > 1368:
+        raise HTTPException(422, "Migration passphrase header is too large.")
     try:
         passphrase = base64.b64decode(passphrase_encoded, validate=True).decode("utf-8")
     except Exception as exc:
@@ -297,10 +305,15 @@ async def receive_server_migration(request: Request):
                 received += len(chunk)
                 if received > MAX_ARCHIVE_BYTES:
                     raise HTTPException(413, "Migration package exceeds the maximum supported size.")
-                write_buffer.extend(chunk)
-                if len(write_buffer) >= MIGRATION_FILE_WRITE_BUFFER_BYTES:
-                    await run_in_threadpool(_write_migration_chunk, stream, bytes(write_buffer))
-                    write_buffer.clear()
+                offset = 0
+                while offset < len(chunk):
+                    available = MIGRATION_FILE_WRITE_BUFFER_BYTES - len(write_buffer)
+                    take = min(available, len(chunk) - offset)
+                    write_buffer.extend(chunk[offset:offset + take])
+                    offset += take
+                    if len(write_buffer) == MIGRATION_FILE_WRITE_BUFFER_BYTES:
+                        await run_in_threadpool(_write_migration_chunk, stream, bytes(write_buffer))
+                        write_buffer.clear()
             if write_buffer:
                 await run_in_threadpool(_write_migration_chunk, stream, bytes(write_buffer))
             await run_in_threadpool(_flush_and_sync_migration_stream, stream)

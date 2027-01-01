@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import threading
 from types import SimpleNamespace
 
 from sqlalchemy import delete
@@ -67,6 +68,23 @@ def test_migration_receiver_consumes_token_only_after_verified_staging(client, m
     monkeypatch.setattr(migration_api, "DATABASE_URL", "postgresql+psycopg://unused:unused@127.0.0.1/vetmed")
 
     calls = []
+    loop_threads = set()
+    worker_threads = set()
+    offloaded_functions = []
+    actual_run_in_threadpool = migration_api.run_in_threadpool
+
+    async def tracked_run_in_threadpool(function, *args, **kwargs):
+        loop_threads.add(threading.get_ident())
+        offloaded_functions.append(getattr(function, "__name__", type(function).__name__))
+
+        def invoke():
+            worker_threads.add(threading.get_ident())
+            return function(*args, **kwargs)
+
+        return await actual_run_in_threadpool(invoke)
+
+    monkeypatch.setattr(migration_api, "run_in_threadpool", tracked_run_in_threadpool)
+
     def fake_stage(stream, **kwargs):
         calls.append(stream.read())
         assert kwargs["passphrase"] == "MigrationPassphrase-2026"
@@ -90,6 +108,10 @@ def test_migration_receiver_consumes_token_only_after_verified_staging(client, m
     assert response.json()["restore_required"] is True
     assert calls == [b"encrypted-transfer"]
     assert not token_file.exists()
+    assert {"_target_clinic_is_initialized", "_write_migration_chunk", "_flush_and_sync_migration_stream", "_stage_migration_backup_file"} <= set(offloaded_functions)
+    assert loop_threads
+    assert worker_threads
+    assert loop_threads.isdisjoint(worker_threads)
 
 
 def test_migration_receiver_restores_token_after_rejected_authorization(client, monkeypatch, tmp_path):

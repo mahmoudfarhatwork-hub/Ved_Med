@@ -333,6 +333,8 @@ async def receive_server_migration(request: Request):
     except Exception as exc:
         raise HTTPException(503, "Migration transfer could not be staged. The target database was not restored.") from exc
     finally:
-        if temporary_path is not None:
-            await run_in_threadpool(temporary_path.unlink, missing_ok=True)
-        await run_in_threadpool(release_receiver_token_claim, claimed_token, consume=consumed)
+        try:
+            if temporary_path is not None:
+                await run_in_threadpool(temporary_path.unlink, missing_ok=True)
+        finally:
+            await run_in_threadpool(release_receiver_token_claim, claimed_token, consume=consumed)

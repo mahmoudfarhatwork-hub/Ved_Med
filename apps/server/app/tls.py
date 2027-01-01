@@ -17,7 +17,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 def create_certificates(output: Path, dns_name: str, server_ip: str) -> None:
     output.mkdir(parents=True, exist_ok=True)
     ca_key = ec.generate_private_key(ec.SECP384R1())
-    leaf_key = ec.generate_private_key(ec.SECP256R1())
+    leaf_key = ec.generate_private_key(ec.SECP384R1())
     now = datetime.now(timezone.utc)
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Vet med Clinic Root CA")])
     leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, dns_name)])
@@ -109,7 +109,7 @@ def renew_server_certificate(output: Path, dns_name: str, server_ip: str) -> Non
         raise ValueError("Clinic root CA private key does not match its public certificate")
 
     ip_address = ipaddress.ip_address(server_ip)
-    leaf_key = ec.generate_private_key(ec.SECP256R1())
+    leaf_key = ec.generate_private_key(ec.SECP384R1())
     leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, dns_name)])
     leaf_cert = (
         x509.CertificateBuilder()

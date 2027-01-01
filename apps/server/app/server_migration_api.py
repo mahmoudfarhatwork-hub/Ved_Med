@@ -246,7 +246,7 @@ async def receive_server_migration(request: Request):
     passphrase_encoded = request.headers.get("x-vetmed-backup-passphrase-b64", "")
     if not supplied_token or not expected_sha256 or not passphrase_encoded:
         raise HTTPException(401, "Migration authorization and integrity headers are required.")
-    if len(supplied_token) != 64 or any(char not in "0123456789abcdef" for char in supplied_token):
+    if len(supplied_token) != 64 or any(char not in "0123456789abcdefABCDEF" for char in supplied_token):
         raise HTTPException(401, "Migration receiver token is invalid.")
     if len(expected_sha256) != 64 or any(char not in "0123456789abcdefABCDEF" for char in expected_sha256):
         raise HTTPException(422, "Migration package SHA-256 header is invalid.")

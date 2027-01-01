@@ -20,6 +20,7 @@ from app.service_preflight import validate_tls_certificate
 def _assert_python_tls_client_trusts_server_certificate(
     cert_dir: Path,
     server_hostname: str = "vetmed.local",
+    tls_version: ssl.TLSVersion = ssl.TLSVersion.TLSv1_2,
 ) -> None:
     """Exercise CA-chain validation for either the clinic DNS name or its LAN IP."""
     root_certificate = cert_dir / "vetmed-root-ca.crt.pem"
@@ -29,6 +30,10 @@ def _assert_python_tls_client_trusts_server_certificate(
         keyfile=str(cert_dir / "vetmed-server.key.pem"),
     )
     client_context = ssl.create_default_context(cafile=str(root_certificate))
+    server_context.minimum_version = tls_version
+    server_context.maximum_version = tls_version
+    client_context.minimum_version = tls_version
+    client_context.maximum_version = tls_version
 
     listener = socket.socket()
     listener.settimeout(5)
@@ -117,6 +122,9 @@ def test_server_certificate_renewal_preserves_ca_and_updates_leaf_san(tmp_path: 
     assert root_aki.key_identifier == root_ski.digest
     assert leaf_ski.digest
     assert leaf_aki.key_identifier == root_ski.digest
+    renewed_public_key = renewed_leaf.public_key()
+    assert isinstance(renewed_public_key, ec.EllipticCurvePublicKey)
+    assert renewed_public_key.curve.name == "secp384r1"
     _assert_python_tls_client_trusts_server_certificate(cert_dir)
     assert renewed_leaf.serial_number != old_leaf.serial_number
     assert renewed_leaf.issuer == root.subject
@@ -179,11 +187,24 @@ def test_generated_certificates_pass_default_python_tls_chain_validation(tmp_pat
 
     assert root_aki.key_identifier == root_ski.digest
     assert leaf_aki.key_identifier == root_ski.digest
+    leaf_public_key = leaf.public_key()
+    assert isinstance(leaf_public_key, ec.EllipticCurvePublicKey)
+    assert leaf_public_key.curve.name == "secp384r1"
     san = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert san.get_values_for_type(x509.DNSName) == ["vetmed.local"]
     assert "192.168.1.10" in [str(item) for item in san.get_values_for_type(x509.IPAddress)]
     _assert_python_tls_client_trusts_server_certificate(cert_dir, "vetmed.local")
     _assert_python_tls_client_trusts_server_certificate(cert_dir, "192.168.1.10")
+
+
+def test_generated_p384_leaf_certificate_supports_tls_13(tmp_path: Path):
+    cert_dir = tmp_path / "certs"
+    create_certificates(cert_dir, "vetmed.local", "192.168.1.10")
+
+    _assert_python_tls_client_trusts_server_certificate(
+        cert_dir,
+        tls_version=ssl.TLSVersion.TLSv1_3,
+    )
 
 
 def test_service_preflight_accepts_valid_clinic_leaf_certificate(tmp_path: Path):
@@ -246,7 +267,7 @@ def test_service_preflight_rejects_certificate_without_clinic_dns_san(tmp_path: 
         (cert_dir / "vetmed-root-ca.key.pem").read_bytes(),
         password=None,
     )
-    leaf_private_key = ec.generate_private_key(ec.SECP256R1())
+    leaf_private_key = ec.generate_private_key(ec.SECP384R1())
     now = datetime.now(timezone.utc)
     wrong_host_certificate = (
         x509.CertificateBuilder()

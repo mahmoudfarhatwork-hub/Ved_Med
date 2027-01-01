@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import sys
-from urllib.request import Request, urlopen
+import http.client
+import ssl
 
 from packaging.version import InvalidVersion, Version
 
@@ -12,17 +13,26 @@ PATCHED_RELEASE_THRESHOLD = Version("13.1.0")
 
 
 def main() -> int:
-    request = Request(
-        PYPI_JSON,
-        headers={"User-Agent": "VetMed-Pillow-CVE-Exception-Expiry-Check/1.0"},
-    )
     try:
-        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected -- request URL is the fixed module constant PYPI_JSON; no user-controlled value can select a scheme or path.
-        with urlopen(request, timeout=15) as response:
+        # The HTTPS client fixes both the host and request path; there is no URL
+        # parser that can accept file:// or another caller-controlled scheme.
+        with http.client.HTTPSConnection(
+            "pypi.org",
+            timeout=15,
+            context=ssl.create_default_context(),
+        ) as connection:
+            connection.request(
+                "GET",
+                "/pypi/Pillow/json",
+                headers={"User-Agent": "VetMed-Pillow-CVE-Exception-Expiry-Check/1.0"},
+            )
+            response = connection.getresponse()
+            if response.status != 200:
+                raise OSError(f"PyPI returned HTTP {response.status}: {response.reason}")
             metadata = json.load(response)
         latest_text = metadata["info"]["version"]
         latest = Version(latest_text)
-    except (OSError, ValueError, KeyError, TypeError, InvalidVersion) as exc:
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, InvalidVersion) as exc:
         print(
             "Unable to verify the temporary Pillow exception against official PyPI "
             f"metadata; failing closed: {exc}",

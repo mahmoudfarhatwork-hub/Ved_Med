@@ -41,6 +41,38 @@ def test_migration_receiver_requires_https(client, monkeypatch, tmp_path):
     assert "HTTPS" in response.json()["detail"]
 
 
+def test_migration_receiver_rejects_malformed_headers_before_claiming_token(client, monkeypatch, tmp_path):
+    _clear_target_users(client)
+    token_file = tmp_path / "receiver.token"
+    token_file.write_text("A" * 64, encoding="ascii")
+    monkeypatch.setattr(migration_api, "APP_ENV", "production")
+    monkeypatch.setattr(migration_api, "TOKEN_FILE", token_file)
+
+    malformed_digest = _https_post(client, {
+        "x-vetmed-migration-token": "A" * 64,
+        "x-vetmed-migration-sha256": "not-a-sha256",
+        "x-vetmed-backup-passphrase-b64": _PASS_B64,
+    })
+    assert malformed_digest.status_code == 422
+    assert token_file.read_text(encoding="ascii") == "A" * 64
+
+    malformed_token = _https_post(client, {
+        "x-vetmed-migration-token": "not-a-valid-token",
+        "x-vetmed-migration-sha256": "0" * 64,
+        "x-vetmed-backup-passphrase-b64": _PASS_B64,
+    })
+    assert malformed_token.status_code == 401
+    assert token_file.read_text(encoding="ascii") == "A" * 64
+
+    oversized_passphrase_header = _https_post(client, {
+        "x-vetmed-migration-token": "A" * 64,
+        "x-vetmed-migration-sha256": "0" * 64,
+        "x-vetmed-backup-passphrase-b64": "A" * 1369,
+    })
+    assert oversized_passphrase_header.status_code == 422
+    assert token_file.read_text(encoding="ascii") == "A" * 64
+
+
 def test_migration_receiver_refuses_initialized_clinic_without_consuming_token(client, monkeypatch, tmp_path):
     token_file = tmp_path / "receiver.token"
     token_file.write_text("A" * 64, encoding="ascii")

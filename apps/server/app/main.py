@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import secrets
 import hashlib
 import json
 import os
@@ -17,7 +16,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import and_, case, func, inspect, or_, select, text as sql_text
@@ -46,7 +45,8 @@ from .models import (
     EntityMerge, EntityMergeMove, EntityMergeReversal,
     Diagnosis, DiagnosticTest, Expense, FollowUp, Hospitalization, InventoryAdjustment, InventoryBatch,
     InvoiceStockReturn, InvoiceStockReturnLine,
-    InventoryItem, InventoryDispense, InventoryReceipt, InventoryUnitConversion, SupplierCreditSettlement, SupplierReturn, SupplierReturnLine, StockMovement, ClinicProfile, Invoice, InvoiceItem, LoginAttempt,
+    InventoryItem, InventoryDispense, InventoryReceipt, InventoryUnitConversion, SupplierCreditSettlement, SupplierReturn, SupplierReturnLine, StockMovement, ClinicProfile
+    Invoice, InvoiceItem,
     Owner, Payment, Pet, Prescription, ProcedureRecord, ProfilePhoto, User, UserPermission,
     UserProfilePhoto, Vaccination, Visit, VitalSign,
 )
@@ -61,7 +61,7 @@ from .schema_guard import assert_database_schema_current, assert_runtime_role_is
 from .security import (
     acquire_login_throttle_locks, get_current_user, hash_password, issue_session,
     login_throttled, prune_login_attempts, record_login_attempt, require_permission,
-    token_digest, verify_password, _utc_datetime,
+    verify_password, _utc_datetime,
 )
 from .request_limits import UploadBodyLimitMiddleware
 from .server_migration_api import router as server_migration_router
@@ -4745,7 +4745,7 @@ def download_attachment(attachment_id: int, request: Request, user: User = Depen
     row = db.get(Attachment, attachment_id)
     if not row:
         raise HTTPException(404, "Attachment not found")
-    pet = ensure_parent_pet_view(db, user, row.pet_id)
+    ensure_parent_pet_view(db, user, row.pet_id)
     path = DATA_DIR / "uploads" / row.stored_name
     if not path.is_file() or path.parent.resolve() != (DATA_DIR / "uploads").resolve():
         raise HTTPException(404, "Attachment file missing")

@@ -204,7 +204,10 @@ def pack_backup(passphrase: str, folder: Path, output: Path) -> None:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "files": manifest_files,
     }
-    (folder / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+        raise ValueError("Backup manifest exceeds the configured metadata memory limit")
+    (folder / "manifest.json").write_bytes(manifest_bytes)
     # The archive is plaintext until AES-GCM encryption completes. Keep it
     # inside the protected staging directory, never the shared OS temp folder.
     with tempfile.NamedTemporaryFile(suffix=".tar.gz", dir=folder.parent, delete=False) as temp_tar:
@@ -548,6 +551,11 @@ def _restore_backup_unlocked(path: Path, database_url: str, data_dir: Path, pass
             raise RuntimeError("Backup database engine is unknown")
         if not isinstance(database_name, str):
             raise RuntimeError("Backup database file is missing")
+        expected_database_name = (
+            "database.dump" if database_engine == "postgresql" else "database.sqlite"
+        )
+        if database_name != expected_database_name:
+            raise RuntimeError("Backup database file name does not match its declared engine")
         database_relative = PurePosixPath(database_name)
         if database_relative.is_absolute() or ".." in database_relative.parts or len(database_relative.parts) != 1:
             raise RuntimeError("Backup database path is unsafe")

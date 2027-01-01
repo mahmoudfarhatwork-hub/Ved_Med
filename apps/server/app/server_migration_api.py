@@ -15,6 +15,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 
 from .backup_tool import MAX_ARCHIVE_BYTES
 from .config import APP_ENV, DATABASE_URL, DATA_DIR
@@ -35,11 +36,40 @@ MIGRATION_DIRECTORY = DATA_DIR / "server-migration"
 DISCOVERY_PORT = 8766
 DISCOVERY_PROTOCOL = "vetmed-clinic-discovery"
 DISCOVERY_MAX_RESPONSE_BYTES = 16384
+MIGRATION_FILE_WRITE_BUFFER_BYTES = 1024 * 1024
 
 
 def _require_primary_admin(user: User) -> None:
     if not user.is_active or not user.is_primary_admin:
         raise HTTPException(403, "Only the primary clinic administrator can manage server migration.")
+
+
+def _target_clinic_is_initialized(session_factory) -> bool:
+    with session_factory() as db:
+        return db.scalar(select(User.id).limit(1)) is not None
+
+
+def _write_migration_chunk(stream, chunk: bytes) -> None:
+    written = stream.write(chunk)
+    if written != len(chunk):
+        raise OSError(f"Short write while staging migration package: {written}/{len(chunk)} bytes")
+
+
+def _flush_and_sync_migration_stream(stream) -> None:
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def _stage_migration_backup_file(path: Path, expected_sha256: str, passphrase: str):
+    with path.open("rb") as staged:
+        return stage_verified_migration_backup(
+            staged,
+            expected_sha256=expected_sha256,
+            passphrase=passphrase,
+            database_url=DATABASE_URL,
+            data_dir=DATA_DIR,
+            max_bytes=MAX_ARCHIVE_BYTES,
+        )
 
 
 def _local_ipv4_addresses() -> set[str]:
@@ -236,14 +266,13 @@ async def receive_server_migration(request: Request):
     if factory is None:
         from .database import SessionLocal
         factory = SessionLocal
-    with factory() as db:
-        if db.scalar(select(User.id).limit(1)) is not None:
-            raise HTTPException(409, "Target clinic already has user accounts. Refusing to overwrite an initialized clinic.")
+    if await run_in_threadpool(_target_clinic_is_initialized, factory):
+        raise HTTPException(409, "Target clinic already has user accounts. Refusing to overwrite an initialized clinic.")
 
     if TOKEN_FILE.is_symlink() or not TOKEN_FILE.is_file():
         raise HTTPException(409, "This target is not prepared to receive a server migration.")
     try:
-        claimed_token = claim_receiver_token(TOKEN_FILE, supplied_token)
+        claimed_token = await run_in_threadpool(claim_receiver_token, TOKEN_FILE, supplied_token)
     except ServerMigrationConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except ServerMigrationError as exc:
@@ -261,25 +290,27 @@ async def receive_server_migration(request: Request):
         ) as stream:
             temporary_path = Path(stream.name)
             received = 0
+            write_buffer = bytearray()
             async for chunk in request.stream():
                 if not chunk:
                     continue
                 received += len(chunk)
                 if received > MAX_ARCHIVE_BYTES:
                     raise HTTPException(413, "Migration package exceeds the maximum supported size.")
-                stream.write(chunk)
-            stream.flush()
-            os.fsync(stream.fileno())
+                write_buffer.extend(chunk)
+                if len(write_buffer) >= MIGRATION_FILE_WRITE_BUFFER_BYTES:
+                    await run_in_threadpool(_write_migration_chunk, stream, bytes(write_buffer))
+                    write_buffer.clear()
+            if write_buffer:
+                await run_in_threadpool(_write_migration_chunk, stream, bytes(write_buffer))
+            await run_in_threadpool(_flush_and_sync_migration_stream, stream)
 
-        with temporary_path.open("rb") as staged:
-            receipt = stage_verified_migration_backup(
-                staged,
-                expected_sha256=expected_sha256,
-                passphrase=passphrase,
-                database_url=DATABASE_URL,
-                data_dir=DATA_DIR,
-                max_bytes=MAX_ARCHIVE_BYTES,
-            )
+        receipt = await run_in_threadpool(
+            _stage_migration_backup_file,
+            temporary_path,
+            expected_sha256,
+            passphrase,
+        )
         consumed = True
         return {
             "accepted": True,
@@ -303,5 +334,5 @@ async def receive_server_migration(request: Request):
         raise HTTPException(503, "Migration transfer could not be staged. The target database was not restored.") from exc
     finally:
         if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
-        release_receiver_token_claim(claimed_token, consume=consumed)
+            await run_in_threadpool(temporary_path.unlink, missing_ok=True)
+        await run_in_threadpool(release_receiver_token_claim, claimed_token, consume=consumed)

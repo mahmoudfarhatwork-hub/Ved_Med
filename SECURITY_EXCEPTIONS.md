@@ -30,3 +30,15 @@ The Python dependency audit ignores **only** CVE-2026-137940, and only after run
 The CI handling section uses a strict expiry guard against official PyPI metadata: once Pillow 13.1.0 or newer is published, CI fails until the team reviews the upstream fix, upgrades Pillow, and removes this exact ignore. A PyPI release is a review trigger, not automatic proof that the patch is correct.
 
 Do not broaden the ignore to all Pillow findings, all CVEs, or the entire dependency audit.
+
+
+## TLS cryptographic transition note
+
+**Reviewed:** 2027-01-01  
+**Current generated certificate profile:** P-384 (secp384r1) for both the clinic root CA and server leaf key.
+
+P-256 leaf keys were replaced with P-384 after the current NIST transition guidance marked curves below 384 bits as deprecated for new protection. This is an interim classical-cryptography profile, not a post-quantum solution. NIST's current transition timeline also schedules P-384 and larger quantum-vulnerable public-key algorithms for deprecation after 2028-12-31, with broader disallowance planned after 2032-12-31. Track that timeline and plan a tested post-quantum or hybrid TLS migration rather than treating P-384 as permanent.
+
+The root CA is preserved during ordinary server-leaf renewal, so joined clients do not need to re-trust a new CA merely because the leaf certificate is renewed. Existing installed P-256 leaf certificates are not silently replaced by this code change; they must be renewed through the supported certificate-renewal procedure. Validate the renewal on supported Windows versions and clinic clients before a production rollout.
+
+Reference: [NIST Cryptographic Algorithm Transitions](https://csrc.nist.gov/projects/crypto-transitions/timelines), checked 2027-01-01.

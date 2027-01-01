@@ -283,6 +283,50 @@ def test_encrypted_backup_verifies_and_rejects_wrong_passphrase(tmp_path):
             decrypt_backup(backup, "Wrong-Backup-Passphrase-2026", Path(temporary))
 
 
+def test_backup_creation_refuses_manifest_larger_than_restore_limit(tmp_path, monkeypatch):
+    folder = tmp_path / "payload"
+    folder.mkdir()
+    (folder / "database.sqlite").write_bytes(b"database")
+    monkeypatch.setattr(backup_tool, "MAX_MANIFEST_BYTES", 32)
+    output = tmp_path / "oversized-manifest.vmbak"
+
+    with pytest.raises(ValueError, match="manifest exceeds the configured metadata memory limit"):
+        backup_tool.pack_backup(PASSPHRASE, folder, output)
+
+    assert not output.exists()
+    assert list(tmp_path.glob("*.tar.gz")) == []
+
+
+def test_restore_rejects_database_filename_outside_fixed_engine_names(tmp_path):
+    database = tmp_path / "clinic.sqlite"
+    _set_value(database, "must-remain-unchanged")
+    data_dir = tmp_path / "data"
+    (data_dir / "uploads").mkdir(parents=True)
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    (payload / "renamed-database.sqlite").write_bytes(b"not a valid database dump")
+    (payload / "backup-info.json").write_text(
+        json.dumps({
+            "database_file": "renamed-database.sqlite",
+            "database_engine": "sqlite-development-only",
+        }),
+        encoding="utf-8",
+    )
+    backup = tmp_path / "unexpected-database-name.vmbak"
+    backup_tool.pack_backup(PASSPHRASE, payload, backup)
+
+    with pytest.raises(RuntimeError, match="does not match its declared engine"):
+        restore_backup(
+            backup,
+            f"sqlite:///{database.as_posix()}",
+            data_dir,
+            PASSPHRASE,
+            confirm=True,
+        )
+
+    assert _read_value(database) == "must-remain-unchanged"
+
+
 def test_backup_rejects_too_many_files_before_creating_archive(tmp_path, monkeypatch):
     folder = tmp_path / "payload"
     folder.mkdir()

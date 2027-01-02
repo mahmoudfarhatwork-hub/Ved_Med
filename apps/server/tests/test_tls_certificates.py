@@ -24,7 +24,6 @@ def _assert_python_tls_client_trusts_server_certificate(
     """Exercise CA-chain validation for either the clinic DNS name or its LAN IP."""
     root_certificate = cert_dir / "vetmed-root-ca.crt.pem"
     server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
     server_context.minimum_version = ssl.TLSVersion.TLSv1_2
     server_context.load_cert_chain(
         certfile=str(cert_dir / "vetmed-server.crt.pem"),
@@ -182,6 +181,7 @@ def test_server_certificate_renewal_preserves_ca_and_updates_leaf_san(tmp_path: 
         ec.ECDSA(renewed_leaf.signature_hash_algorithm),
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(
         certfile=str(cert_dir / "vetmed-server.crt.pem"),
         keyfile=str(cert_dir / "vetmed-server.key.pem"),

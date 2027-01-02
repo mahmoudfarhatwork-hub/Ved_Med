@@ -1,99 +1,78 @@
 # Vet_Med — Current Project Status
 
-**Snapshot:** 28 December 2026  
+**Snapshot:** 2 January 2027  
 **Canonical repository:** [mahmoudfarhatwork-hub/Ved_Med](https://github.com/mahmoudfarhatwork-hub/Ved_Med)  
-**Source version:** `0.4.21` candidate; not a final release.
+**Current main:** `69959412cefa65f498bf03424952ec91437cd2c3`  
+**Source version:** `0.4.21` candidate; not a production release.
 
-> This file is the current status source of truth. Older baseline and audit documents are historical evidence; they must not override this snapshot.
+> This file is the current status source of truth. Historical PR snapshots and earlier status documents must not override this record.
 
-## Release state
+## Integration status
 
-- The canonical repository currently has **no published GitHub Release** and no production tag.
-- The canonical repository has 17 draft/test-build releases. Do not treat them as production releases or promote their installers.
-- `v0.4.20` is the latest historical published release in the source repository; its tags and binary assets have not been migrated to this canonical repository.
-- `0.4.21` remains a candidate, not a released installer. Old artifact/checksum entries are historical evidence only; do not assume the artifact remains downloadable.
-- The candidate installer is not Authenticode-signed. SHA-256 verifies file integrity, not publisher identity.
+**All three V1 feature PRs are merged into `main` in dependency order. No force-push was used.**
 
-See [the release migration manifest](../RELEASE_MANIFEST.md) for source tag and asset fingerprints.
+| PR | Feature | Merge commit | Result |
+|---|---|---|---|
+| [#20 — owner/pet duplicate reconciliation](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/20) | Reversible owner/pet reconciliation, pagination and audit history | `a014553d3d1741c28f39db53b44dfe3b26fbfa2c` | Merged into #19 |
+| [#19 — invoice stock returns and safe voids](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/19) | Append-only physical returns, guarded voids and stock accounting | `bb28924b9efe2f9bf950083b53c80983b34f5b6d` | Merged into #18 |
+| [#18 — clinic onboarding, LAN discovery and server migration](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/18) | First-admin/staff setup, private-LAN discovery and guarded server migration | `69959412cefa65f498bf03424952ec91437cd2c3` | Merged into `main` |
 
-## Main-branch changes already merged
+All three PRs are closed and merged. The current main branch contains the complete integrated feature stack.
 
-- **PR #13** — historical release/tag migration manifest. Merged on 28 December 2026; it records provenance only and does not create tags, releases or transfer EXE assets.
-- **PR #16** — login-throttling hardening. Merged on 24 December 2026, including deterministic PostgreSQL advisory locks, bounded retention/pruning and Alembic revision `0017_login_throttle_indexes`.
-- Current main contains bounded upload request-body middleware, backup/restore safeguards, inventory package-unit conversions and anesthesia/visit deletion protection. Do not re-import older snapshots without a file-level comparison.
+## Automated acceptance on main
 
-## Current stacked feature PRs
+<badge color="success">Passed — 16/16 jobs</badge>
 
-All three feature branches now form a continuous stack, with latest parent commits preserved using two-parent merge commits. No force push was used.
+[Workflow run #163 — exact main commit](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53273409833)
 
-| PR | Branch → base | Current head | Latest run | Status |
-|---|---|---|---|---|
-| [#18 — clinic onboarding, LAN discovery and server migration](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/18) | `feat/tokenless-first-admin-staff-profiles` → `main` | `d44f1c0ed74517e0b1dd1d581da78b5a46f2155e` | [#52357569889](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357569889) | Draft; **16/16 jobs passed**, including Windows clean first-run. |
-| [#19 — invoice stock returns and safe voids](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/19) | `feat/invoice-stock-returns` → #18 | `1dcde32c5995db2edda4d72cd4aef32966cce7e1` | [#52357647107](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357647107) | Draft; **16/16 jobs passed**, including Windows clean first-run. |
-| [#20 — reversible owner/pet duplicate reconciliation](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/20) | `feat/owner-pet-reconciliation` → #19 | `44577be9e468198256a5ae6fe54856f66db9570b` | [#52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492) | Draft; pagination/truncation fix and 3,002-record regression test added; exact-head CI is running. Previous head #383f374 passed 16/16. |
+- Branch: `main`
+- Exact tested SHA: `69959412cefa65f498bf03424952ec91437cd2c3`
+- Workflow conclusion: `success`; 15 validation jobs plus the V1 automated acceptance gate all passed.
+- Python 3.12 and 3.14 backend regression/migration suites and branch coverage passed.
+- PostgreSQL 17 migrations, runtime-role isolation, inventory/finance concurrency and encrypted backup/restore passed.
+- Frontend typecheck/build, npm dependency audit, Python and Rust dependency audits, CodeQL and full-history secret scanning passed.
+- Windows NSIS build, install, launch, uninstall, clean first-run provisioning and service recovery passed.
+- The Windows first-run test verified PostgreSQL 17 installation, migrations through `0020_entity_reconciliation`, the DML-only `vetmed_app` runtime role, local HTTPS API readiness and service recovery after restart.
 
-### Exact-head validation
+The earlier exact-head validation of the combined PR stack also passed in [run #162](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53271964335). Run #163 is the final automated check against the merged `main` SHA.
 
-- Python 3.12 and 3.14 backend regression/migration suites.
-- Python branch coverage (configured floor: 75%).
-- PostgreSQL 17 migrations, immutable ledgers and runtime-role isolation.
-- PostgreSQL 17 inventory/finance concurrency.
-- Encrypted PostgreSQL backup and restore.
-- API readiness soak.
-- CodeQL; the earlier wildcard-bind alert is resolved/outdated after interface-specific discovery binding.
-- Full-history secret scanning.
-- Python, npm and Rust dependency audits.
-- Frontend typecheck/build; Windows baseline, PowerShell validation, FlaUI test-project build and npm lockfile checks.
-- On #18 and #19, Windows NSIS build, install/launch/uninstall smoke test and clean first-run provisioning all passed. PR #20's previous head also passed 16/16 including Windows; the current pagination-fix head is being retested in run #52360940492.
+## Release and installer state
 
-The earlier #18 failures #52355046453 and #52355953418 were on superseded SHAs and exposed two test-fixture issues (invalid UDP port 0 and closing transports after the event loop closed); both were corrected before #18's successful exact-head run. A later manual review found silent candidate truncation in #20; the current fix removes the 3,000-record and first-20 cutoffs, adds offset pagination, and tests a 3,002-owner duplicate group.
-
-### Branch topology and decisions
-
-- #19 is clean and ahead of #18; it no longer has the old 4-commit divergence.
-- #20 is clean and ahead of #19; it is correctly stacked on the invoice-return branch.
-- PR bodies were refreshed to describe the real bases, exact heads, current runs and remaining acceptance gates.
-- All three remain Draft. No feature PR has been merged to main in this pass.
+- The canonical repository currently has **0 published GitHub Releases** and **17 draft/test-build releases**. A green CI run does not publish a production release.
+- `0.4.21` remains a candidate. The historical `v0.4.20` release belongs to the source repository and has not been migrated here.
+- Run #163 produced the temporary Actions artifact `vet-med-v1-installer-163`, containing `Vet med_0.4.21_x64-setup.exe` and `Vet-med-release-manifest.txt`. The artifact expires **9 January 2027**.
+- Installer SHA-256 from its manifest: `FAF3FF05E01DDE29C83D395B635E0AD09595A544F8FE6198A33AF47A13071D27`.
+- **Authenticode signing is not configured.** SHA-256 verifies file integrity, not publisher identity. Do not treat the temporary CI artifact as a signed or published production installer.
 
 ## Other open Draft PRs
 
-| PR | Decision |
+These are older, separate proposals and were not needed for the integrated feature stack:
+
+| PR | Current decision |
 |---|---|
-| #9 and #10 | Historical documentation snapshots; superseded by this status file. |
-| #11 | Old hardening snapshot introduces `0016_staff_user_roles`, conflicting with canonical Alembic history (`0016_login_attempt_ip_index`, `0017_login_throttle_indexes`, then `0018_user_profile_details`). Do not merge unchanged. |
-| #12 | Old security/backup snapshot is superseded in relevant areas by newer main-branch code; merging it as a tree snapshot risks regression. |
-| #14 | Old upload/login hardening overlaps main and merged PR #16; its alternate `0016_login_attempt_indexes` conflicts with canonical migration history. Port only a demonstrably missing isolated improvement. |
+| [#9 and #10](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pulls) | Historical documentation snapshots; superseded by this status file. |
+| [#11](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/11) | Old hardening snapshot conflicts with canonical Alembic migration history; do not merge unchanged. |
+| [#12](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/12) | Old security/backup snapshot is superseded in relevant areas and risks regressions; do not merge unchanged. |
+| [#14](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/14) | Overlaps merged hardening and uses conflicting migration history; port only an isolated improvement proven missing from main. |
 
-## Integration and V1 software-acceptance gates
+## Remaining V1 software-acceptance work
 
-**Feature integration into `main`**
-- #18 and #19 have passed 16/16 exact-head CI jobs, including Windows clean first-run.
-- #20's current pagination/truncation fix is under exact-head CI in run [#52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492).
-- Merge only after the latest exact-head workflow passes, the dependency stack is clean, and there are no unresolved critical/high security findings. Because the PRs are stacked by base branch, merge in reverse dependency order: #20 into #19, then #19 into #18, then #18 into `main`.
-- Merging feature code into `main` does **not** mean Local V1 is software-accepted or ready for deployment.
+**The automated acceptance gate passed, but Local V1 is not yet declared fully software-accepted or production-ready.**
 
-**Required before declaring Local V1 software-accepted**
-- Complete Sections 1–7 of [the Software Acceptance Checklist](maintenance/VET_MED_SOFTWARE_ACCEPTANCE_CHECKLIST.md).
-- Most importantly, Section 5 requires **two disposable Windows VMs or test PCs on an isolated private LAN**: one test server and one client; verify onboarding/join, HTTPS trust, separate roles, synthetic CRUD, simultaneous inventory/financial updates, disconnect/reconnect and server restart.
-- Verify encrypted PostgreSQL backup restoration to a separate disposable VM/database, integrity checks and failed-restore rollback.
-- Complete clean Windows install/first-run, restart, upgrade/repair and uninstall checks; review UI/localization/accessibility and security scans.
-- Use synthetic owners, animals and financial data only.
+1. **Two-client LAN acceptance:** run two disposable Windows VMs/test PCs on an isolated Private LAN, one server and one client. Verify client join, HTTPS trust and rejection of untrusted certificates, separate account/role boundaries, synthetic CRUD from both clients, simultaneous inventory/financial updates, disconnect/reconnect and server restart. The single-machine GitHub runner does not replace this test.
+2. **Backup/recovery edge cases:** run a restore into a separate disposable VM/database and verify records, attachments and audit history; test wrong-key, corrupted, truncated and interrupted restores and confirm rollback preserves the original data.
+3. **Windows lifecycle:** clean install, first-run, launch, uninstall and service restart passed on CI. Still verify a full OS reboot and upgrade/repair behavior without data loss.
+4. **UI/localization/accessibility review:** manually review Arabic RTL and implemented English LTR flows, keyboard navigation/focus, display scaling, error/empty states and critical workflows. FlaUI has verified the login window and accessible controls, not every screen.
+5. **Release hardening:** complete manual security/recovery review, configure Authenticode signing, verify the final release manifest and publish a deliberate versioned production release.
 
-**Optional real-clinic rollout checks**
-- A real clinic pilot, clinic-owner approval, real patient data, clinic printers/peripherals and live clinical sign-off are **not required to complete the software project**. They should be completed under the clinic's own operational approval before deploying to a live clinic.
-- Do not use real clinic data in the isolated software QA environment.
+Use synthetic owners, animals and financial data in all software QA. A real clinic pilot, clinic-owner sign-off, real patient data and live clinical sign-off are **not** software-completion requirements; they are separate operational rollout decisions.
 
-A GitHub Actions Windows runner validates one Windows machine; it does not replace the required two-client isolated-LAN test. No user-connected remote Windows desktop was available during this review.
+## Remaining product work
 
-## Remaining V1 roadmap
-
-1. Finish PR #18 clinic onboarding, LAN discovery and server migration acceptance.
-2. Complete PR #19 invoice-linked stock returns and safe voids.
-3. Complete PR #20 reversible owner/pet duplicate reconciliation.
-4. Consent and emergency workflows: versioned forms, signer/time/action audit, withdrawal history, contacts and escalation.
-5. Clinic-branded A4 invoices/receipts/reports, print preview, PDF and Arabic RTL layout.
-6. Server/connection status, backup/restore operator UX, Arabic/English localization, keyboard accessibility and consistent screens.
-7. Final security, migrations, recovery, Windows lifecycle and release validation.
+- Consent and emergency workflows: versioned forms, signer/time/action audit, withdrawal history, emergency contacts and escalation.
+- Clinic-branded A4 invoices/receipts/reports, print preview, PDF generation and Arabic RTL layout.
+- Server/connection status and backup/restore operator UX.
+- Broader Arabic/English localization, keyboard accessibility and consistent screen polish.
 
 Species-specific clinical decision support/reference content is **outside the agreed scope**.
 

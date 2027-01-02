@@ -829,7 +829,8 @@ def prune_backups(
             except FileNotFoundError:
                 rejected.append(candidate)
 
-    rejected_set = set(rejected)\n    retained = [item[0] for item in verified if item[0] not in removed and item[0] not in rejected_set]
+    rejected_set = set(rejected)
+    retained = [item[0] for item in verified if item[0] not in removed and item[0] not in rejected_set]
     if verified and not retained:
         raise RuntimeError("Backup retention safety check failed: no verified backup would remain")
     return {"removed": removed, "retained": retained, "rejected": rejected}

@@ -229,3 +229,24 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
   .medical-print-preview .print-report-header{display:block!important;direction:rtl!important;text-align:right!important}
   .medical-print-preview .medical-card,.medical-print-preview .fact,.medical-print-preview .record-subsection{break-inside:avoid}
 }
+
+
+/* Invoice document preview */
+.invoice-detail-backdrop.print-preview-open{align-items:flex-start;overflow:auto;background:#eaf0ed;padding:18px}
+.invoice-detail-backdrop.print-preview-open .invoice-detail-modal{width:min(940px,100%);max-height:none;overflow:visible;background:transparent;border:0;box-shadow:none}
+.invoice-detail-backdrop.print-preview-open .invoice-print-area{width:210mm;min-height:297mm;max-width:100%;box-sizing:border-box;margin:0 auto;padding:17mm 15mm;background:#fff;border:0;border-radius:0;box-shadow:0 8px 30px rgba(28,53,45,.12);direction:rtl;text-align:right;unicode-bidi:plaintext}
+.invoice-print-area[dir="rtl"]{direction:rtl;text-align:right}
+.invoice-print-area[dir="rtl"] table{direction:rtl;text-align:right}
+.invoice-print-area[dir="rtl"] td,.invoice-print-area[dir="rtl"] th{unicode-bidi:plaintext;overflow-wrap:anywhere}
+.invoice-print-area b,.invoice-print-area strong,.invoice-print-area span,.invoice-print-area p{overflow-wrap:anywhere}
+.invoice-print-area [dir="ltr"]{unicode-bidi:isolate}
+@media(max-width:700px){
+  .invoice-detail-backdrop.print-preview-open{padding:8px}
+  .invoice-detail-backdrop.print-preview-open .invoice-print-area{width:100%;min-height:0;padding:18px}
+}
+@media print{
+  .invoice-preview-toolbar{display:none!important}
+  body.vetmed-print-invoice .invoice-detail-backdrop{position:static!important;display:block!important;overflow:visible!important;padding:0!important;background:#fff!important}
+  body.vetmed-print-invoice .invoice-detail-modal{width:100%!important;max-height:none!important;overflow:visible!important;padding:0!important;margin:0!important;border:0!important;box-shadow:none!important}
+  body.vetmed-print-invoice .invoice-print-area{width:100%!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important;direction:rtl!important;text-align:right!important}
+}

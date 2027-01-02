@@ -697,3 +697,37 @@ def test_backup_retention_does_not_delete_when_required_audit_callback_fails(tmp
             before_delete=fail_required_audit,
         )
     assert all(path.is_file() for path in backups)
+
+
+def test_backup_retention_uses_canonical_creation_timestamp_not_mutable_file_mtime(tmp_path):
+    database = tmp_path / "clinic.sqlite"
+    _set_value(database, "snapshot")
+    data_dir = tmp_path / "data"
+    (data_dir / "uploads").mkdir(parents=True)
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    staging = tmp_path / "protected-staging"
+    backups = [
+        create_backup(destination, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
+        for _ in range(3)
+    ]
+
+    # Deliberately invert OS modification times. Retention must use the
+    # authenticated backup filename timestamp, not mutable filesystem metadata.
+    future = 1_900_000_000
+    for index, backup in enumerate(backups):
+        timestamp = future - index * 1000
+        os.utime(backup, (timestamp, timestamp))
+
+    result = backup_tool.prune_backups(
+        destination,
+        f"sqlite:///{database.as_posix()}",
+        PASSPHRASE,
+        keep=1,
+        staging_root=staging,
+    )
+
+    assert result["retained"] == [backups[2]]
+    assert set(result["removed"]) == set(backups[:2])
+    assert all(path.exists() for path in result["removed"]) is False
+    assert backups[2].is_file()

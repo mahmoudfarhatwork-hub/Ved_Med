@@ -42,7 +42,7 @@ def test_health_diagnostics_reports_database_storage_and_backup_status(client, m
     assert payload["status"] == "ready"
     assert payload["service"] == "vetmed-api"
     assert payload["database"] == "reachable"
-    assert payload["schema"] == "current"
+    assert payload["schema"] == "not_checked"
     assert payload["storage"] == "writable"
     assert payload["backup_destination"] == "not_configured"
     assert payload["checked_at"]

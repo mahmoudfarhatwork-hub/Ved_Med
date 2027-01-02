@@ -24,11 +24,14 @@ def _assert_python_tls_client_trusts_server_certificate(
     """Exercise CA-chain validation for either the clinic DNS name or its LAN IP."""
     root_certificate = cert_dir / "vetmed-root-ca.crt.pem"
     server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    server_context.minimum_version = ssl.TLSVersion.TLSv1_2
     server_context.load_cert_chain(
         certfile=str(cert_dir / "vetmed-server.crt.pem"),
         keyfile=str(cert_dir / "vetmed-server.key.pem"),
     )
     client_context = ssl.create_default_context(cafile=str(root_certificate))
+    client_context.minimum_version = ssl.TLSVersion.TLSv1_2
 
     listener = socket.socket()
     listener.settimeout(5)
@@ -43,6 +46,7 @@ def _assert_python_tls_client_trusts_server_certificate(
                 with server_context.wrap_socket(connection, server_side=True) as tls_connection:
                     if tls_connection.recv(1) != b"x":
                         raise AssertionError("TLS client did not complete the certificate-verification probe")
+                    tls_connection.unwrap().close()
         except Exception as exc:
             server_errors.append(exc)
 
@@ -52,6 +56,7 @@ def _assert_python_tls_client_trusts_server_certificate(
         with socket.create_connection(listener.getsockname(), timeout=5) as connection:
             with client_context.wrap_socket(connection, server_hostname=server_hostname) as tls_connection:
                 tls_connection.sendall(b"x")
+                tls_connection.unwrap().close()
     finally:
         server_thread.join(timeout=5)
         listener.close()
@@ -69,11 +74,13 @@ def test_python_tls_client_rejects_server_signed_by_untrusted_root(tmp_path: Pat
     create_certificates(untrusted_dir, "vetmed.local", "192.168.1.10")
 
     server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_context.minimum_version = ssl.TLSVersion.TLSv1_2
     server_context.load_cert_chain(
         certfile=str(trusted_dir / "vetmed-server.crt.pem"),
         keyfile=str(trusted_dir / "vetmed-server.key.pem"),
     )
     client_context = ssl.create_default_context(cafile=str(untrusted_dir / "vetmed-root-ca.crt.pem"))
+    client_context.minimum_version = ssl.TLSVersion.TLSv1_2
 
     listener = socket.socket()
     listener.settimeout(5)

@@ -787,6 +787,9 @@ def prune_backups(
                 # Never delete a file whose integrity or passphrase could not be verified.
                 rejected.append(candidate)
 
+        if not verified:
+            raise RuntimeError("No verified backups found; retention did not delete any files")
+
         for candidate, snapshot, digest in verified[keep:]:
             try:
                 current = candidate.stat(follow_symlinks=False)

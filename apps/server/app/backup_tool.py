@@ -5,7 +5,6 @@ import getpass
 import hashlib
 import json
 import os
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -749,7 +748,14 @@ def prune_backups(
     with coordinated_backup_lock(database_url):
         candidates: list[tuple[Path, os.stat_result]] = []
         for candidate in backup_root.iterdir():
-            if not re.fullmatch(r"VetMed_\\d{8}_\\d{6}_\\d{6}\\.vmbak", candidate.name):
+            if not candidate.name.startswith("VetMed_") or not candidate.name.endswith(".vmbak"):
+                continue
+            timestamp_text = candidate.name[len("VetMed_") : -len(".vmbak")]
+            try:
+                timestamp = datetime.strptime(timestamp_text, "%Y%m%d_%H%M%S_%f")
+            except ValueError:
+                continue
+            if timestamp.strftime("%Y%m%d_%H%M%S_%f") != timestamp_text:
                 continue
             try:
                 snapshot = candidate.stat(follow_symlinks=False)

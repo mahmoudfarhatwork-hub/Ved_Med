@@ -714,6 +714,88 @@ def restore_backup(path: Path, database_url: str, data_dir: Path, passphrase: st
         _restore_backup_unlocked(path, database_url, data_dir, passphrase, confirm)
 
 
+
+def prune_backups(
+    destination: Path,
+    database_url: str,
+    passphrase: str,
+    keep: int = 30,
+    *,
+    staging_root: Path | None = None,
+    before_delete=None,
+) -> dict[str, list[Path]]:
+    """Delete only verified old backups; never remove the last verified copy.
+
+    Corrupt, unreadable, symlinked, or non-canonical files are left untouched for
+    investigation. Decryption staging is kept outside the backup destination.
+    """
+    if keep < 1:
+        raise ValueError("Backup retention must keep at least one verified backup")
+    if not destination.is_dir() or destination.is_symlink():
+        raise RuntimeError("Backup retention destination must be an existing real directory")
+
+    backup_root = destination.resolve(strict=True)
+    stage_root = staging_root or DATA_DIR
+    stage_root.mkdir(parents=True, exist_ok=True)
+    resolved_stage = stage_root.resolve(strict=True)
+    if resolved_stage == backup_root or resolved_stage.is_relative_to(backup_root):
+        raise ValueError("Backup verification staging must be outside the backup destination")
+
+    verified: list[tuple[Path, os.stat_result, str]] = []
+    rejected: list[Path] = []
+    removed: list[Path] = []
+
+    with coordinated_backup_lock(database_url):
+        candidates = sorted(
+            backup_root.glob("VetMed_*.vmbak"),
+            key=lambda item: (item.stat(follow_symlinks=False).st_mtime_ns, item.name),
+            reverse=True,
+        )
+        for candidate in candidates:
+            if candidate.is_symlink() or not candidate.is_file():
+                rejected.append(candidate)
+                continue
+            try:
+                if candidate.resolve(strict=True).parent != backup_root:
+                    rejected.append(candidate)
+                    continue
+                snapshot = candidate.stat(follow_symlinks=False)
+                digest = sha256(candidate)
+                with tempfile.TemporaryDirectory(
+                    prefix="vetmed-prune-verify-",
+                    dir=resolved_stage,
+                ) as temporary:
+                    decrypt_backup(candidate, passphrase, Path(temporary))
+                verified.append((candidate, snapshot, digest))
+            except Exception:
+                # Never delete a file whose integrity or passphrase could not be verified.
+                rejected.append(candidate)
+
+        for candidate, snapshot, digest in verified[keep:]:
+            try:
+                current = candidate.stat(follow_symlinks=False)
+                unchanged = (
+                    current.st_dev == snapshot.st_dev
+                    and current.st_ino == snapshot.st_ino
+                    and current.st_size == snapshot.st_size
+                    and current.st_mtime_ns == snapshot.st_mtime_ns
+                    and sha256(candidate) == digest
+                )
+                if not unchanged or candidate.is_symlink() or candidate.resolve(strict=True).parent != backup_root:
+                    rejected.append(candidate)
+                    continue
+                if before_delete is not None:
+                    before_delete(candidate)
+                candidate.unlink()
+                removed.append(candidate)
+            except FileNotFoundError:
+                rejected.append(candidate)
+
+    retained = [item[0] for item in verified if item[0] not in removed]
+    if verified and not retained:
+        raise RuntimeError("Backup retention safety check failed: no verified backup would remain")
+    return {"removed": removed, "retained": retained, "rejected": rejected}
+
 def record_backup_audit(action: str, path: Path, status_text: str = "success") -> None:
     db = SessionLocal()
     try:
@@ -739,6 +821,9 @@ def main() -> None:
     restore = sub.add_parser("restore")
     restore.add_argument("--file", type=Path, required=True)
     restore.add_argument("--confirm-destructive", action="store_true")
+    prune = sub.add_parser("prune")
+    prune.add_argument("--destination", type=Path, required=True)
+    prune.add_argument("--keep", type=int, default=30)
     args = parser.parse_args()
     first = getpass.getpass("Backup passphrase (minimum 16 characters): ")
     if args.command == "create":
@@ -756,6 +841,24 @@ def main() -> None:
     elif args.command == "restore":
         restore_backup(args.file, DATABASE_URL, DATA_DIR, first, args.confirm_destructive)
         record_backup_audit("BACKUP_RESTORE", args.file)
+    elif args.command == "prune":
+        result = prune_backups(
+            args.destination,
+            DATABASE_URL,
+            first,
+            keep=args.keep,
+            staging_root=DATA_DIR,
+            before_delete=lambda item: record_backup_audit("BACKUP_PRUNE", item, status_text="verified-and-pruned"),
+        )
+        print(
+            f"Retention complete. Removed: {len(result['removed'])}; "
+            f"verified and retained: {len(result['retained'])}; "
+            f"invalid or changed files preserved: {len(result['rejected'])}."
+        )
+        for item in result["removed"]:
+            print(f"Removed verified old backup: {item.name}")
+        for item in result["rejected"]:
+            print(f"Preserved unverified backup: {item.name}")
 
 
 if __name__ == "__main__":

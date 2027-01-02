@@ -47,7 +47,7 @@ jobs:
         working-directory: apps/desktop
         run: npm audit --audit-level=high
       - name: Upload refreshed desktop lockfile for review
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vet-med-desktop-lockfile-${{ github.run_number }}
           path: apps/desktop/package-lock.json
@@ -420,7 +420,7 @@ jobs:
           ./scripts/test-first-run-windows.ps1 -InstallerPath $installer.FullName -PostgresInstallerPath $env:VETMED_POSTGRES_INSTALLER_PATH
       - name: Upload candidate installer and checksum manifest
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vet-med-v1-installer-${{ github.run_number }}
           path: |
@@ -471,7 +471,7 @@ jobs:
           test -x /tmp/gitleaks-8.30.1/gitleaks
           /tmp/gitleaks-8.30.1/gitleaks git --redact --verbose --exit-code=2 --log-opts=--all --report-format=sarif --report-path=all-history.sarif
       - name: Upload full-history secret scan report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vetmed-gitleaks-all-history-${{ github.run_number }}
           path: all-history.sarif
@@ -512,7 +512,7 @@ jobs:
           PYTHONPATH: .
         run: python -m pytest -q --cov=app --cov-branch --cov-fail-under=75 --cov-report=term-missing --cov-report=xml:coverage.xml
       - name: Upload coverage report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vetmed-python-coverage-${{ github.run_number }}
           path: apps/server/coverage.xml

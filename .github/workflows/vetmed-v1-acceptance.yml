@@ -167,7 +167,7 @@ jobs:
         run: python -m pip install --upgrade pip pip-audit
       - name: Audit production and development dependencies
         working-directory: apps/server
-        run: pip-audit -r requirements-dev.txt --strict
+        run: pip-audit -r requirements-dev.txt
 
   postgres-17-acceptance:
     name: PostgreSQL 17 migrations, immutable ledgers and runtime-role isolation

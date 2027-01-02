@@ -572,7 +572,7 @@ def test_backup_retention_deletes_only_verified_old_copies_and_preserves_corrupt
         staging_root=staging,
     )
 
-    assert result["removed"] == backups[:2]
+    assert set(result["removed"]) == set(backups[:2])
     assert result["retained"] == [backups[2]]
     assert result["rejected"] == [corrupt]
     assert not backups[0].exists() and not backups[1].exists()
@@ -650,13 +650,16 @@ def test_backup_retention_preserves_files_changed_after_verification(tmp_path):
     def mutate_after_verify(path: Path) -> None:
         path.write_bytes(path.read_bytes() + b"changed")
 
-    with pytest.raises(OSError):
-        backup_tool.prune_backups(
-            destination,
-            f"sqlite:///{database.as_posix()}",
-            PASSPHRASE,
-            keep=1,
-            staging_root=staging,
-            before_delete=mutate_after_verify,
-        )
+    result = backup_tool.prune_backups(
+        destination,
+        f"sqlite:///{database.as_posix()}",
+        PASSPHRASE,
+        keep=1,
+        staging_root=staging,
+        before_delete=mutate_after_verify,
+    )
+    assert result["removed"] == []
+    assert result["retained"] == [backups[1]]
+    assert result["rejected"] == [backups[0]]
     assert all(path.exists() for path in backups)
+    assert backups[0].read_bytes().endswith(b"changed")

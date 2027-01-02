@@ -805,12 +805,25 @@ def prune_backups(
                     continue
                 if before_delete is not None:
                     before_delete(candidate)
+                    # Re-check after the callback (for example audit recording) so
+                    # a concurrent replacement is preserved rather than deleted.
+                    current = candidate.stat(follow_symlinks=False)
+                    unchanged = (
+                        current.st_dev == snapshot.st_dev
+                        and current.st_ino == snapshot.st_ino
+                        and current.st_size == snapshot.st_size
+                        and current.st_mtime_ns == snapshot.st_mtime_ns
+                        and sha256(candidate) == digest
+                    )
+                    if not unchanged or candidate.is_symlink() or candidate.resolve(strict=True).parent != backup_root:
+                        rejected.append(candidate)
+                        continue
                 candidate.unlink()
                 removed.append(candidate)
             except FileNotFoundError:
                 rejected.append(candidate)
 
-    retained = [item[0] for item in verified if item[0] not in removed]
+    rejected_set = set(rejected)\n    retained = [item[0] for item in verified if item[0] not in removed and item[0] not in rejected_set]
     if verified and not retained:
         raise RuntimeError("Backup retention safety check failed: no verified backup would remain")
     return {"removed": removed, "retained": retained, "rejected": rejected}

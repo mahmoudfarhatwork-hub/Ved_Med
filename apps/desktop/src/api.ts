@@ -98,7 +98,7 @@ export const api = {
   health: () => request<{status: string; service: string; version: string; database:string; storage:string}>('/health/ready'),
   healthDiagnostics: () => request<{
     status:'ready'|'degraded'; service:string; version:string;
-    database:'reachable'|'unavailable'; schema:'current'|'unknown';
+    database:'reachable'|'unavailable'; schema:'current'|'unknown'|'not_checked';
     storage:'writable'|'unavailable';
     backup_destination:'not_configured'|'available'|'read_only'|'unavailable'|'same_volume';
     checked_at:string;

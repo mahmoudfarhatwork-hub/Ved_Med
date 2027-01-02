@@ -95,7 +95,14 @@ async function download(path: string): Promise<Blob> {
 }
 
 export const api = {
-  health: () => request<{status: string; service: string; version: string}>('/health/ready'),
+  health: () => request<{status: string; service: string; version: string; database:string; storage:string}>('/health/ready'),
+  healthDiagnostics: () => request<{
+    status:'ready'|'degraded'; service:string; version:string;
+    database:'reachable'|'unavailable'; schema:'current'|'unknown';
+    storage:'writable'|'unavailable';
+    backup_destination:'not_configured'|'available'|'read_only'|'unavailable'|'same_volume';
+    checked_at:string;
+  }>('/health/diagnostics'),
   login: (username: string, password: string) => request<{access_token: string; user: User}>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password, device_id: deviceId() }) }),
   changePassword: (body:{current_password:string;new_password:string}) => request<User>('/api/auth/change-password',{method:'POST',body:JSON.stringify(body)}),
   bootstrapStatus: () => request<{available:boolean}>('/api/bootstrap/status'),

@@ -24,9 +24,6 @@ $Destination = [IO.Path]::GetFullPath($env:VETMED_BACKUP_DIR)
 if (!(Test-Path -LiteralPath $Destination -PathType Container)) {
     throw "Configured backup destination is unavailable: $Destination"
 }
-if (!(Test-Path -LiteralPath $Destination -PathType Container)) {
-    throw 'Backup destination must be an existing directory.'
-}
 
 Write-Host "Verified retention policy: keep at least $Keep newest valid backups." -ForegroundColor Cyan
 Write-Host 'Each candidate is decrypted and integrity-checked before it can be deleted.' -ForegroundColor Cyan

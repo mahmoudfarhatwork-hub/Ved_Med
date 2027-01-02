@@ -1149,7 +1149,7 @@ def test_runtime_dependencies_pin_vulnerability_fixed_crypto_and_image_versions(
     repository_root = Path(__file__).resolve().parents[3]
     requirements = (repository_root / "apps" / "server" / "requirements.txt").read_text(encoding="utf-8")
     assert "cryptography>=50.0.0,<51" in requirements
-    assert "Pillow>=13,<14" in requirements
+    assert "Pillow>=13.1.0,<14" in requirements
 
 def test_manual_production_startup_requires_separate_postgres_migration_and_runtime_roles():
     repository_root = Path(__file__).resolve().parents[3]

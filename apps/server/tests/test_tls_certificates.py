@@ -60,6 +60,50 @@ def _assert_python_tls_client_trusts_server_certificate(
     assert not server_errors, f"TLS verification server failed: {server_errors!r}"
 
 
+def test_python_tls_client_rejects_server_signed_by_untrusted_root(tmp_path: Path):
+    trusted_dir = tmp_path / "trusted"
+    untrusted_dir = tmp_path / "untrusted"
+    trusted_dir.mkdir()
+    untrusted_dir.mkdir()
+    create_certificates(trusted_dir, "vetmed.local", "192.168.1.10")
+    create_certificates(untrusted_dir, "vetmed.local", "192.168.1.10")
+
+    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_context.load_cert_chain(
+        certfile=str(trusted_dir / "vetmed-server.crt.pem"),
+        keyfile=str(trusted_dir / "vetmed-server.key.pem"),
+    )
+    client_context = ssl.create_default_context(cafile=str(untrusted_dir / "vetmed-root-ca.crt.pem"))
+
+    listener = socket.socket()
+    listener.settimeout(5)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    server_errors: list[Exception] = []
+
+    def serve_one_client() -> None:
+        try:
+            connection, _ = listener.accept()
+            with connection:
+                with server_context.wrap_socket(connection, server_side=True) as tls_connection:
+                    tls_connection.recv(1)
+        except Exception as exc:
+            server_errors.append(exc)
+
+    server_thread = threading.Thread(target=serve_one_client, daemon=True)
+    server_thread.start()
+    try:
+        with socket.create_connection(listener.getsockname(), timeout=5) as connection:
+            with pytest.raises(ssl.SSLCertVerificationError):
+                client_context.wrap_socket(connection, server_hostname="vetmed.local")
+    finally:
+        server_thread.join(timeout=5)
+        listener.close()
+
+    assert not server_thread.is_alive(), "TLS rejection server thread did not finish"
+    assert server_errors, "The server should observe the failed client handshake."
+
+
 def _replace_root_with_legacy_certificate_without_subject_key_identifier(cert_dir: Path) -> None:
     root_path = cert_dir / "vetmed-root-ca.crt.pem"
     root_certificate = x509.load_pem_x509_certificate(root_path.read_bytes())

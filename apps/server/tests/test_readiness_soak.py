@@ -27,3 +27,44 @@ def test_readiness_endpoint_remains_healthy_during_sustained_requests(client, mo
         f"30-second readiness soak: {len(latencies)} requests; "
         f"p95={p95 * 1000:.1f} ms; max={latencies[-1] * 1000:.1f} ms"
     )
+
+
+def test_health_diagnostics_reports_database_storage_and_backup_status(client, monkeypatch, tmp_path):
+    uploads = tmp_path / "clinic-data" / "uploads"
+    uploads.mkdir(parents=True)
+    monkeypatch.setattr(main, "DATA_DIR", tmp_path / "clinic-data")
+    monkeypatch.setattr(main, "BACKUP_DIR_CONFIGURED", False)
+
+    response = client.get("/health/diagnostics")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ready"
+    assert payload["service"] == "vetmed-api"
+    assert payload["database"] == "reachable"
+    assert payload["schema"] == "current"
+    assert payload["storage"] == "writable"
+    assert payload["backup_destination"] == "not_configured"
+    assert payload["checked_at"]
+
+
+def test_health_diagnostics_keeps_api_online_and_reports_database_failure(client, monkeypatch, tmp_path):
+    uploads = tmp_path / "clinic-data" / "uploads"
+    uploads.mkdir(parents=True)
+    monkeypatch.setattr(main, "DATA_DIR", tmp_path / "clinic-data")
+    monkeypatch.setattr(main, "BACKUP_DIR_CONFIGURED", False)
+
+    def broken_session_factory():
+        raise RuntimeError("private database connection detail")
+
+    monkeypatch.setattr(main.app.state, "test_session_factory", broken_session_factory, raising=False)
+
+    response = client.get("/health/diagnostics")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "degraded"
+    assert payload["database"] == "unavailable"
+    assert payload["schema"] == "unknown"
+    assert payload["storage"] == "writable"
+    assert "private database connection detail" not in response.text

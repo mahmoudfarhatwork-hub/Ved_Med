@@ -32,10 +32,10 @@ function statusTone(value:string):string {
   return 'health-bad';
 }
 
-function StatusRow({label,value}:{label:string;value:string}) {
+function StatusRow({id,label,value}:{id:HealthKey;label:string;value:string}) {
   return <div className="server-health-row">
     <span>{label}</span>
-    <strong className={statusTone(value)} role="status">{statusLabel(label==='قاعدة البيانات PostgreSQL'?'database':label==='مخطط قاعدة البيانات'?'schema':label==='تخزين المرفقات والملفات'?'storage':'backup_destination',value)}</strong>
+    <strong className={statusTone(value)} role="status">{statusLabel(id,value)}</strong>
   </div>;
 }
 
@@ -54,7 +54,7 @@ export default function ServerStatusPage() {
         const result = await api.healthDiagnostics();
         if (active) { setSnapshot(result); setError(''); }
       } catch (cause) {
-        if (active) setError((cause as Error).message || 'تعذر الاتصال بخادم العيادة.');
+        if (active) { setSnapshot(null); setError((cause as Error).message || 'تعذر الاتصال بخادم العيادة.'); }
       } finally {
         if (active) { setCheckedAt(new Date().toISOString()); setRefreshing(false); }
       }
@@ -106,7 +106,7 @@ export default function ServerStatusPage() {
         </span>
       </div>
       <div className="server-health-list">
-        {rows.map(key=><StatusRow key={key} label={labels[key]} value={snapshot?.[key] || 'unknown'}/>)}
+        {rows.map(key=><StatusRow key={key} id={key} label={labels[key]} value={snapshot?.[key] || 'unknown'}/>)}
       </div>
     </section>
 

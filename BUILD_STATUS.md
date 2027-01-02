@@ -3,7 +3,7 @@
 **Snapshot:** 2 January 2027  
 **Canonical repository:** `mahmoudfarhatwork-hub/Ved_Med`  
 **Application integration SHA validated by run #163:** `69959412cefa65f498bf03424952ec91437cd2c3`  
-**Source version:** `0.4.21` candidate; not a published production release.
+**Source version:** `0.5.0` proposed release; version alignment is pending CI validation on this branch.
 
 ## Automated acceptance result
 
@@ -30,15 +30,15 @@ The combined pre-main stack also passed its exact-head workflow in [run #162](ht
 | [#19](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/19) | Invoice stock returns and safe voids | Merged |
 | [#18](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/18) | Clinic onboarding, private-LAN discovery and secure server migration | Merged |
 
-## Installer candidate
+## Previous installer artifact (0.4.21)
 
-Run #163 produced Actions artifact `vet-med-v1-installer-163` with:
+Run #163 predates the version bump and produced the previous Actions artifact `vet-med-v1-installer-163` with:
 - `Vet med_0.4.21_x64-setup.exe`
 - `Vet-med-release-manifest.txt`
 
 Installer SHA-256: `FAF3FF05E01DDE29C83D395B635E0AD09595A544F8FE6198A33AF47A13071D27`.
 
-The artifact is temporary and expires **9 January 2027**. The installer is **not Authenticode-signed**. The repository has **0 published GitHub Releases and 17 draft/test-build releases**; this candidate is not a production release.
+This is the previous `0.4.21` installer, not a `0.5.0` build. No `0.5.0` installer exists until this branch passes CI and is merged. The artifact is temporary and expires **9 January 2027**. The installer is **not Authenticode-signed**. The repository has **0 published GitHub Releases and 17 draft/test-build releases**; this candidate is not a production release.
 
 ## Remaining before V1 software acceptance/release
 

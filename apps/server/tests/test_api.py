@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
+
+import app.main as main_module
 
 import pytest
 from sqlalchemy import delete, select, update
@@ -9,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from app.audit import verify_audit_chain
 from app.database import get_db
 from app.main import app
-from app.models import InventoryUnitConversion
+from app.models import InventoryUnitConversion, Owner
 
 
 def test_health(client):
@@ -3442,3 +3445,666 @@ def test_invoice_inventory_posting_uses_selected_package_conversion(client, admi
     assert Decimal(line["base_units_per_sale_unit"]) == Decimal("5.000000")
     assert sum(Decimal(row["quantity"]) for row in line["stock_allocations"]) == Decimal("10.000")
     assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True
+
+
+
+def test_invoice_stock_return_is_atomic_idempotent_and_updates_returnable_quantities(client, admin_headers):
+    item = _create_inventory_item(
+        client, admin_headers, sku="RET-STOCK-001", name="Returnable Stock Capsule"
+    )
+    receipt = client.post(
+        "/api/inventory/receipts", headers=admin_headers,
+        json={
+            "supplier": "Return Supplier", "paid": False,
+            "items": [{
+                "inventory_item_id": item["id"],
+                "batch_number": "RET-BATCH-001",
+                "expiry_date": "2027-12-31",
+                "quantity": "10.000",
+                "unit_cost": "2.00",
+            }],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": item["name"], "quantity": "3.000",
+                "unit_price": "5.00", "inventory_item_id": item["id"],
+            }],
+            "idempotency_key": "return-invoice-001",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    invoice_detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    invoice_item = invoice_detail["items"][0]
+    allocation = invoice_item["stock_allocations"][0]
+    assert allocation["returnable_quantity"] == "3.000"
+
+    body = {
+        "action": "return",
+        "reason": "Customer returned two unopened units",
+        "idempotency_key": "stock-return-idem-0001",
+        "lines": [{
+            "invoice_item_id": invoice_item["id"],
+            "batch_id": allocation["batch_id"],
+            "quantity": "2.000",
+            "disposition": "restock",
+        }],
+    }
+    returned = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers, json=body,
+    )
+    assert returned.status_code == 200, returned.text
+    assert returned.json()["action"] == "return"
+    assert returned.json()["duplicate_request"] is False
+    assert returned.json()["lines"][0]["movement_code"]
+
+    replay = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers, json=body,
+    )
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["duplicate_request"] is True
+
+    batches = client.get(
+        f"/api/inventory/batches?item_id={item['id']}&include_depleted=true",
+        headers=admin_headers,
+    ).json()
+    assert batches[0]["remaining_quantity"] == "9.000"
+    latest = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    returned_allocation = latest["items"][0]["stock_allocations"][0]
+    assert returned_allocation["returned_quantity"] == "2.000"
+    assert returned_allocation["returnable_quantity"] == "1.000"
+    assert len(latest["stock_returns"]) == 1
+
+    movements = client.get(
+        f"/api/inventory/movements?item_id={item['id']}", headers=admin_headers
+    ).json()
+    returns = [
+        row for row in movements
+        if row["source_type"] == "invoice_return" and row["direction"] == "in"
+    ]
+    assert len(returns) == 1
+    assert Decimal(returns[0]["quantity"]) == Decimal("2.000")
+    assert client.get("/api/audit/verify", headers=admin_headers).json()["valid"] is True
+
+
+def test_invoice_stock_return_rejects_excess_quantity_and_non_original_batch(client, admin_headers):
+    item = _create_inventory_item(
+        client, admin_headers, sku="RET-STOCK-002", name="Return Batch Bound Capsule"
+    )
+    receipt = client.post(
+        "/api/inventory/receipts", headers=admin_headers,
+        json={
+            "supplier": "Return Batch Supplier", "paid": False,
+            "items": [
+                {
+                    "inventory_item_id": item["id"], "batch_number": "RET-EARLY",
+                    "expiry_date": "2027-02-28", "quantity": "2.000", "unit_cost": "2.00",
+                },
+                {
+                    "inventory_item_id": item["id"], "batch_number": "RET-LATE",
+                    "expiry_date": "2027-12-31", "quantity": "3.000", "unit_cost": "2.00",
+                },
+            ],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": item["name"], "quantity": "1.000",
+                "unit_price": "5.00", "inventory_item_id": item["id"],
+            }],
+            "idempotency_key": "return-invoice-002",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    invoice_item = detail["items"][0]
+    original_batch_id = invoice_item["stock_allocations"][0]["batch_id"]
+    other_batch = next(
+        batch for batch in receipt.json()["batches"]
+        if batch["batch_id"] != original_batch_id
+    )
+
+    wrong_batch = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers,
+        json={
+            "reason": "Attempt wrong batch",
+            "idempotency_key": "stock-return-wrong-batch",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"],
+                "batch_id": other_batch["batch_id"],
+                "quantity": "1.000",
+                "disposition": "restock",
+            }],
+        },
+    )
+    assert wrong_batch.status_code == 422
+
+    over_return = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers,
+        json={
+            "reason": "Attempt excess quantity",
+            "idempotency_key": "stock-return-over-quantity",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"],
+                "batch_id": original_batch_id,
+                "quantity": "2.000",
+                "disposition": "restock",
+            }],
+        },
+    )
+    assert over_return.status_code == 409
+    assert client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers,
+    ).json() == []
+
+
+def test_expired_invoice_stock_return_must_be_quarantined_or_discarded(client, admin_headers, monkeypatch):
+    item = _create_inventory_item(
+        client, admin_headers, sku="RET-STOCK-003", name="Expiry Return Capsule"
+    )
+    receipt = client.post(
+        "/api/inventory/receipts", headers=admin_headers,
+        json={
+            "supplier": "Expiry Return Supplier", "paid": False,
+            "items": [{
+                "inventory_item_id": item["id"], "batch_number": "RET-EXPIRY",
+                "expiry_date": "2027-06-30", "quantity": "2.000", "unit_cost": "2.00",
+            }],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": item["name"], "quantity": "1.000",
+                "unit_price": "5.00", "inventory_item_id": item["id"],
+            }],
+            "idempotency_key": "return-invoice-003",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    invoice_item = detail["items"][0]
+    allocation = invoice_item["stock_allocations"][0]
+    monkeypatch.setattr(main_module, "clinic_today", lambda: date(2028, 1, 1))
+
+    blocked = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers,
+        json={
+            "reason": "Expired unit returned",
+            "idempotency_key": "stock-return-expired-restock",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"], "batch_id": allocation["batch_id"],
+                "quantity": "1.000", "disposition": "restock",
+            }],
+        },
+    )
+    assert blocked.status_code == 422, blocked.text
+
+    quarantined = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/stock-returns",
+        headers=admin_headers,
+        json={
+            "reason": "Expired unit returned",
+            "idempotency_key": "stock-return-expired-hold",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"], "batch_id": allocation["batch_id"],
+                "quantity": "1.000", "disposition": "quarantine",
+            }],
+        },
+    )
+    assert quarantined.status_code == 200, quarantined.text
+    assert quarantined.json()["lines"][0]["disposition"] == "quarantine"
+    batches = client.get(
+        f"/api/inventory/batches?item_id={item['id']}&include_depleted=true",
+        headers=admin_headers,
+    ).json()
+    assert batches[0]["remaining_quantity"] == "1.000"
+    movements = client.get(
+        f"/api/inventory/movements?item_id={item['id']}", headers=admin_headers
+    ).json()
+    assert not any(row["source_type"] == "invoice_return" for row in movements)
+
+
+def test_unpaid_invoice_void_requires_full_stock_accounting_and_blocks_future_payments(client, admin_headers):
+    item = _create_inventory_item(
+        client, admin_headers, sku="RET-STOCK-004", name="Voidable Stock Capsule"
+    )
+    receipt = client.post(
+        "/api/inventory/receipts", headers=admin_headers,
+        json={
+            "supplier": "Void Supplier", "paid": False,
+            "items": [{
+                "inventory_item_id": item["id"], "batch_number": "VOID-BATCH",
+                "expiry_date": "2027-12-31", "quantity": "4.000", "unit_cost": "2.00",
+            }],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": item["name"], "quantity": "2.000",
+                "unit_price": "5.00", "inventory_item_id": item["id"],
+            }],
+            "idempotency_key": "return-invoice-004",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    invoice_item = detail["items"][0]
+    allocation = invoice_item["stock_allocations"][0]
+    return_url = f"/api/finance/invoices/{invoice.json()['id']}/stock-returns"
+
+    partial_void = client.post(
+        return_url, headers=admin_headers,
+        json={
+            "action": "void", "reason": "Cancel before handover",
+            "idempotency_key": "stock-void-partial-0001",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"], "batch_id": allocation["batch_id"],
+                "quantity": "1.000", "disposition": "restock",
+            }],
+        },
+    )
+    assert partial_void.status_code == 409
+
+    voided = client.post(
+        return_url, headers=admin_headers,
+        json={
+            "action": "void", "reason": "Cancel before handover",
+            "idempotency_key": "stock-void-full-0001",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"], "batch_id": allocation["batch_id"],
+                "quantity": "2.000", "disposition": "restock",
+            }],
+        },
+    )
+    assert voided.status_code == 200, voided.text
+    assert voided.json()["action"] == "void"
+    refreshed = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    ).json()
+    assert refreshed["status"] == "void"
+    assert refreshed["items"][0]["stock_allocations"][0]["returned_quantity"] == "2.000"
+
+    payment = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/payments",
+        headers=admin_headers, json={"amount": "1.00", "method": "cash"},
+    )
+    refund = client.post(
+        f"/api/finance/invoices/{invoice.json()['id']}/refunds",
+        headers=admin_headers, json={"amount": "1.00", "method": "cash"},
+    )
+    assert payment.status_code == 409
+    assert refund.status_code == 409
+    batches = client.get(
+        f"/api/inventory/batches?item_id={item['id']}&include_depleted=true",
+        headers=admin_headers,
+    ).json()
+    assert batches[0]["remaining_quantity"] == "4.000"
+
+
+def test_physical_invoice_return_does_not_automatically_refund_money(client, admin_headers):
+    item = _create_inventory_item(
+        client, admin_headers, sku="RET-STOCK-005", name="Paid Return Capsule"
+    )
+    receipt = client.post(
+        "/api/inventory/receipts", headers=admin_headers,
+        json={
+            "supplier": "Paid Return Supplier", "paid": False,
+            "items": [{
+                "inventory_item_id": item["id"], "batch_number": "PAID-RETURN-BATCH",
+                "expiry_date": "2027-12-31", "quantity": "4.000", "unit_cost": "2.00",
+            }],
+        },
+    )
+    assert receipt.status_code == 200, receipt.text
+    _, visit = _create_inventory_test_visit(client, admin_headers)
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{
+                "description": item["name"], "quantity": "2.000",
+                "unit_price": "5.00", "inventory_item_id": item["id"],
+            }],
+            "idempotency_key": "return-invoice-005",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+    invoice_id = invoice.json()["id"]
+    payment = client.post(
+        f"/api/finance/invoices/{invoice_id}/payments",
+        headers=admin_headers, json={"amount": "10.00", "method": "cash"},
+    )
+    assert payment.status_code == 200, payment.text
+    detail = client.get(f"/api/finance/invoices/{invoice_id}", headers=admin_headers).json()
+    invoice_item = detail["items"][0]
+    allocation = invoice_item["stock_allocations"][0]
+
+    returned = client.post(
+        f"/api/finance/invoices/{invoice_id}/stock-returns",
+        headers=admin_headers,
+        json={
+            "reason": "One unopened unit returned",
+            "idempotency_key": "stock-return-paid-0001",
+            "lines": [{
+                "invoice_item_id": invoice_item["id"], "batch_id": allocation["batch_id"],
+                "quantity": "1.000", "disposition": "restock",
+            }],
+        },
+    )
+    assert returned.status_code == 200, returned.text
+    detail_after = client.get(
+        f"/api/finance/invoices/{invoice_id}", headers=admin_headers
+    ).json()
+    assert detail_after["paid"] == "10.00"
+    assert [row["kind"] for row in detail_after["payments"]] == ["payment"]
+    assert detail_after["items"][0]["stock_allocations"][0]["returned_quantity"] == "1.000"
+
+
+
+
+
+def test_owner_reconciliation_candidates_cover_large_groups_and_paginate(client, admin_headers):
+    session_factory = client.app.state.test_session_factory
+    with session_factory() as db:
+        owners = [
+            Owner(
+                owner_code=f"PAGE-{index:04d}",
+                full_name=f"Pagination Owner {index:04d}",
+                phone="+201099900001",
+                archived=False,
+            )
+            for index in range(3002)
+        ]
+        db.add_all(owners)
+        db.commit()
+        last_owner_id = owners[-1].id
+
+    first_page = client.get(
+        "/api/reconciliation/candidates?entity_type=owner&limit=100&offset=0",
+        headers=admin_headers,
+    )
+    assert first_page.status_code == 200, first_page.text
+    first_payload = first_page.json()
+    assert first_payload["candidate_count"] == 3001
+    assert len(first_payload["candidates"]) == 100
+    assert first_payload["offset"] == 0
+    assert first_payload["limit"] == 100
+    assert first_payload["has_more"] is True
+    assert last_owner_id not in {
+        row_id
+        for candidate in first_payload["candidates"]
+        for row_id in (candidate["first"]["id"], candidate["second"]["id"])
+    }
+
+    last_page = client.get(
+        "/api/reconciliation/candidates?entity_type=owner&limit=100&offset=3000",
+        headers=admin_headers,
+    )
+    assert last_page.status_code == 200, last_page.text
+    last_payload = last_page.json()
+    assert last_payload["candidate_count"] == 3001
+    assert len(last_payload["candidates"]) == 1
+    assert last_payload["offset"] == 3000
+    assert last_payload["has_more"] is False
+    assert last_owner_id in {
+        last_payload["candidates"][0]["first"]["id"],
+        last_payload["candidates"][0]["second"]["id"],
+    }
+
+
+def test_owner_duplicate_review_merge_preserves_pets_and_can_be_reversed(client, admin_headers):
+    source = client.post(
+        "/api/owners", headers=admin_headers,
+        json={"full_name": "Owner Source Record", "phone": "+201055500123", "email": "source@example.test"},
+    ).json()
+    target = client.post(
+        "/api/owners", headers=admin_headers,
+        json={"full_name": "Owner Surviving Record", "phone": "01055500123", "email": "target@example.test"},
+    ).json()
+    pet = client.post(
+        f"/api/owners/{source['id']}/pets", headers=admin_headers,
+        json={"name": "Milo", "species": "Cat"},
+    ).json()
+    visit = client.post(
+        f"/api/pets/{pet['id']}/visits", headers=admin_headers,
+        json={"chief_complaint": "Preserve clinical history during owner reconciliation"},
+    ).json()
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{"description": "Consultation", "quantity": "1.000", "unit_price": "100.00"}],
+            "idempotency_key": "owner-merge-invoice-001",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+
+    candidates = client.get(
+        "/api/reconciliation/candidates?entity_type=owner",
+        headers=admin_headers,
+    )
+    assert candidates.status_code == 200, candidates.text
+    matching = [
+        row for row in candidates.json()["candidates"]
+        if {row["first"]["id"], row["second"]["id"]} == {source["id"], target["id"]}
+    ]
+    assert len(matching) == 1
+    assert "same_normalised_phone" in matching[0]["reasons"]
+    assert matching[0]["automatic_merge"] is False
+
+    preview = client.get(
+        f"/api/reconciliation/owner/{source['id']}/preview?target_id={target['id']}",
+        headers=admin_headers,
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["movable_records"]["pets.owner_id"] == 1
+
+    merge_body = {
+        "target_id": target["id"],
+        "reason": "Duplicate owner account confirmed against clinic records",
+        "idempotency_key": "owner-merge-review-001",
+    }
+    merged = client.post(
+        f"/api/reconciliation/owner/{source['id']}/merge",
+        headers=admin_headers,
+        json=merge_body,
+    )
+    assert merged.status_code == 200, merged.text
+    assert merged.json()["moved_record_counts"]["pets.owner_id"] == 1
+    assert merged.json()["reversed"] is False
+
+    replay = client.post(
+        f"/api/reconciliation/owner/{source['id']}/merge",
+        headers=admin_headers,
+        json=merge_body,
+    )
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["duplicate_request"] is True
+    assert replay.json()["id"] == merged.json()["id"]
+
+    pet_after_merge = client.get(f"/api/pets/{pet['id']}", headers=admin_headers)
+    assert pet_after_merge.status_code == 200, pet_after_merge.text
+    assert pet_after_merge.json()["pet"]["owner_id"] == target["id"]
+    target_detail = client.get(f"/api/owners/{target['id']}", headers=admin_headers)
+    assert target_detail.status_code == 200, target_detail.text
+    assert [row["id"] for row in target_detail.json()["pets"]] == [pet["id"]]
+    assert client.get(f"/api/owners/{source['id']}", headers=admin_headers).status_code == 404
+    invoice_detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    )
+    assert invoice_detail.status_code == 200, invoice_detail.text
+    assert invoice_detail.json()["owner_id"] == source["id"]
+    assert invoice_detail.json()["pet_id"] == pet["id"]
+
+    reversed_result = client.post(
+        f"/api/reconciliation/merges/{merged.json()['id']}/reverse",
+        headers=admin_headers,
+        json={
+            "reason": "The clinic confirmed these were separate owner records",
+            "idempotency_key": "owner-merge-reverse-001",
+        },
+    )
+    assert reversed_result.status_code == 200, reversed_result.text
+    assert reversed_result.json()["reversed"] is True
+
+    pet_after_reversal = client.get(f"/api/pets/{pet['id']}", headers=admin_headers)
+    assert pet_after_reversal.status_code == 200, pet_after_reversal.text
+    assert pet_after_reversal.json()["pet"]["owner_id"] == source["id"]
+    assert client.get(f"/api/owners/{source['id']}", headers=admin_headers).status_code == 200
+    history = client.get(
+        f"/api/pets/{pet['id']}/visits", headers=admin_headers
+    )
+    assert history.status_code == 200
+    assert [row["id"] for row in history.json()] == [visit["id"]]
+
+
+def test_pet_duplicate_review_merge_moves_visits_and_reversal_restores_them(client, admin_headers):
+    owner = client.post(
+        "/api/owners", headers=admin_headers,
+        json={"full_name": "Pet Reconciliation Owner", "phone": "+201055500234"},
+    ).json()
+    source = client.post(
+        f"/api/owners/{owner['id']}/pets", headers=admin_headers,
+        json={"name": "Milo", "species": "Cat", "date_of_birth": "2024-01-01"},
+    ).json()
+    target = client.post(
+        f"/api/owners/{owner['id']}/pets", headers=admin_headers,
+        json={"name": "  MILO  ", "species": "cat", "date_of_birth": "2024-01-01"},
+    ).json()
+    assert client.put(
+        f"/api/pets/{source['id']}/medical-history",
+        headers=admin_headers,
+        json={"allergies": ["Preserve this history"], "notes": "Source snapshot remains available"},
+    ).status_code == 200
+    visit = client.post(
+        f"/api/pets/{source['id']}/visits", headers=admin_headers,
+        json={"chief_complaint": "Preserve visit through pet reconciliation"},
+    ).json()
+
+    candidates = client.get(
+        "/api/reconciliation/candidates?entity_type=pet",
+        headers=admin_headers,
+    )
+    assert candidates.status_code == 200, candidates.text
+    matching = [
+        row for row in candidates.json()["candidates"]
+        if {row["first"]["id"], row["second"]["id"]} == {source["id"], target["id"]}
+    ]
+    assert len(matching) == 1
+    assert "same_owner_name_species_and_birth_date" in matching[0]["reasons"]
+    assert matching[0]["automatic_merge"] is False
+
+    preview = client.get(
+        f"/api/reconciliation/pet/{source['id']}/preview?target_id={target['id']}",
+        headers=admin_headers,
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["movable_records"]["visits.pet_id"] == 1
+
+    merged = client.post(
+        f"/api/reconciliation/pet/{source['id']}/merge",
+        headers=admin_headers,
+        json={
+            "target_id": target["id"],
+            "reason": "Duplicate patient record confirmed",
+            "idempotency_key": "pet-merge-review-001",
+        },
+    )
+    assert merged.status_code == 200, merged.text
+    visits_after_merge = client.get(
+        f"/api/pets/{target['id']}/visits", headers=admin_headers
+    )
+    assert visits_after_merge.status_code == 200, visits_after_merge.text
+    assert [row["id"] for row in visits_after_merge.json()] == [visit["id"]]
+    merge_detail = client.get(
+        f"/api/reconciliation/merges/{merged.json()['id']}", headers=admin_headers
+    )
+    assert merge_detail.status_code == 200, merge_detail.text
+    assert merge_detail.json()["source_medical_history"]["allergies"] == ["Preserve this history"]
+    assert client.get(
+        f"/api/pets/{source['id']}", headers=admin_headers
+    ).status_code == 404
+
+    reversed_result = client.post(
+        f"/api/reconciliation/merges/{merged.json()['id']}/reverse",
+        headers=admin_headers,
+        json={
+            "reason": "The records represent different animals",
+            "idempotency_key": "pet-merge-reverse-001",
+        },
+    )
+    assert reversed_result.status_code == 200, reversed_result.text
+    visits_after_reversal = client.get(
+        f"/api/pets/{source['id']}/visits", headers=admin_headers
+    )
+    assert visits_after_reversal.status_code == 200, visits_after_reversal.text
+    assert [row["id"] for row in visits_after_reversal.json()] == [visit["id"]]
+    source_detail = client.get(f"/api/pets/{source['id']}", headers=admin_headers)
+    assert source_detail.status_code == 200, source_detail.text
+    assert source_detail.json()["pet"]["medical_history"]["allergies"] == ["Preserve this history"]
+
+
+def test_pet_merge_rejects_different_owners(client, admin_headers):
+    first_owner = client.post(
+        "/api/owners", headers=admin_headers,
+        json={"full_name": "First Pet Owner", "phone": "+201055500345"},
+    ).json()
+    second_owner = client.post(
+        "/api/owners", headers=admin_headers,
+        json={"full_name": "Second Pet Owner", "phone": "+201055500456"},
+    ).json()
+    source = client.post(
+        f"/api/owners/{first_owner['id']}/pets", headers=admin_headers,
+        json={"name": "Cross Owner Pet", "species": "Dog"},
+    ).json()
+    target = client.post(
+        f"/api/owners/{second_owner['id']}/pets", headers=admin_headers,
+        json={"name": "Cross Owner Pet", "species": "Dog"},
+    ).json()
+
+    rejected = client.post(
+        f"/api/reconciliation/pet/{source['id']}/merge",
+        headers=admin_headers,
+        json={
+            "target_id": target["id"],
+            "reason": "This must not cross owners",
+            "idempotency_key": "pet-cross-owner-merge",
+        },
+    )
+    assert rejected.status_code == 409

@@ -50,7 +50,9 @@ $RequiredPayload = @(
     'scripts\first-run-local-server.ps1',
     'scripts\install-api-task.ps1',
     'scripts\run-api-service.ps1',
-    'scripts\join-clinic.ps1'
+    'scripts\join-clinic.ps1',
+    'scripts\discover-and-join-clinic.ps1',
+    'apps\server\app\discovery.py'
 )
 foreach ($RelativePath in $RequiredPayload) {
     $PayloadFile = Join-Path $ServerPackage $RelativePath

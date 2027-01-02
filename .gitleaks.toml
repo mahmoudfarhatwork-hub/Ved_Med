@@ -1,0 +1,22 @@
+title = "Vet med secret scanning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Exact non-secret architecture phrase and deterministic invoice idempotency test fixtures; not credentials"
+regexTarget = "match"
+regexes = [
+  '''parent/child''',
+  '''invoice-stock-idempotency-001''',
+  '''invoice-stock-shortage-001''',
+  '''stock-(?:return|void)-[a-z0-9-]+''',
+]
+
+[[allowlists]]
+description = "Deterministic non-secret stock return idempotency keys used only in API test fixtures"
+regexTarget = "line"
+paths = ['''apps/server/tests/test_api\.py''']
+regexes = [
+  '''idempotency_key.*stock-(?:return|void)-[a-z0-9-]+''',
+]

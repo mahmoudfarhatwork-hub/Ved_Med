@@ -61,13 +61,12 @@ def main() -> int:
 
     sys.path.insert(0, str(server_dir))
 
-    # Initialize the data paths before Alembic imports app.config. Otherwise
-    # the bootstrap-token path is cached from the runner's default directory.
+    # Initialize the data path before Alembic imports app.config so the
+    # integration test uses an isolated server-data directory.
     bootstrap_data_root = Path(tempfile.mkdtemp(prefix="vetmed-shared-clinic-data-"))
     server_data_dir = bootstrap_data_root / "server-data"
     server_data_dir.mkdir(parents=True, exist_ok=True)
     os.environ["VETMED_DATA_DIR"] = str(server_data_dir)
-    os.environ["VETMED_BOOTSTRAP_TOKEN_FILE"] = str(server_data_dir / "bootstrap.token")
 
     from alembic import command
     from alembic.config import Config
@@ -90,15 +89,15 @@ def main() -> int:
 
         password = "Long-Shared-Clinic-Password-2026!"
         with TestClient(app, base_url="http://127.0.0.1") as client:
-            bootstrap_token_file = server_data_dir / "bootstrap.token"
-            bootstrap_token = bootstrap_token_file.read_text(encoding="utf-8").strip()
-            assert len(bootstrap_token) >= 32, "The isolated bootstrap token was not generated securely"
             bootstrap = client.post(
                 "/api/bootstrap",
                 json={
-                    "token": bootstrap_token,
                     "username": "shared-admin",
                     "full_name": "Shared Clinic Administrator",
+                    "email": "shared-admin@example.invalid",
+                    "phone": "+201000000902",
+                    "job_title": "Clinic Administrator",
+                    "department": "Testing",
                     "password": password,
                 },
             )

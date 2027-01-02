@@ -25,5 +25,8 @@ if ($adapter.Status -ne 'Up') { throw "Clinic LAN adapter '$InterfaceAlias' is n
 Get-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -ErrorAction SilentlyContinue |
     Remove-NetFirewallRule -ErrorAction SilentlyContinue
 New-NetFirewallRule -DisplayName 'Vet med API LAN HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 -Profile Private -InterfaceAlias $InterfaceAlias -RemoteAddress LocalSubnet | Out-Null
-Write-Host "Allowed TCP/8765 only from the local subnet on Private adapter '$InterfaceAlias'." -ForegroundColor Green
+Get-NetFirewallRule -DisplayName 'Vet med clinic discovery' -ErrorAction SilentlyContinue |
+    Remove-NetFirewallRule -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'Vet med clinic discovery' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 8766 -Profile Private -InterfaceAlias $InterfaceAlias -RemoteAddress LocalSubnet | Out-Null
+Write-Host "Allowed TCP/8765 and UDP/8766 only from the local subnet on Private adapter '$InterfaceAlias'." -ForegroundColor Green
 Write-Host 'PostgreSQL remains loopback-only. Never port-forward TCP/8765 or the PostgreSQL port to the Internet.'

@@ -6,6 +6,10 @@ export type User = {
   id: number;
   username: string;
   full_name: string;
+  email?: string | null;
+  phone?: string | null;
+  job_title?: string | null;
+  department?: string | null;
   is_admin: boolean;
   is_primary_admin: boolean;
   must_change_password: boolean;
@@ -210,11 +214,42 @@ export type PetMedicalReport = {
 };
 
 
+export type InvoiceStockReturnLine = {
+  id: number;
+  invoice_item_id: number;
+  inventory_item_id: number;
+  inventory_name: string;
+  batch_id: number;
+  batch_number: string;
+  quantity: string;
+  stock_unit: string;
+  disposition: 'restock' | 'quarantine' | 'discard';
+};
+export type InvoiceStockReturn = {
+  id: number;
+  return_code: string;
+  invoice_id: number;
+  action: 'return' | 'void';
+  reason: string;
+  created_at: string;
+  duplicate_request: boolean;
+  lines: InvoiceStockReturnLine[];
+};
+
 export type InvoiceDetail = Invoice & {
   clinic_name: string; clinic_phone: string; clinic_email?: string | null;
   clinic_address?: string | null; clinic_license_number?: string | null;
   owner_phone: string; pet_id: number; pet_species: string; visit_id: number;
-  items: Array<{id:number;description:string;quantity:string;unit_price:string;line_total:string;inventory_item_id?:number|null;inventory_sku?:string|null;inventory_name?:string|null;inventory_unit_label?:string|null;base_units_per_sale_unit?:string|null}>;
+  items: Array<{
+    id:number; description:string; quantity:string; unit_price:string; line_total:string;
+    inventory_item_id?:number|null; inventory_sku?:string|null; inventory_name?:string|null;
+    inventory_unit_label?:string|null; base_units_per_sale_unit?:string|null;
+    stock_allocations: Array<{
+      movement_id:number; batch_id:number; batch_number:string; quantity:string;
+      returned_quantity:string; returnable_quantity:string; movement_code:string;
+    }>;
+  }>;
+  stock_returns: InvoiceStockReturn[];
   payments: Array<{id:number;amount:string;method:string;reference?:string|null;kind:'payment'|'refund';paid_at:string;created_by:number}>;
 };
 
@@ -232,4 +267,68 @@ export type PatientTimelineItem = {
   title: string;
   code?: string;
   status?: string;
+};
+
+
+export type ReconciliationEntityType = 'owner' | 'pet';
+export type ReconciliationRecord = {
+  id: number;
+  owner_code?: string;
+  pet_code?: string;
+  full_name?: string;
+  name?: string;
+  phone?: string | null;
+  email?: string | null;
+  species?: string;
+  date_of_birth?: string | null;
+  microchip_id?: string | null;
+  owner_id?: number;
+};
+export type ReconciliationCandidate = {
+  first: ReconciliationRecord;
+  second: ReconciliationRecord;
+  reasons: string[];
+  automatic_merge: false;
+  requires_same_owner?: boolean;
+};
+export type ReconciliationCandidates = {
+  entity_type: ReconciliationEntityType;
+  candidate_count: number;
+  candidates: ReconciliationCandidate[];
+  offset: number;
+  limit: number;
+  has_more: boolean;
+};
+export type EntityMergePreview = {
+  entity_type: ReconciliationEntityType;
+  source: ReconciliationRecord;
+  target: ReconciliationRecord;
+  movable_records: Record<string, number>;
+  invoices_retained_on_source?: number;
+  warnings: string[];
+  automatic_merge: false;
+};
+export type EntityMergeSummary = {
+  id: number;
+  entity_type: ReconciliationEntityType;
+  source_id: number;
+  target_id: number;
+  reason: string;
+  created_at: string;
+  created_by: number;
+  reversed: boolean;
+  reversal: {reason:string;created_at:string;reversed_by:number} | null;
+  moved_record_count: number;
+  moved_record_counts: Record<string, number>;
+  duplicate_request: boolean;
+};
+export type EntityMergeDetail = EntityMergeSummary & {
+  source_snapshot: Record<string, unknown>;
+  source_medical_history?: Record<string, unknown>;
+  moves: Array<{
+    table_key: string;
+    record_id: number;
+    source_entity_id: number;
+    target_entity_id: number;
+  }>;
 };

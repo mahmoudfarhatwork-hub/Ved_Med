@@ -2,3 +2,4 @@
 # Test and development only; do not install on the production clinic server.
 pytest>=8,<10
 httpx2==2.18.1  # Starlette TestClient's supported transport; pinned for repeatable CI.
+pytest-cov>=6,<8  # Backend branch coverage reporting in CI.

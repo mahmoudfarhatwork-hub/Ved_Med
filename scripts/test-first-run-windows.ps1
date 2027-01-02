@@ -474,14 +474,10 @@ if ($setup.ExitCode -ne 0) {
 }
 
 $bootstrapTokenFile = Join-Path $ProgramDataRoot 'data\bootstrap.token'
-if (!(Test-Path -LiteralPath $bootstrapTokenFile -PathType Leaf)) {
-    throw 'Fresh Local V1 first-run did not create the one-time administrator bootstrap token.'
+if (Test-Path -LiteralPath $bootstrapTokenFile -PathType Leaf) {
+    throw 'Fresh Local V1 first-run must not create or retain a bootstrap activation token.'
 }
-$bootstrapTokenHelper = Join-Path $ProgramDataRoot 'scripts\show-bootstrap-token.ps1'
-if (!(Test-Path -LiteralPath $bootstrapTokenHelper -PathType Leaf)) {
-    throw 'Fresh Local V1 first-run did not install the administrator bootstrap-token display helper.'
-}
-Write-Host '[PASS] Fresh host setup created the one-time administrator token and installed its local-only display helper.' -ForegroundColor Green
+Write-Host '[PASS] Fresh host setup completed without a bootstrap token; first-admin creation is loopback-only in the desktop app.' -ForegroundColor Green
 
 $clinicCaPath = Join-Path $ServerRoot 'certs\vetmed-root-ca.cer'
 if (!(Test-Path -LiteralPath $clinicCaPath -PathType Leaf)) {

@@ -11,7 +11,7 @@ function emptyInvoiceDraft():InvoiceDraft {
   return {visit_id:'',items:[{id:'item-1',description:'كشف / خدمة',quantity:'1',unit_price:''}],discount:'0',idempotency_key:crypto.randomUUID()};
 }
 
-export default function FinancePage({ canCreate, canPay, canRefund, canPrint, canCreateExpense, canSetOpeningBalance, canViewInventory, clinicProfile }: {canCreate:boolean; canPay:boolean; canRefund:boolean; canPrint:boolean; canCreateExpense:boolean; canSetOpeningBalance:boolean; canViewInventory:boolean; clinicProfile:ClinicProfile}) {
+export default function FinancePage({ canCreate, canPay, canRefund, canPrint, canCreateExpense, canSetOpeningBalance, canViewInventory, canManageInventory, clinicProfile }: {canCreate:boolean; canPay:boolean; canRefund:boolean; canPrint:boolean; canCreateExpense:boolean; canSetOpeningBalance:boolean; canViewInventory:boolean; canManageInventory:boolean; clinicProfile:ClinicProfile}) {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [cashbook, setCashbook] = useState<CashbookSnapshot | null>(null);
   const [cashbookLoading, setCashbookLoading] = useState(true);
@@ -21,6 +21,11 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
   const [openingDraft, setOpeningDraft] = useState({amount:'',direction:'income' as 'income'|'expense'});
   const [selected, setSelected] = useState<Invoice | null>(null);
   const [details, setDetails] = useState<InvoiceDetail | null>(null);
+  const [stockReturnOpen, setStockReturnOpen] = useState(false);
+  const [stockReturnAction, setStockReturnAction] = useState<'return'|'void'>('return');
+  const [stockReturnReason, setStockReturnReason] = useState('');
+  const [stockReturnKey, setStockReturnKey] = useState('');
+  const [stockReturnDraft, setStockReturnDraft] = useState<Record<string,{quantity:string;disposition:'restock'|'quarantine'|'discard'}>>({});
   const [entryMode, setEntryMode] = useState<EntryMode>(null);
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('cash');
@@ -38,16 +43,17 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   useEffect(() => {
-    if (!creating && !details && !(selected && entryMode)) return;
+    if (!creating && !details && !(selected && entryMode) && !stockReturnOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || busy) return;
       if (creating) setCreating(false);
+      else if (stockReturnOpen) setStockReturnOpen(false);
       else if (selected && entryMode) { setSelected(null); setEntryMode(null); }
       else setDetails(null);
     };
     window.addEventListener('keydown',handleKeyDown);
     return () => window.removeEventListener('keydown',handleKeyDown);
-  },[creating,details,selected,entryMode,busy]);
+  },[creating,details,selected,entryMode,stockReturnOpen,busy]);
 
   async function load() { setLoading(true); setError(''); try { setInvoices(await api.invoices()); } catch(e) { setError((e as Error).message); } finally { setLoading(false); } }
   async function loadCashbook() { setCashbookLoading(true); try { setCashbook(await api.cashbook()); } catch(e) { setError((e as Error).message); } finally { setCashbookLoading(false); } }
@@ -175,13 +181,87 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
   }
 
   const moneyLabel = (v: string|number, _legacyCurrency?: string) => `${Number(v).toLocaleString('en-US',{maximumFractionDigits:2})} ج.م.`;
-  const statusLabel = (s:string) => s==='paid'?'مدفوعة':s==='partial'?'مدفوعة جزئيًا':s==='refunded'?'مستردة':'غير مدفوعة';
+  const statusLabel = (s:string) => s==='void'?'ملغاة':s==='paid'?'مدفوعة':s==='partial'?'مدفوعة جزئيًا':s==='refunded'?'مستردة':'غير مدفوعة';
   async function openDetails(invoice:Invoice) {
     setError(''); setMessage('');
     setDetailLoading(true);
     try { setDetails(await api.invoiceDetail(invoice.id)); }
     catch(e) { setError((e as Error).message); }
     finally { setDetailLoading(false); }
+  }
+
+  function openStockReturn(action:'return'|'void') {
+    if (!details || !canRefund || !canManageInventory) return;
+    const draft:Record<string,{quantity:string;disposition:'restock'|'quarantine'|'discard'}> = {};
+    for (const item of details.items) {
+      for (const allocation of item.stock_allocations || []) {
+        draft[`${item.id}:${allocation.batch_id}`] = {
+          quantity: action === 'void' ? allocation.returnable_quantity : '',
+          disposition: 'restock',
+        };
+      }
+    }
+    setStockReturnAction(action);
+    setStockReturnReason('');
+    setStockReturnKey(crypto.randomUUID());
+    setStockReturnDraft(draft);
+    setStockReturnOpen(true);
+    setError('');
+  }
+
+  function updateStockReturnDraft(
+    itemId:number,
+    batchId:number,
+    patch:Partial<{quantity:string;disposition:'restock'|'quarantine'|'discard'}>
+  ) {
+    const key = `${itemId}:${batchId}`;
+    setStockReturnDraft(current => ({
+      ...current,
+      [key]: {...(current[key] || {quantity:'',disposition:'restock'}),...patch},
+    }));
+  }
+
+  async function submitStockReturn(event:FormEvent) {
+    event.preventDefault();
+    if (!details || !canRefund || !canManageInventory || !stockReturnKey) return;
+    const lines = details.items.flatMap(item => (item.stock_allocations || []).flatMap(allocation => {
+      const draft = stockReturnDraft[`${item.id}:${allocation.batch_id}`];
+      const quantity = Number(draft?.quantity || 0);
+      if (!Number.isFinite(quantity) || quantity <= 0) return [];
+      return [{
+        invoice_item_id:item.id,
+        batch_id:allocation.batch_id,
+        quantity:quantity.toFixed(3),
+        disposition:draft.disposition,
+      }];
+    }));
+    if (stockReturnAction === 'return' && !lines.length) {
+      setError('حدد كمية واحدة على الأقل للمرتجع.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await api.createInvoiceStockReturn(details.id,{
+        action:stockReturnAction,
+        reason:stockReturnReason.trim(),
+        idempotency_key:stockReturnKey,
+        lines,
+      });
+      const updated = await api.invoiceDetail(details.id);
+      setDetails(updated);
+      setStockReturnOpen(false);
+      setStockReturnReason('');
+      setMessage(stockReturnAction === 'void'
+        ? 'تم إلغاء الفاتورة وتسجيل تسوية المخزون.'
+        : 'تم تسجيل المرتجع المادي وتحديث كميات المخزون. لم يتم رد الأموال تلقائيًا.');
+      await refreshFinancialData();
+    } catch(e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function printDetails() {
@@ -228,9 +308,10 @@ export default function FinancePage({ canCreate, canPay, canRefund, canPrint, ca
     </section>
     <div className="stats-grid finance-stats"><div className="stat-card"><span>إجمالي الفواتير</span><strong>{moneyLabel(total)}</strong><small>{invoices.length} فاتورة</small></div><div className="stat-card"><span>المبالغ المحصلة</span><strong className="online-text">{moneyLabel(paid)}</strong><small>صافي المقبوضات بعد الاسترداد</small></div><div className="stat-card"><span>المبالغ المستحقة</span><strong>{moneyLabel(outstanding)}</strong><small>المتبقي على العملاء</small></div></div>
     <section className="panel"><div className="panel-heading"><div><h2>الفواتير والمدفوعات</h2><p className="muted">هذه البيانات لا تظهر إلا لمن يملك صلاحية finance.view.</p></div><div className="heading-actions">{canCreate && <button type="button" className="primary" onClick={()=>setCreating(true)} disabled={busy}>＋ إنشاء فاتورة</button>}<button type="button" className="secondary" onClick={() => void load()} disabled={loading}>{loading ? "جارٍ التحديث…" : "تحديث ↻"}</button></div></div>
-      {loading ? <div className="timeline-loading"><span className="loading-spinner"/> جاري تحميل الفواتير…</div> : invoices.length===0 ? <div className="empty-state compact"><div className="empty-icon">🧾</div><p>لا توجد فواتير مسجلة حتى الآن.</p>{canCreate && <button type="button" className="secondary" onClick={()=>setCreating(true)}>إنشاء أول فاتورة</button>}</div> : <div className="table-wrap"><table><thead><tr><th>رقم الفاتورة</th><th>المالك / الحيوان</th><th>الإجمالي</th><th>المدفوع</th><th>المتبقي</th><th>الحالة</th><th>الإجراء</th></tr></thead><tbody>{invoices.map(i=><tr key={i.id}><td><span className="code-pill">{i.invoice_code}</span><small className="block-sub">{i.visit_code}</small></td><td>{i.owner_name} / {i.pet_name}</td><td>{moneyLabel(i.total,i.currency)}</td><td>{moneyLabel(i.paid,i.currency)}</td><td>{moneyLabel(i.outstanding,i.currency)}</td><td><span className={i.status==='paid'?'active-pill':'status-pill'}>{statusLabel(i.status)}</span></td><td><div className="table-actions"><button type="button" className="text-button" disabled={detailLoading || busy} onClick={() => void openDetails(i)}>{detailLoading ? "جارٍ التحميل…" : "تفاصيل"}</button>{canPay && Number(i.outstanding)>0 && <button type="button" className="text-button" disabled={busy} onClick={()=>{setSelected(i);setEntryMode('payment');setAmount(i.outstanding);}}>دفعة</button>}{canRefund && Number(i.paid)>0 && <button type="button" className="text-button refund-link" disabled={busy} onClick={()=>{setSelected(i);setEntryMode('refund');setAmount(i.paid);}}>استرداد</button>}</div></td></tr>)}</tbody></table></div>}
+      {loading ? <div className="timeline-loading"><span className="loading-spinner"/> جاري تحميل الفواتير…</div> : invoices.length===0 ? <div className="empty-state compact"><div className="empty-icon">🧾</div><p>لا توجد فواتير مسجلة حتى الآن.</p>{canCreate && <button type="button" className="secondary" onClick={()=>setCreating(true)}>إنشاء أول فاتورة</button>}</div> : <div className="table-wrap"><table><thead><tr><th>رقم الفاتورة</th><th>المالك / الحيوان</th><th>الإجمالي</th><th>المدفوع</th><th>المتبقي</th><th>الحالة</th><th>الإجراء</th></tr></thead><tbody>{invoices.map(i=><tr key={i.id}><td><span className="code-pill">{i.invoice_code}</span><small className="block-sub">{i.visit_code}</small></td><td>{i.owner_name} / {i.pet_name}</td><td>{moneyLabel(i.total,i.currency)}</td><td>{moneyLabel(i.paid,i.currency)}</td><td>{moneyLabel(i.outstanding,i.currency)}</td><td><span className={i.status==='paid'?'active-pill':'status-pill'}>{statusLabel(i.status)}</span></td><td><div className="table-actions"><button type="button" className="text-button" disabled={detailLoading || busy} onClick={() => void openDetails(i)}>{detailLoading ? "جارٍ التحميل…" : "تفاصيل"}</button>{canPay && i.status!=='void' && Number(i.outstanding)>0 && <button type="button" className="text-button" disabled={busy} onClick={()=>{setSelected(i);setEntryMode('payment');setAmount(i.outstanding);}}>دفعة</button>}{canRefund && i.status!=='void' && Number(i.paid)>0 && <button type="button" className="text-button refund-link" disabled={busy} onClick={()=>{setSelected(i);setEntryMode('refund');setAmount(i.paid);}}>استرداد</button>}</div></td></tr>)}</tbody></table></div>}
     </section>
-    {details && <div className="modal-backdrop invoice-detail-backdrop"><section className="modal invoice-detail-modal" role="dialog" aria-modal="true" aria-label={`تفاصيل الفاتورة ${details.invoice_code}`}><div className="modal-heading no-print"><h2>تفاصيل الفاتورة — {details.invoice_code}</h2><div className="heading-actions">{canPrint && <button type="button" className="primary" onClick={() => void printDetails()}>طباعة الإيصال / PDF</button>}<button type="button" onClick={()=>setDetails(null)}>×</button></div></div><div className="invoice-print-area" dir="rtl"><div className="invoice-print-brand"><strong>{details.clinic_name}</strong><span>فاتورة / إيصال مالي</span></div><div className="invoice-clinic-contact">{details.clinic_phone && <span>الهاتف: {details.clinic_phone}</span>}{details.clinic_email && <span>البريد: {details.clinic_email}</span>}{details.clinic_address && <span>العنوان: {details.clinic_address}</span>}{details.clinic_license_number && <span>الترخيص: {details.clinic_license_number}</span>}</div><div className="invoice-print-meta"><div><b>رقم الفاتورة</b><span>{details.invoice_code}</span></div><div><b>تاريخ الإصدار</b><span>{new Date(details.created_at).toLocaleString('ar-EG')}</span></div><div><b>رقم الزيارة</b><span>{details.visit_code}</span></div></div><div className="invoice-customer"><h3>بيانات العميل والحيوان</h3><p>المالك: <b>{details.owner_name}</b> · الهاتف: <b dir="ltr">{details.owner_phone}</b></p><p>الحيوان: <b>{details.pet_name}</b> · النوع: <b>{details.pet_species}</b></p></div><h3 className="invoice-section-title">بنود الفاتورة</h3><table className="invoice-detail-table"><thead><tr><th>الوصف</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th></tr></thead><tbody>{details.items.map(item=><tr key={item.id}><td>{item.description}{item.inventory_name && <small className="block-sub">صنف المخزون: {item.inventory_name}{item.inventory_unit_label ? ` · وحدة البيع: ${item.inventory_unit_label}` : ''}</small>}</td><td>{item.quantity}{item.inventory_unit_label ? ` ${item.inventory_unit_label}` : ''}</td><td>{moneyLabel(item.unit_price,details.currency)}</td><td>{moneyLabel(item.line_total,details.currency)}</td></tr>)}</tbody></table><div className="invoice-total-box"><p><span>الإجمالي قبل الخصم</span><b>{moneyLabel(details.subtotal,details.currency)}</b></p><p><span>الخصم</span><b>{moneyLabel(details.discount,details.currency)}</b></p><p className="grand-total"><span>الإجمالي النهائي</span><b>{moneyLabel(details.total,details.currency)}</b></p><p><span>صافي المدفوع</span><b>{moneyLabel(details.paid,details.currency)}</b></p><p><span>المتبقي</span><b>{moneyLabel(details.outstanding,details.currency)}</b></p></div><h3 className="invoice-section-title">سجل المدفوعات والاستردادات</h3>{details.payments.length ? <table className="invoice-detail-table"><thead><tr><th>التاريخ</th><th>العملية</th><th>الطريقة</th><th>المبلغ</th><th>المرجع</th></tr></thead><tbody>{details.payments.map(payment=><tr key={payment.id}><td>{new Date(payment.paid_at).toLocaleString('ar-EG')}</td><td>{payment.kind==='refund'?'استرداد':'دفعة'}</td><td>{methodLabel(payment.method)}</td><td>{moneyLabel(payment.amount,details.currency)}</td><td>{payment.reference || '—'}</td></tr>)}</tbody></table> : <p className="muted">لا توجد حركات مالية.</p>}<div className="invoice-print-footer">تم إصدار هذا الإيصال من نظام Vet med · العملة: جنيه مصري (ج.م.)</div></div></section></div>}
+    {details && <div className="modal-backdrop invoice-detail-backdrop"><section className="modal invoice-detail-modal" role="dialog" aria-modal="true" aria-label={`تفاصيل الفاتورة ${details.invoice_code}`}><div className="modal-heading no-print"><h2>تفاصيل الفاتورة — {details.invoice_code}</h2><div className="heading-actions">{canRefund && canManageInventory && details.status!=='void' && details.items.some(item => (item.stock_allocations || []).some(a => Number(a.returnable_quantity)>0)) && <button type="button" className="secondary" onClick={()=>openStockReturn('return')} disabled={busy}>تسجيل مرتجع مخزون</button>}{canRefund && canManageInventory && details.status==='unpaid' && Number(details.paid)===0 && details.payments.length===0 && <button type="button" className="refund-link" onClick={()=>openStockReturn('void')} disabled={busy}>إلغاء الفاتورة</button>}{canPrint && <button type="button" className="primary" onClick={() => void printDetails()}>طباعة الإيصال / PDF</button>}<button type="button" onClick={()=>setDetails(null)}>×</button></div></div><div className="invoice-print-area" dir="rtl"><div className="invoice-print-brand"><strong>{details.clinic_name}</strong><span>فاتورة / إيصال مالي</span></div><div className="invoice-clinic-contact">{details.clinic_phone && <span>الهاتف: {details.clinic_phone}</span>}{details.clinic_email && <span>البريد: {details.clinic_email}</span>}{details.clinic_address && <span>العنوان: {details.clinic_address}</span>}{details.clinic_license_number && <span>الترخيص: {details.clinic_license_number}</span>}</div><div className="invoice-print-meta"><div><b>رقم الفاتورة</b><span>{details.invoice_code}</span></div><div><b>تاريخ الإصدار</b><span>{new Date(details.created_at).toLocaleString('ar-EG')}</span></div><div><b>رقم الزيارة</b><span>{details.visit_code}</span></div></div><div className="invoice-customer"><h3>بيانات العميل والحيوان</h3><p>المالك: <b>{details.owner_name}</b> · الهاتف: <b dir="ltr">{details.owner_phone}</b></p><p>الحيوان: <b>{details.pet_name}</b> · النوع: <b>{details.pet_species}</b></p></div><h3 className="invoice-section-title">بنود الفاتورة</h3><table className="invoice-detail-table"><thead><tr><th>الوصف</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th></tr></thead><tbody>{details.items.map(item=><tr key={item.id}><td>{item.description}{item.inventory_name && <small className="block-sub">صنف المخزون: {item.inventory_name}{item.inventory_unit_label ? ` · وحدة البيع: ${item.inventory_unit_label}` : ''}</small>}</td><td>{item.quantity}{item.inventory_unit_label ? ` ${item.inventory_unit_label}` : ''}</td><td>{moneyLabel(item.unit_price,details.currency)}</td><td>{moneyLabel(item.line_total,details.currency)}</td></tr>)}</tbody></table><div className="invoice-total-box"><p><span>الإجمالي قبل الخصم</span><b>{moneyLabel(details.subtotal,details.currency)}</b></p><p><span>الخصم</span><b>{moneyLabel(details.discount,details.currency)}</b></p><p className="grand-total"><span>الإجمالي النهائي</span><b>{moneyLabel(details.total,details.currency)}</b></p><p><span>صافي المدفوع</span><b>{moneyLabel(details.paid,details.currency)}</b></p><p><span>المتبقي</span><b>{moneyLabel(details.outstanding,details.currency)}</b></p></div><h3 className="invoice-section-title">سجل المدفوعات والاستردادات</h3>{details.payments.length ? <table className="invoice-detail-table"><thead><tr><th>التاريخ</th><th>العملية</th><th>الطريقة</th><th>المبلغ</th><th>المرجع</th></tr></thead><tbody>{details.payments.map(payment=><tr key={payment.id}><td>{new Date(payment.paid_at).toLocaleString('ar-EG')}</td><td>{payment.kind==='refund'?'استرداد':'دفعة'}</td><td>{methodLabel(payment.method)}</td><td>{moneyLabel(payment.amount,details.currency)}</td><td>{payment.reference || '—'}</td></tr>)}</tbody></table> : <p className="muted">لا توجد حركات مالية.</p>}{details.stock_returns.length>0 && <section className="no-print"><h3 className="invoice-section-title">سجل مرتجعات المخزون والإلغاء</h3><div className="table-wrap"><table className="invoice-detail-table"><thead><tr><th>الرقم</th><th>النوع</th><th>السبب</th><th>الدفعات والكميات</th><th>التاريخ</th></tr></thead><tbody>{details.stock_returns.map(record=><tr key={record.id}><td>{record.return_code}</td><td>{record.action==='void'?'إلغاء':'مرتجع مادي'}</td><td>{record.reason}</td><td>{record.lines.length ? record.lines.map(line=>`${line.inventory_name} · ${line.batch_number}: ${line.quantity} ${line.stock_unit} (${line.disposition==='restock'?'إعادة للمخزون':line.disposition==='quarantine'?'حجر':'إتلاف'})`).join('، ') : 'لا توجد أصناف مخزنية مرتبطة'}</td><td>{new Date(record.created_at).toLocaleString('ar-EG')}</td></tr>)}</tbody></table></div></section>}<div className="invoice-print-footer">تم إصدار هذا الإيصال من نظام Vet med · العملة: جنيه مصري (ج.م.)</div></div></section></div>}
+    {stockReturnOpen && details && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-label={stockReturnAction==='void'?'إلغاء الفاتورة':'تسجيل مرتجع مخزون'}><div className="modal-heading"><h2>{stockReturnAction==='void'?'إلغاء الفاتورة':'تسجيل مرتجع مخزون'} — {details.invoice_code}</h2><button type="button" onClick={()=>setStockReturnOpen(false)} disabled={busy}>×</button></div><p className="muted">{stockReturnAction==='void'?'الإلغاء متاح للفواتير غير المدفوعة فقط. يجب تسوية كل الكميات المصروفة، ويمكن اختيار حجر أو إتلاف بدل إرجاع الصنف للبيع.':'كل كمية تُعاد للدفعة الأصلية فقط. لا يتم رد الأموال تلقائيًا؛ الاسترداد المالي عملية منفصلة.'}</p><form className="form-stack" onSubmit={submitStockReturn}><div className="invoice-draft-items">{details.items.flatMap(item => (item.stock_allocations || []).filter(a=>Number(a.returnable_quantity)>0).map(allocation=>{const key=`${item.id}:${allocation.batch_id}`;const draft=stockReturnDraft[key] || {quantity:'',disposition:'restock' as const};return <div className="invoice-draft-item" key={key}><b>{item.inventory_name || item.description}</b><small className="muted">الدفعة: {allocation.batch_number} · المتاح للمرتجع: {allocation.returnable_quantity} {item.inventory_unit_label || ''}</small><label>الكمية المرتجعة<input type="number" min="0.001" max={allocation.returnable_quantity} step="0.001" required={stockReturnAction==='void'} disabled={stockReturnAction==='void' || busy} value={draft.quantity} onChange={e=>updateStockReturnDraft(item.id,allocation.batch_id,{quantity:e.target.value})}/></label><label>مصير الصنف المرتجع<select value={draft.disposition} disabled={busy} onChange={e=>updateStockReturnDraft(item.id,allocation.batch_id,{disposition:e.target.value as 'restock'|'quarantine'|'discard'})}><option value="restock">إرجاع إلى المخزون القابل للبيع</option><option value="quarantine">حجر / عزل</option><option value="discard">إتلاف / غير صالح</option></select></label></div>}))}{!details.items.some(item=>(item.stock_allocations || []).some(a=>Number(a.returnable_quantity)>0)) && <p className="muted">لا توجد كميات مخزنية متبقية لتسويتها.</p>}</div><label>سبب العملية<textarea required minLength={3} maxLength={500} rows={3} value={stockReturnReason} onChange={e=>setStockReturnReason(e.target.value)} disabled={busy}/></label><button type="submit" className="primary full" disabled={busy || !stockReturnReason.trim() || (stockReturnAction==='return' && !details.items.some(item=>(item.stock_allocations || []).some(a=>Number(stockReturnDraft[`${item.id}:${a.batch_id}`]?.quantity)>0)))}>{busy?'جارٍ التسجيل…':stockReturnAction==='void'?'تأكيد إلغاء الفاتورة':'تأكيد المرتجع'}</button></form></section></div>}
     {selected && entryMode && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-label={entryMode==='payment'?'تسجيل دفعة':'تسجيل استرداد'}><div className="modal-heading"><h2>{entryMode==='payment'?'تسجيل دفعة':'تسجيل استرداد'} — {selected.invoice_code}</h2><button type="button" onClick={()=>{setSelected(null);setEntryMode(null)}}>×</button></div><p className="muted">{entryMode==='payment'?'المتبقي: ':'صافي المدفوع: '}{moneyLabel(entryMode==='payment'?selected.outstanding:selected.paid,selected.currency)}</p><form className="form-stack" onSubmit={recordEntry}><label>المبلغ<input type="number" min="0.01" max={entryMode==='payment'?selected.outstanding:selected.paid} step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)}/></label><label>طريقة العملية<select value={method} onChange={e=>setMethod(e.target.value)}><option value="cash">نقدي</option><option value="card">بطاقة</option><option value="bank_transfer">تحويل بنكي</option><option value="wallet">محفظة إلكترونية</option></select></label><button type="submit" className="primary full" disabled={busy}>{busy?'جارٍ التسجيل…':'تأكيد'}</button></form></section></div>}
     {creating && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-label="إنشاء فاتورة من زيارة"><div className="modal-heading"><h2>إنشاء فاتورة من زيارة</h2><button type="button" onClick={()=>setCreating(false)}>×</button></div><form className="form-stack" onSubmit={createInvoice}><label>رقم الزيارة<input type="number" min="1" required value={newInvoice.visit_id} onChange={e=>setNewInvoice(v=>({...v,visit_id:e.target.value}))}/></label><div className="invoice-draft-heading"><b>بنود الفاتورة</b><button type="button" className="secondary" onClick={addInvoiceItem}>＋ إضافة بند</button></div><div className="invoice-draft-items">{newInvoice.items.map((item,index)=><div className="invoice-draft-item" key={item.id}><div className="invoice-draft-item-heading"><b>البند {index+1}</b>{newInvoice.items.length>1 && <button type="button" className="text-button refund-link" onClick={()=>removeInvoiceItem(item.id)} aria-label={`حذف البند ${index+1}`}>حذف البند ×</button>}</div>{canViewInventory && <label>اختيار صنف من المخزون (اختياري)
         <select value={item.inventory_item_id ? String(item.inventory_item_id) : ''} onChange={e=>selectInventoryItem(item.id,e.target.value)} disabled={inventoryLoading}>

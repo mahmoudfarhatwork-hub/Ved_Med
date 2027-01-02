@@ -1,4 +1,4 @@
-import type { ClinicProfile, Invoice, InvoiceDetail, Owner, Pet, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryUnitConversion, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement } from './types';
+import type { ClinicProfile, EntityMergeDetail, EntityMergePreview, EntityMergeSummary, Invoice, InvoiceDetail, InvoiceStockReturn, Owner, Pet, ReconciliationCandidates, ReconciliationEntityType, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryUnitConversion, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement } from './types';
 
 const TOKEN_KEY = 'vetmed.access_token';
 const DEVICE_KEY = 'vetmed.device_id';
@@ -40,7 +40,11 @@ function resolveApiBase(value: string): string {
   return parsed.origin;
 }
 
-export const apiBase = resolveApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
+export let apiBase = resolveApiBase(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765');
+
+export function configureApiBase(value: string) {
+  apiBase = resolveApiBase(value);
+}
 
 function apiUrl(path: string): string {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\\\')) {
@@ -94,7 +98,8 @@ export const api = {
   health: () => request<{status: string; service: string; version: string}>('/health/ready'),
   login: (username: string, password: string) => request<{access_token: string; user: User}>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password, device_id: deviceId() }) }),
   changePassword: (body:{current_password:string;new_password:string}) => request<User>('/api/auth/change-password',{method:'POST',body:JSON.stringify(body)}),
-  bootstrap: (body: {token:string; username:string; full_name:string; password:string}) => request<User>('/api/bootstrap', { method: 'POST', body: JSON.stringify(body) }),
+  bootstrapStatus: () => request<{available:boolean}>('/api/bootstrap/status'),
+  bootstrap: (body: {username:string; full_name:string; email:string; phone:string; job_title:string; department?:string; password:string}) => request<User>('/api/bootstrap', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => request<{ok: boolean}>('/api/auth/logout', { method: 'POST' }),
   me: () => request<User>('/api/auth/me'),
   publicClinic: () => request<Pick<ClinicProfile, 'name' | 'phone' | 'currency' | 'currency_locked' | 'local_first'>>('/api/public/clinic'),
@@ -108,7 +113,7 @@ export const api = {
   permissionCatalog: () => request<{permission_keys: string[]}>('/api/permissions/catalog'),
   userPermissions: (id: number) => request<{user_id: number; is_admin: boolean; permissions: Record<string, boolean>}>(`/api/users/${id}/permissions`),
   setUserPermissions: (id: number, permissions: Array<{permission_key: string; allowed: boolean}>) => request<{ok: boolean}>(`/api/users/${id}/permissions`, { method: 'PUT', body: JSON.stringify(permissions) }),
-  createUser: (body: {username: string; full_name: string; password: string; is_admin?: boolean}) => request<StaffUser>('/api/users', { method: 'POST', body: JSON.stringify(body) }),
+  createUser: (body: {username:string; full_name:string; email:string; phone:string; job_title:string; department?:string; password:string; is_admin?:boolean}) => request<StaffUser>('/api/users', { method: 'POST', body: JSON.stringify(body) }),
   disableUser: (id: number) => request<{ok: boolean}>(`/api/users/${id}/disable`, { method: 'PATCH' }),
   resetUserPassword: (id:number, new_password:string) => request<{ok:boolean;sessions_revoked:boolean}>(`/api/users/${id}/reset-password`, {method:'POST',body:JSON.stringify({new_password})}),
   logPetPrint: (id:number) => request<{ok:boolean}>(`/api/pets/${id}/print`, {method:'POST'}),
@@ -147,6 +152,8 @@ export const api = {
   logInvoicePrint: (id:number) => request<{ok:boolean}>(`/api/finance/invoices/${id}/print`, {method:'POST'}),
   createInvoice: (body: {visit_id:number; items:Array<{description:string;quantity:string;unit_price:string;inventory_item_id?:number;unit_conversion_id?:number}>; discount:string; idempotency_key:string}) => request<{id:number;invoice_code:string;subtotal:string;discount:string;total:string;currency:'EGP';status:string;duplicate_request?:boolean;stock_allocations?:Array<Record<string,unknown>>}>('/api/finance/invoices', { method: 'POST', body: JSON.stringify(body) }),
   addRefund: (id:number, amount:string, method:string) => request<{refund_id:number;net_paid:string;outstanding:string;status:string}>(`/api/finance/invoices/${id}/refunds`, { method:'POST', body:JSON.stringify({amount,method}) }),
+  createInvoiceStockReturn: (id:number, body:{action:'return'|'void';reason:string;idempotency_key:string;lines:Array<{invoice_item_id:number;batch_id:number;quantity:string;disposition:'restock'|'quarantine'|'discard'}>}) =>
+    request<InvoiceStockReturn>(`/api/finance/invoices/${id}/stock-returns`,{method:'POST',body:JSON.stringify(body)}),
   addPayment: (id: number, amount: string, method: string) => request<{payment_id: number; paid: string; outstanding: string; status: string}>(`/api/finance/invoices/${id}/payments`, { method: 'POST', body: JSON.stringify({amount, method}) }),
   owners: (q = '') => request<Owner[]>(`/api/owners?q=${encodeURIComponent(q)}`),
   createOwner: (body: {full_name: string; phone: string; email?: string; address?: string; notes?: string}) => request<Owner>('/api/owners', { method: 'POST', body: JSON.stringify(body) }),
@@ -156,6 +163,17 @@ export const api = {
   deleteOwnerPhoto: (id:number) => request<{ok:boolean}>(`/api/owners/${id}/photo`,{method:'DELETE'}),
   uploadOwnerPhoto: (id:number, file:File) => { const form=new FormData(); form.append('file',file); return request<{id:number;sha256:string;size_bytes:number;content_type:string}>(`/api/owners/${id}/photo`,{method:'POST',body:form}); },
   owner: (id: number) => request<{owner: Owner; pet_count: number; pets: Pet[]}>(`/api/owners/${id}`),
+  reconciliationCandidates: (entityType:ReconciliationEntityType, limit=100, offset=0) =>
+    request<ReconciliationCandidates>(`/api/reconciliation/candidates?entity_type=${entityType}&limit=${limit}&offset=${offset}`),
+  previewEntityMerge: (entityType:ReconciliationEntityType, sourceId:number, targetId:number) =>
+    request<EntityMergePreview>(`/api/reconciliation/${entityType}/${sourceId}/preview?target_id=${targetId}`),
+  createEntityMerge: (entityType:ReconciliationEntityType, sourceId:number, body:{target_id:number;reason:string;idempotency_key:string}) =>
+    request<EntityMergeSummary>(`/api/reconciliation/${entityType}/${sourceId}/merge`,{method:'POST',body:JSON.stringify(body)}),
+  entityMerges: (entityType?:ReconciliationEntityType, limit=100) =>
+    request<EntityMergeSummary[]>(`/api/reconciliation/merges?limit=${limit}${entityType ? `&entity_type=${entityType}` : ''}`),
+  entityMerge: (id:number) => request<EntityMergeDetail>(`/api/reconciliation/merges/${id}`),
+  reverseEntityMerge: (id:number, body:{reason:string;idempotency_key:string}) =>
+    request<EntityMergeSummary & {duplicate_reversal?:boolean}>(`/api/reconciliation/merges/${id}/reverse`,{method:'POST',body:JSON.stringify(body)}),
   createPet: (ownerId: number, body: {name: string; species: string; breed?: string; sex?: string; date_of_birth?:string; color?:string; distinguishing_marks?:string; microchip_id?:string; reproductive_status?:string}) => request<Pet>(`/api/owners/${ownerId}/pets`, { method: 'POST', body: JSON.stringify(body) }),
   updatePet: (id:number, body: {name:string; species:string; breed?:string; sex?:string; date_of_birth?:string; color?:string; distinguishing_marks?:string; microchip_id?:string; reproductive_status?:string}) => request<Pet>(`/api/pets/${id}`, {method:'PUT',body:JSON.stringify(body)}),
   archivePet: (id:number) => request<{ok:boolean}>(`/api/pets/${id}/archive`, {method:'POST'}),
@@ -258,6 +276,8 @@ export const api = {
     }
   },
   verifyAudit: () => request<{valid:boolean;first_invalid_event_id:number|null}>('/api/audit/verify'),
+  serverMigrationStatus: () => request<{production:boolean;receiver_prepared:boolean;receiver_processing:boolean;pending_restore:boolean;server_database:string;can_manage:boolean}>('/api/server-migration/status'),
+  discoverServerMigrationTargets: () => request<{targets:Array<{ip_address:string;hostname:string;api_port:number;ca_sha256:string;verification_code:string}>;discovery_port:number;timeout_seconds:number}>('/api/server-migration/discover-targets',{method:'POST'}),
   backups: () => request<BackupsSnapshot>('/api/backups'),
   createBackup: (passphrase:string) => request<{filename:string;size_bytes:number;sha256:string;modified_at:string}>('/api/backups',{method:'POST',body:JSON.stringify({passphrase})}),
   verifyBackup: (filename:string,passphrase:string) => request<BackupVerifyResult>(`/api/backups/${encodeURIComponent(filename)}/verify`,{method:'POST',body:JSON.stringify({passphrase})}),

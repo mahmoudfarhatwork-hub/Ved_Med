@@ -24,6 +24,7 @@ from sqlalchemy import and_, case, func, inspect, or_, select, text as sql_text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from .database import SessionLocal
+from .discovery import start_clinic_discovery_listener
 
 from .audit import append_audit, verify_audit_chain
 from .backup_tool import (
@@ -36,13 +37,15 @@ from .backup_tool import (
     sha256 as backup_sha256,
 )
 from .config import (
-    APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, BOOTSTRAP_TOKEN_FILE, CLINIC_NAME, CURRENCY,
+    APP_ENV, BACKUP_DIR, BACKUP_DIR_CONFIGURED, CLINIC_NAME, CURRENCY,
     DATABASE_URL, DATA_DIR, DEFAULT_USER_VIEW_PERMISSIONS, PERMISSION_KEYS,
 )
 from .database import Base, SQLITE_VISIT_ANESTHESIA_GUARD, engine, get_db
 from .models import (
     AnesthesiaObservation, AnesthesiaRecord, Attachment, AuthSession, AuditEvent, CashbookEntry,
+    EntityMerge, EntityMergeMove, EntityMergeReversal,
     Diagnosis, DiagnosticTest, Expense, FollowUp, Hospitalization, InventoryAdjustment, InventoryBatch,
+    InvoiceStockReturn, InvoiceStockReturnLine,
     InventoryItem, InventoryDispense, InventoryReceipt, InventoryUnitConversion, SupplierCreditSettlement, SupplierReturn, SupplierReturnLine, StockMovement, ClinicProfile, Invoice, InvoiceItem, LoginAttempt,
     Owner, Payment, Pet, Prescription, ProcedureRecord, ProfilePhoto, User, UserPermission,
     UserProfilePhoto, Vaccination, Visit, VitalSign,
@@ -50,7 +53,7 @@ from .models import (
 from .schemas import (
     AnesthesiaObservationIn, AnesthesiaRecordCreateIn, AnesthesiaRecordIn, AnesthesiaRecordOut, BootstrapIn, ClinicProfileUpdate, DiagnosisIn, DiagnosticTestIn, DischargeIn, FollowUpIn, HospitalizationIn,
     BackupPassphraseIn, ExpenseCreate, InventoryAdjustmentCreate, InventoryItemCreate, InventoryItemUpdate, InventoryUnitConversionCreate, InventoryReceiptCreate, InventoryReceiptPay, InventoryStocktake, SupplierCreditSettlementCreate, SupplierReturnCreate,
-    InvoiceCreate, ChangePasswordIn, LoginIn, MedicalHistoryIn, OpeningBalanceCreate, OwnerCreate, OwnerOut, PaymentIn, PetCreate,
+    InvoiceCreate, InvoiceStockReturnCreate, EntityMergeCreate, EntityMergeReverse, ChangePasswordIn, LoginIn, MedicalHistoryIn, OpeningBalanceCreate, OwnerCreate, OwnerOut, PaymentIn, PetCreate,
     PetOut, PermissionIn, PrescriptionIn, ProcedureIn, RefundIn, UserCreate, UserOut,
     VaccinationIn, VisitCreate, VisitOut, VitalIn,
 )
@@ -61,6 +64,7 @@ from .security import (
     token_digest, verify_password, _utc_datetime,
 )
 from .request_limits import UploadBodyLimitMiddleware
+from .server_migration_api import router as server_migration_router
 from .models import utcnow
 
 @asynccontextmanager
@@ -87,6 +91,23 @@ async def lifespan(application: FastAPI):
                 connection.exec_driver_sql(
                     "ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE"
                 )
+            # Existing local SQLite installs are upgraded additively as well;
+            # create_all() does not add columns to tables that already exist.
+            profile_columns = {
+                "email": "VARCHAR(160)",
+                "phone": "VARCHAR(32)",
+                "job_title": "VARCHAR(120)",
+                "department": "VARCHAR(120)",
+            }
+            for column_name, column_type in profile_columns.items():
+                if column_name not in user_columns:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE users ADD COLUMN {column_name} {column_type}"
+                    )
+            connection.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower "
+                "ON users (lower(email)) WHERE email IS NOT NULL"
+            )
             connection.exec_driver_sql(
                 "UPDATE users SET is_primary_admin = TRUE "
                 "WHERE id = ("
@@ -152,15 +173,16 @@ async def lifespan(application: FastAPI):
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS stock_movements_no_delete BEFORE DELETE ON stock_movements BEGIN SELECT RAISE(ABORT, 'stock_movements are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_update BEFORE UPDATE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_dispenses_no_delete BEFORE DELETE ON inventory_dispenses BEGIN SELECT RAISE(ABORT, 'inventory_dispenses are append-only'); END")
-    if not BOOTSTRAP_TOKEN_FILE.exists():
-        token = secrets.token_urlsafe(36)
-        BOOTSTRAP_TOKEN_FILE.write_text(token, encoding="utf-8")
-        try:
-            BOOTSTRAP_TOKEN_FILE.chmod(0o600)
-        except OSError:
-            pass
-        print(f"Vet med one-time bootstrap token saved to: {BOOTSTRAP_TOKEN_FILE}")
-    yield
+    discovery_transport = None
+    if APP_ENV == "production" and os.environ.get("VETMED_DISCOVERY_ENABLED", "true").strip().lower() not in {"0", "false", "no"}:
+        discovery_transport = await start_clinic_discovery_listener(
+            Path(__file__).resolve().parents[1] / "certs" / "vetmed-root-ca.crt.pem"
+        )
+    try:
+        yield
+    finally:
+        if discovery_transport is not None:
+            discovery_transport.close()
 
 
 app = FastAPI(
@@ -169,13 +191,14 @@ app = FastAPI(
     redoc_url=None if APP_ENV == "production" else "/redoc",
     openapi_url=None if APP_ENV == "production" else "/openapi.json",
 )
+app.include_router(server_migration_router)
 app.add_middleware(UploadBodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "X-Device-ID", "X-Bootstrap-Token"],
+    allow_headers=["Authorization", "Content-Type", "X-Device-ID"],
 )
 
 
@@ -579,30 +602,52 @@ def update_clinic_info(
     return _clinic_profile_payload(db)
 
 
+def _bootstrap_request_is_loopback(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    # "testclient" is accepted only by the in-process ASGI test harness.
+    return host in {"127.0.0.1", "::1", "testclient"}
+
+
+@app.get("/api/bootstrap/status")
+def bootstrap_status(request: Request, db: Session = Depends(get_db)):
+    # Do not disclose setup state to remote LAN clients.
+    if not _bootstrap_request_is_loopback(request):
+        return {"available": False}
+    return {"available": db.scalar(select(User.id).limit(1)) is None}
+
+
 @app.post("/api/bootstrap", response_model=UserOut)
 def bootstrap(payload: BootstrapIn, request: Request, db: Session = Depends(get_db)):
-    host = request.client.host if request.client else ""
-    if host not in {"127.0.0.1", "::1", "testclient"}:
-        raise HTTPException(403, "Bootstrap is restricted to loopback")
-    # Serialize the one-time bootstrap check on PostgreSQL so two local setup
-    # attempts cannot race and create two initial administrators.
+    if not _bootstrap_request_is_loopback(request):
+        raise HTTPException(403, "Initial administrator setup is restricted to the server computer")
+    # Serialize first-admin creation on PostgreSQL so concurrent local attempts
+    # cannot race and create multiple administrators.
     if db.get_bind().dialect.name == "postgresql":
         db.execute(sql_text("SELECT pg_advisory_xact_lock(812734892)"))
     if db.scalar(select(func.count()).select_from(User)):
         raise HTTPException(409, "Initial administrator already exists")
-    try:
-        expected = BOOTSTRAP_TOKEN_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
-        raise HTTPException(503, "Bootstrap token unavailable")
-    if not secrets.compare_digest(payload.token, expected):
-        raise HTTPException(403, "Invalid bootstrap token")
-    user = User(username=payload.username.strip(), full_name=payload.full_name.strip(), password_hash=hash_password(payload.password), is_admin=True, is_primary_admin=True, must_change_password=False)
+    normalized_email = payload.email.strip().lower()
+    if db.scalar(select(User.id).where(func.lower(User.email) == normalized_email)):
+        raise HTTPException(409, "Email address already exists")
+    user = User(
+        username=payload.username.strip(),
+        full_name=payload.full_name.strip(),
+        email=normalized_email,
+        phone=payload.phone.strip(),
+        job_title=payload.job_title.strip(),
+        department=payload.department.strip() if payload.department else None,
+        password_hash=hash_password(payload.password),
+        is_admin=True,
+        is_primary_admin=True,
+        must_change_password=False,
+    )
     db.add(user)
     db.flush()
-    log_event(db, request, user, "BOOTSTRAP_ADMIN", "user", user.id, new_value={"username": user.username})
+    log_event(
+        db, request, user, "BOOTSTRAP_ADMIN", "user", user.id,
+        new_value={"username": user.username, "email": user.email},
+    )
     db.commit()
-    # Delete the token only after the administrator transaction has committed.
-    BOOTSTRAP_TOKEN_FILE.unlink(missing_ok=True)
     return user
 
 
@@ -720,9 +765,17 @@ def create_user(payload: UserCreate, request: Request, user: User = Depends(requ
         raise HTTPException(403, "Only an administrator can create staff accounts")
     if db.scalar(select(User).where(func.lower(User.username) == payload.username.lower())):
         raise HTTPException(409, "Username already exists")
+    if payload.email and db.scalar(select(User.id).where(func.lower(User.email) == payload.email)):
+        raise HTTPException(409, "Email address already exists")
     created = User(
-        username=payload.username.strip(), full_name=payload.full_name.strip(),
-        password_hash=hash_password(payload.password), is_admin=payload.is_admin,
+        username=payload.username.strip(),
+        full_name=payload.full_name.strip(),
+        email=payload.email,
+        phone=payload.phone,
+        job_title=payload.job_title,
+        department=payload.department,
+        password_hash=hash_password(payload.password),
+        is_admin=payload.is_admin,
         must_change_password=True,
     )
     db.add(created)
@@ -1561,6 +1614,26 @@ def invoice_detail(invoice_id: int, request: Request, user: User = Depends(requi
         ).all()
         for movement, batch in movement_rows:
             invoice_stock_movements.setdefault(movement.source_id, []).append((movement, batch))
+    returned_rows = db.execute(
+        select(
+            InvoiceStockReturnLine.invoice_item_id,
+            InvoiceStockReturnLine.batch_id,
+            func.sum(InvoiceStockReturnLine.quantity),
+        )
+        .join(InvoiceStockReturn, InvoiceStockReturn.id == InvoiceStockReturnLine.return_id)
+        .where(InvoiceStockReturn.invoice_id == invoice.id)
+        .group_by(InvoiceStockReturnLine.invoice_item_id, InvoiceStockReturnLine.batch_id)
+    ).all()
+    returned_by_source_batch = {
+        (invoice_item_id, batch_id): stock_quantity(Decimal(quantity))
+        for invoice_item_id, batch_id, quantity in returned_rows
+    }
+    stock_return_records = db.scalars(
+        select(InvoiceStockReturn)
+        .where(InvoiceStockReturn.invoice_id == invoice.id)
+        .order_by(InvoiceStockReturn.created_at.desc(), InvoiceStockReturn.id.desc())
+        .limit(200)
+    ).all()
     log_event(db, request, user, "VIEW_FINANCIAL_DETAIL", "invoice", invoice.id)
     db.commit()
     return {
@@ -1587,11 +1660,20 @@ def invoice_detail(invoice_id: int, request: Request, user: User = Depends(requi
                 "batch_id": movement.batch_id,
                 "batch_number": batch.batch_number,
                 "quantity": str(movement.quantity),
-                "returned_quantity": str(stock_quantity(Decimal("0"))),
-                "returnable_quantity": str(stock_quantity(Decimal(movement.quantity))),
+                "returned_quantity": str(
+                    returned_by_source_batch.get((row.id, movement.batch_id), Decimal("0.000"))
+                ),
+                "returnable_quantity": str(max(
+                    Decimal("0.000"),
+                    Decimal(movement.quantity)
+                    - returned_by_source_batch.get((row.id, movement.batch_id), Decimal("0.000")),
+                )),
                 "movement_code": movement.movement_code,
             } for movement, batch in invoice_stock_movements.get(row.id, [])],
         } for row in invoice.items],
+        "stock_returns": [
+            _invoice_stock_return_payload(db, record) for record in stock_return_records
+        ],
         "payments": [{"id": row.id, "amount": str(row.amount), "method": row.method,
                       "reference": row.reference, "kind": row.kind, "paid_at": row.paid_at,
                       "created_by": row.created_by} for row in sorted(invoice.payments, key=lambda item: item.paid_at)],
@@ -1613,6 +1695,8 @@ def add_payment(invoice_id: int, payload: PaymentIn, request: Request, user: Use
     invoice = db.scalar(select(Invoice).where(Invoice.id == invoice_id).with_for_update())
     if not invoice:
         raise HTTPException(404, "Invoice not found")
+    if invoice.status == "void":
+        raise HTTPException(409, "Voided invoices cannot accept payments")
     paid, total = _invoice_balances(db, invoice)
     amount = money(payload.amount)
     if amount <= 0:
@@ -1640,6 +1724,8 @@ def refund_payment(invoice_id: int, payload: RefundIn, request: Request, user: U
     invoice = db.scalar(select(Invoice).where(Invoice.id == invoice_id).with_for_update())
     if not invoice:
         raise HTTPException(404, "Invoice not found")
+    if invoice.status == "void":
+        raise HTTPException(409, "Voided invoices cannot accept refunds")
     paid, total = _invoice_balances(db, invoice)
     amount = money(payload.amount)
     if amount <= 0:
@@ -1660,6 +1746,362 @@ def refund_payment(invoice_id: int, payload: RefundIn, request: Request, user: U
     log_event(db, request, user, "REFUND", "invoice", invoice.id, old_value={"net_paid": str(paid)}, new_value={"net_paid": str(net), "refund": str(amount)})
     db.commit()
     return {"refund_id": row.id, "net_paid": str(net), "outstanding": str(total - net), "status": invoice.status}
+
+
+def _invoice_stock_return_payload(
+    db: Session, record: InvoiceStockReturn, *, duplicate_request: bool = False
+) -> dict:
+    rows = db.execute(
+        select(
+            InvoiceStockReturnLine,
+            InventoryBatch.batch_number,
+            InventoryItem.name,
+            InventoryItem.stock_unit,
+            StockMovement.movement_code,
+        )
+        .join(InventoryBatch, InventoryBatch.id == InvoiceStockReturnLine.batch_id)
+        .join(InventoryItem, InventoryItem.id == InvoiceStockReturnLine.inventory_item_id)
+        .outerjoin(
+            StockMovement,
+            (StockMovement.source_type == "invoice_return")
+            & (StockMovement.source_id == InvoiceStockReturnLine.id)
+            & (StockMovement.direction == "in"),
+        )
+        .where(InvoiceStockReturnLine.return_id == record.id)
+        .order_by(InvoiceStockReturnLine.id)
+    ).all()
+    return {
+        "id": record.id,
+        "return_code": record.return_code,
+        "invoice_id": record.invoice_id,
+        "action": record.action,
+        "reason": record.reason,
+        "created_at": record.created_at,
+        "duplicate_request": duplicate_request,
+        "lines": [
+            {
+                "id": line.id,
+                "invoice_item_id": line.invoice_item_id,
+                "inventory_item_id": line.inventory_item_id,
+                "inventory_name": inventory_name,
+                "batch_id": line.batch_id,
+                "batch_number": batch_number,
+                "quantity": str(line.quantity),
+                "stock_unit": stock_unit,
+                "disposition": line.disposition,
+                "movement_code": movement_code,
+            }
+            for line, batch_number, inventory_name, stock_unit, movement_code in rows
+        ],
+    }
+
+
+@app.get("/api/finance/invoices/{invoice_id}/stock-returns")
+def list_invoice_stock_returns(
+    invoice_id: int,
+    user: User = Depends(require_permission("finance.view")),
+    db: Session = Depends(get_db),
+):
+    if not user.is_admin and not _has_permission(db, user.id, "inventory.view"):
+        raise HTTPException(403, "Inventory view permission is required")
+    invoice = db.get(Invoice, invoice_id)
+    if not invoice:
+        raise HTTPException(404, "Invoice not found")
+    records = db.scalars(
+        select(InvoiceStockReturn)
+        .where(InvoiceStockReturn.invoice_id == invoice.id)
+        .order_by(InvoiceStockReturn.created_at.desc(), InvoiceStockReturn.id.desc())
+        .limit(200)
+    ).all()
+    return [_invoice_stock_return_payload(db, row) for row in records]
+
+
+@app.post("/api/finance/invoices/{invoice_id}/stock-returns")
+def create_invoice_stock_return(
+    invoice_id: int,
+    payload: InvoiceStockReturnCreate,
+    request: Request,
+    user: User = Depends(require_permission("finance.manage")),
+    db: Session = Depends(get_db),
+):
+    if not user.is_admin and not _has_permission(db, user.id, "inventory.manage"):
+        request.state.denied_permission = "inventory.manage"
+        raise HTTPException(403, "Inventory manage permission is required for invoice stock returns")
+
+    invoice = db.scalar(
+        select(Invoice).where(Invoice.id == invoice_id).with_for_update()
+    )
+    if not invoice:
+        raise HTTPException(404, "Invoice not found")
+
+    fingerprint_payload = {
+        "invoice_id": invoice.id,
+        **payload.model_dump(mode="json", exclude={"idempotency_key"}),
+    }
+    request_fingerprint = hashlib.sha256(
+        json.dumps(
+            fingerprint_payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+    existing = db.scalar(
+        select(InvoiceStockReturn).where(
+            InvoiceStockReturn.idempotency_key == payload.idempotency_key
+        )
+    )
+    if existing:
+        if existing.request_fingerprint != request_fingerprint:
+            raise HTTPException(409, "This idempotency key was already used for a different return")
+        if existing.invoice_id != invoice.id:
+            raise HTTPException(409, "This idempotency key belongs to another invoice")
+        return _invoice_stock_return_payload(db, existing, duplicate_request=True)
+
+    if invoice.status == "void":
+        raise HTTPException(409, "This invoice has already been voided")
+
+    if payload.action == "void":
+        if invoice.status != "unpaid":
+            raise HTTPException(409, "Only an unpaid invoice with no recorded payments can be voided")
+        payment_count = db.scalar(
+            select(func.count()).select_from(Payment).where(Payment.invoice_id == invoice.id)
+        ) or 0
+        if payment_count:
+            raise HTTPException(409, "An invoice with payment or refund history cannot be voided")
+
+    invoice_items = db.scalars(
+        select(InvoiceItem)
+        .where(InvoiceItem.invoice_id == invoice.id)
+        .order_by(InvoiceItem.id)
+        .with_for_update()
+    ).all()
+    invoice_items_by_id = {row.id: row for row in invoice_items}
+
+    original_movements = db.scalars(
+        select(StockMovement)
+        .join(InvoiceItem, InvoiceItem.id == StockMovement.source_id)
+        .where(
+            InvoiceItem.invoice_id == invoice.id,
+            StockMovement.source_type == "invoice",
+            StockMovement.direction == "out",
+        )
+        .order_by(StockMovement.item_id, StockMovement.source_id, StockMovement.batch_id)
+        .with_for_update()
+    ).all()
+
+    original_by_key: dict[tuple[int, int], Decimal] = {}
+    item_id_by_key: dict[tuple[int, int], int] = {}
+    for movement in original_movements:
+        key = (movement.source_id, movement.batch_id)
+        original_by_key[key] = original_by_key.get(key, Decimal("0.000")) + stock_quantity(
+            Decimal(movement.quantity)
+        )
+        item_id_by_key[key] = movement.item_id
+
+    previous_return_rows = db.execute(
+        select(
+            InvoiceStockReturnLine.invoice_item_id,
+            InvoiceStockReturnLine.batch_id,
+            func.sum(InvoiceStockReturnLine.quantity),
+        )
+        .join(
+            InvoiceStockReturn,
+            InvoiceStockReturn.id == InvoiceStockReturnLine.return_id,
+        )
+        .where(InvoiceStockReturn.invoice_id == invoice.id)
+        .group_by(
+            InvoiceStockReturnLine.invoice_item_id,
+            InvoiceStockReturnLine.batch_id,
+        )
+    ).all()
+    previously_returned = {
+        (invoice_item_id, batch_id): stock_quantity(Decimal(quantity))
+        for invoice_item_id, batch_id, quantity in previous_return_rows
+    }
+
+    current_quantities: dict[tuple[int, int], Decimal] = {}
+    for line in payload.lines:
+        key = (line.invoice_item_id, line.batch_id)
+        invoice_item = invoice_items_by_id.get(line.invoice_item_id)
+        original = original_by_key.get(key)
+        if invoice_item is None or invoice_item.inventory_item_id is None or original is None:
+            raise HTTPException(422, "Every returned stock line must reference an item and original batch from this invoice")
+        if item_id_by_key.get(key) != invoice_item.inventory_item_id:
+            raise HTTPException(409, "The returned batch does not match the inventory item sold on this invoice")
+        current_quantities[key] = stock_quantity(
+            current_quantities.get(key, Decimal("0.000")) + line.quantity
+        )
+        already_returned = previously_returned.get(key, Decimal("0.000"))
+        if already_returned + current_quantities[key] > original:
+            raise HTTPException(409, "Returned quantity exceeds the quantity originally sold from this batch")
+
+    if payload.action == "void":
+        for key, original in original_by_key.items():
+            accounted = previously_returned.get(key, Decimal("0.000")) + current_quantities.get(
+                key, Decimal("0.000")
+            )
+            if accounted != original:
+                raise HTTPException(
+                    409,
+                    "Voiding requires every stock-linked invoice quantity to be physically accounted for by this request or a prior return",
+                )
+
+    inventory_item_ids = sorted(set(item_id_by_key.values()))
+    inventory_rows = db.scalars(
+        select(InventoryItem)
+        .where(InventoryItem.id.in_(inventory_item_ids))
+        .order_by(InventoryItem.id)
+        .with_for_update()
+    ).all() if inventory_item_ids else []
+    inventory_by_id = {row.id: row for row in inventory_rows}
+
+    batch_ids = sorted({movement.batch_id for movement in original_movements})
+    batch_rows = db.scalars(
+        select(InventoryBatch)
+        .where(InventoryBatch.id.in_(batch_ids))
+        .order_by(InventoryBatch.id)
+        .with_for_update()
+    ).all() if batch_ids else []
+    batches_by_id = {row.id: row for row in batch_rows}
+
+    restock_totals_by_batch: dict[int, Decimal] = {}
+    for line in payload.lines:
+        key = (line.invoice_item_id, line.batch_id)
+        inventory_item = inventory_by_id.get(item_id_by_key[key])
+        batch = batches_by_id.get(line.batch_id)
+        if inventory_item is None or batch is None or batch.item_id != inventory_item.id:
+            raise HTTPException(409, "The original inventory item or batch is no longer available")
+        if line.disposition != "restock":
+            continue
+        if not inventory_item.is_active:
+            raise HTTPException(409, "Inactive inventory items cannot be returned to saleable stock")
+        today = clinic_today()
+        if inventory_item.category in ("medication", "vaccine"):
+            valid_for_restock = batch.expiry_date is not None and batch.expiry_date >= today
+        else:
+            valid_for_restock = batch.expiry_date is None or batch.expiry_date >= today
+        if not valid_for_restock:
+            raise HTTPException(
+                422,
+                "Expired or undated medication/vaccine batches cannot be restocked; choose quarantine or discard",
+            )
+        restock_totals_by_batch[batch.id] = stock_quantity(
+            restock_totals_by_batch.get(batch.id, Decimal("0.000")) + line.quantity
+        )
+
+    for batch_id, returned_quantity in restock_totals_by_batch.items():
+        batch = batches_by_id[batch_id]
+        new_remaining = stock_quantity(Decimal(batch.remaining_quantity) + returned_quantity)
+        if new_remaining > Decimal("999999999.999"):
+            raise HTTPException(422, "Returned quantity exceeds the supported batch stock precision")
+
+    return_record = InvoiceStockReturn(
+        return_code=f"RET-{uuid.uuid4().hex[:16].upper()}",
+        invoice_id=invoice.id,
+        idempotency_key=payload.idempotency_key,
+        request_fingerprint=request_fingerprint,
+        action=payload.action,
+        reason=payload.reason,
+        created_by=user.id,
+    )
+    db.add(return_record)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        existing = db.scalar(
+            select(InvoiceStockReturn).where(
+                InvoiceStockReturn.idempotency_key == payload.idempotency_key
+            )
+        )
+        if existing and existing.request_fingerprint == request_fingerprint:
+            return _invoice_stock_return_payload(db, existing, duplicate_request=True)
+        raise HTTPException(409, "A return request with this idempotency key already exists") from exc
+
+    returned_payload = []
+    for line in payload.lines:
+        invoice_item = invoice_items_by_id[line.invoice_item_id]
+        inventory_item = inventory_by_id[invoice_item.inventory_item_id]
+        batch = batches_by_id[line.batch_id]
+        return_line = InvoiceStockReturnLine(
+            return_id=return_record.id,
+            invoice_item_id=invoice_item.id,
+            inventory_item_id=inventory_item.id,
+            batch_id=batch.id,
+            quantity=stock_quantity(line.quantity),
+            disposition=line.disposition,
+        )
+        db.add(return_line)
+        db.flush()
+        if line.disposition == "restock":
+            batch.remaining_quantity = stock_quantity(
+                Decimal(batch.remaining_quantity) + line.quantity
+            )
+            movement = _create_stock_movement(
+                db,
+                item_id=inventory_item.id,
+                batch_id=batch.id,
+                source_type="invoice_return",
+                source_id=return_line.id,
+                direction="in",
+                quantity=line.quantity,
+                unit_cost=Decimal(batch.unit_cost),
+                reason=f"Returned on invoice {invoice.invoice_code}: {payload.reason}",
+                created_by=user.id,
+            )
+            movement_code = movement.movement_code
+        else:
+            movement_code = None
+        returned_payload.append({
+            "invoice_item_id": invoice_item.id,
+            "inventory_item_id": inventory_item.id,
+            "inventory_name": inventory_item.name,
+            "batch_id": batch.id,
+            "batch_number": batch.batch_number,
+            "quantity": str(line.quantity),
+            "stock_unit": inventory_item.stock_unit,
+            "disposition": line.disposition,
+            "movement_code": movement_code,
+        })
+
+    if payload.action == "void":
+        old_status = invoice.status
+        invoice.status = "void"
+        log_event(
+            db, request, user, "VOID", "invoice", invoice.id,
+            old_value={"status": old_status},
+            new_value={
+                "status": "void",
+                "stock_return_id": return_record.id,
+                "reason": payload.reason,
+                "stock_lines_accounted": len(original_by_key),
+            },
+        )
+
+    log_event(
+        db, request, user,
+        "INVOICE_STOCK_RETURN" if payload.action == "return" else "INVOICE_VOID_STOCK",
+        "invoice_stock_return", return_record.id,
+        new_value={
+            "invoice_id": invoice.id,
+            "invoice_code": invoice.invoice_code,
+            "action": payload.action,
+            "reason": payload.reason,
+            "lines": returned_payload,
+        },
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            409,
+            "Invoice stock return conflicted with another transaction; no partial stock change was committed",
+        ) from exc
+    return _invoice_stock_return_payload(db, return_record)
+
 
 
 @app.get("/api/finance/expenses")
@@ -3172,6 +3614,566 @@ def archive_pet(pet_id: int, request: Request, user: User = Depends(require_perm
     log_event(db, request, user, "ARCHIVE", "pet", pet.id, old_value=False, new_value=True)
     db.commit()
     return {"ok": True}
+
+
+
+
+_ENTITY_MERGE_TABLES = {
+    "pets.owner_id": (Pet, "owner_id"),
+    "profile_photos.owner_id": (ProfilePhoto, "owner_id"),
+    "visits.pet_id": (Visit, "pet_id"),
+    "vaccinations.pet_id": (Vaccination, "pet_id"),
+    "followups.pet_id": (FollowUp, "pet_id"),
+    "hospitalizations.pet_id": (Hospitalization, "pet_id"),
+    "attachments.pet_id": (Attachment, "pet_id"),
+    "profile_photos.pet_id": (ProfilePhoto, "pet_id"),
+}
+_ENTITY_MERGE_SPECS = {
+    "owner": ("pets.owner_id", "profile_photos.owner_id"),
+    "pet": (
+        "visits.pet_id", "vaccinations.pet_id", "followups.pet_id",
+        "hospitalizations.pet_id", "attachments.pet_id", "profile_photos.pet_id",
+    ),
+}
+
+
+def _merge_permission(db: Session, user: User, permission_key: str) -> None:
+    if not user.is_admin and not _has_permission(db, user.id, permission_key):
+        raise HTTPException(403, f"{permission_key} permission is required")
+
+
+def _merge_entity_pair(db: Session, entity_type: str, source_id: int, target_id: int, *, lock: bool = False):
+    if entity_type not in {"owner", "pet"}:
+        raise HTTPException(422, "entity_type must be owner or pet")
+    if source_id == target_id:
+        raise HTTPException(422, "Source and target records must be different")
+    model = Owner if entity_type == "owner" else Pet
+    statement = select(model).where(model.id.in_([source_id, target_id])).order_by(model.id)
+    if lock:
+        statement = statement.with_for_update()
+    rows = db.scalars(statement).all()
+    by_id = {row.id: row for row in rows}
+    source, target = by_id.get(source_id), by_id.get(target_id)
+    if source is None or target is None:
+        raise HTTPException(404, f"{entity_type.title()} record not found")
+    if source.archived or target.archived:
+        raise HTTPException(409, "Archived records cannot be merged; restore them first")
+    if entity_type == "pet" and source.owner_id != target.owner_id:
+        raise HTTPException(409, "Pets must have the same owner. Merge the owner records first if appropriate.")
+    return source, target
+
+
+def _entity_merge_snapshot(entity_type: str, row) -> dict:
+    if entity_type == "owner":
+        return {
+            "id": row.id, "owner_code": row.owner_code, "full_name": row.full_name,
+            "phone": row.phone, "email": row.email, "address": row.address,
+            "notes": row.notes, "archived": row.archived,
+        }
+    return {
+        "id": row.id, "pet_code": row.pet_code, "owner_id": row.owner_id,
+        "name": row.name, "species": row.species, "breed": row.breed,
+        "sex": row.sex, "date_of_birth": row.date_of_birth.isoformat() if row.date_of_birth else None,
+        "color": row.color, "distinguishing_marks": row.distinguishing_marks,
+        "microchip_id": row.microchip_id, "reproductive_status": row.reproductive_status,
+        "archived": row.archived,
+    }
+
+
+def _active_merge_exists(
+    db: Session, entity_type: str, *, source_id: int | None = None, target_id: int | None = None
+) -> bool:
+    statement = (
+        select(EntityMerge.id)
+        .outerjoin(EntityMergeReversal, EntityMergeReversal.merge_id == EntityMerge.id)
+        .where(EntityMerge.entity_type == entity_type, EntityMergeReversal.id.is_(None))
+    )
+    if source_id is not None:
+        statement = statement.where(EntityMerge.source_id == source_id)
+    if target_id is not None:
+        statement = statement.where(EntityMerge.target_id == target_id)
+    return db.scalar(statement.limit(1)) is not None
+
+
+def _entity_merge_output(db: Session, merge: EntityMerge, *, duplicate_request: bool = False) -> dict:
+    moves = db.scalars(
+        select(EntityMergeMove)
+        .where(EntityMergeMove.merge_id == merge.id)
+        .order_by(EntityMergeMove.table_key, EntityMergeMove.record_id)
+    ).all()
+    counts: dict[str, int] = {}
+    for move in moves:
+        counts[move.table_key] = counts.get(move.table_key, 0) + 1
+    reversal = db.scalar(
+        select(EntityMergeReversal).where(EntityMergeReversal.merge_id == merge.id)
+    )
+    return {
+        "id": merge.id,
+        "entity_type": merge.entity_type,
+        "source_id": merge.source_id,
+        "target_id": merge.target_id,
+        "reason": merge.reason,
+        "created_at": merge.created_at,
+        "created_by": merge.created_by,
+        "reversed": reversal is not None,
+        "reversal": ({
+            "reason": reversal.reason,
+            "created_at": reversal.created_at,
+            "reversed_by": reversal.reversed_by,
+        } if reversal else None),
+        "moved_record_count": len(moves),
+        "moved_record_counts": counts,
+        "duplicate_request": duplicate_request,
+    }
+
+
+def _normalise_phone_for_match(value: str | None) -> str:
+    digits = re.sub(r"\D", "", value or "")
+    if digits.startswith("0020"):
+        digits = "0" + digits[4:]
+    elif digits.startswith("20") and len(digits) == 12:
+        digits = "0" + digits[2:]
+    elif digits.startswith("00"):
+        digits = digits[2:]
+    return digits if len(digits) >= 8 else ""
+
+
+def _candidate_pairs(groups: dict[str, list], reason: str, candidate_map: dict[tuple[int, int], set[str]]) -> None:
+    """Suggest bounded pairs while ensuring every record in a match group is represented.
+
+    Small groups get the full pair set for easier review. Large groups use
+    adjacent pairs in stable ID order: this keeps work linear rather than
+    quadratic and, unlike the old first-20 cap, does not silently omit later
+    records from duplicate review.
+    """
+    for records in groups.values():
+        ordered = sorted(records, key=lambda row: row.id)
+        if len(ordered) < 2:
+            continue
+        if len(ordered) <= 20:
+            for index, left in enumerate(ordered):
+                for right in ordered[index + 1:]:
+                    candidate_map.setdefault((left.id, right.id), set()).add(reason)
+        else:
+            for left, right in zip(ordered, ordered[1:]):
+                candidate_map.setdefault((left.id, right.id), set()).add(reason)
+
+
+@app.get("/api/reconciliation/candidates")
+def reconciliation_candidates(
+    entity_type: str = "owner",
+    limit: int = 100,
+    offset: int = 0,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if limit < 1 or limit > 200:
+        raise HTTPException(422, "limit must be between 1 and 200")
+    if offset < 0:
+        raise HTTPException(422, "offset must be zero or greater")
+
+    if entity_type == "owner":
+        _merge_permission(db, user, "owners.view")
+        records = db.scalars(
+            select(Owner).where(Owner.archived.is_(False)).order_by(Owner.id)
+        ).all()
+        phone_groups: dict[str, list[Owner]] = {}
+        email_groups: dict[str, list[Owner]] = {}
+        for row in records:
+            phone = _normalise_phone_for_match(row.phone)
+            if phone:
+                phone_groups.setdefault(phone, []).append(row)
+            email = (row.email or "").strip().casefold()
+            if email:
+                email_groups.setdefault(email, []).append(row)
+        candidates: dict[tuple[int, int], set[str]] = {}
+        _candidate_pairs(phone_groups, "same_normalised_phone", candidates)
+        _candidate_pairs(email_groups, "same_email", candidates)
+        by_id = {row.id: row for row in records}
+        ordered_candidates = sorted(candidates.items())
+        total_count = len(ordered_candidates)
+        result = []
+        for (left_id, right_id), reasons in ordered_candidates[offset:offset + limit]:
+            left, right = by_id[left_id], by_id[right_id]
+            result.append({
+                "first": {
+                    "id": left.id, "owner_code": left.owner_code,
+                    "full_name": left.full_name, "phone": left.phone, "email": left.email,
+                },
+                "second": {
+                    "id": right.id, "owner_code": right.owner_code,
+                    "full_name": right.full_name, "phone": right.phone, "email": right.email,
+                },
+                "reasons": sorted(reasons),
+                "automatic_merge": False,
+            })
+        return {
+            "entity_type": "owner", "candidate_count": total_count,
+            "candidates": result, "offset": offset, "limit": limit,
+            "has_more": offset + len(result) < total_count,
+        }
+
+    if entity_type == "pet":
+        _merge_permission(db, user, "pets.view")
+        records = db.scalars(
+            select(Pet).where(Pet.archived.is_(False)).order_by(Pet.id)
+        ).all()
+        chip_groups: dict[str, list[Pet]] = {}
+        composite_groups: dict[str, list[Pet]] = {}
+        for row in records:
+            chip = re.sub(r"[^A-Z0-9]", "", (row.microchip_id or "").upper())
+            if len(chip) >= 4:
+                chip_groups.setdefault(chip, []).append(row)
+            if row.date_of_birth is not None:
+                name = re.sub(r"\s+", " ", row.name).strip().casefold()
+                species = re.sub(r"\s+", " ", row.species).strip().casefold()
+                if name and species:
+                    key = f"{row.owner_id}|{name}|{species}|{row.date_of_birth.isoformat()}"
+                    composite_groups.setdefault(key, []).append(row)
+        candidates: dict[tuple[int, int], set[str]] = {}
+        _candidate_pairs(chip_groups, "same_normalised_microchip", candidates)
+        _candidate_pairs(composite_groups, "same_owner_name_species_and_birth_date", candidates)
+        by_id = {row.id: row for row in records}
+        ordered_candidates = sorted(candidates.items())
+        total_count = len(ordered_candidates)
+        result = []
+        for (left_id, right_id), reasons in ordered_candidates[offset:offset + limit]:
+            left, right = by_id[left_id], by_id[right_id]
+            result.append({
+                "first": {
+                    "id": left.id, "pet_code": left.pet_code, "name": left.name,
+                    "species": left.species, "date_of_birth": left.date_of_birth,
+                    "microchip_id": left.microchip_id, "owner_id": left.owner_id,
+                },
+                "second": {
+                    "id": right.id, "pet_code": right.pet_code, "name": right.name,
+                    "species": right.species, "date_of_birth": right.date_of_birth,
+                    "microchip_id": right.microchip_id, "owner_id": right.owner_id,
+                },
+                "reasons": sorted(reasons),
+                "automatic_merge": False,
+                "requires_same_owner": left.owner_id != right.owner_id,
+            })
+        return {
+            "entity_type": "pet", "candidate_count": total_count,
+            "candidates": result, "offset": offset, "limit": limit,
+            "has_more": offset + len(result) < total_count,
+        }
+
+    raise HTTPException(422, "entity_type must be owner or pet")
+
+
+@app.get("/api/reconciliation/{entity_type}/{source_id}/preview")
+def preview_entity_merge(
+    entity_type: str,
+    source_id: int,
+    target_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if entity_type == "owner":
+        _merge_permission(db, user, "owners.view")
+        _merge_permission(db, user, "pets.view")
+    elif entity_type == "pet":
+        _merge_permission(db, user, "pets.view")
+    else:
+        raise HTTPException(422, "entity_type must be owner or pet")
+
+    source, target = _merge_entity_pair(db, entity_type, source_id, target_id)
+    counts: dict[str, int] = {}
+    warnings: list[str] = []
+    for table_key in _ENTITY_MERGE_SPECS[entity_type]:
+        model, field_name = _ENTITY_MERGE_TABLES[table_key]
+        field = getattr(model, field_name)
+        statement = select(func.count()).select_from(model).where(field == source_id)
+        if table_key == "pets.owner_id":
+            statement = statement.where(Pet.archived.is_(False))
+        if table_key.startswith("profile_photos.") and db.scalar(
+            select(ProfilePhoto.id).where(getattr(ProfilePhoto, field_name) == target_id).limit(1)
+        ):
+            counts[table_key] = 0
+            warnings.append("The target already has a profile photo; the source photo will remain on the archived record.")
+        else:
+            counts[table_key] = int(db.scalar(statement) or 0)
+
+    if entity_type == "owner":
+        invoices_retained = int(
+            db.scalar(select(func.count()).select_from(Invoice).where(Invoice.owner_id == source_id)) or 0
+        )
+        if invoices_retained:
+            warnings.append("Historical invoices stay linked to their original owner record; invoice ownership is not rewritten.")
+        return {
+            "entity_type": entity_type,
+            "source": {"id": source.id, "code": source.owner_code, "name": source.full_name, "phone": source.phone},
+            "target": {"id": target.id, "code": target.owner_code, "name": target.full_name, "phone": target.phone},
+            "movable_records": counts,
+            "invoices_retained_on_source": invoices_retained,
+            "warnings": warnings,
+            "automatic_merge": False,
+        }
+
+    return {
+        "entity_type": entity_type,
+        "source": {"id": source.id, "code": source.pet_code, "name": source.name, "species": source.species, "owner_id": source.owner_id},
+        "target": {"id": target.id, "code": target.pet_code, "name": target.name, "species": target.species, "owner_id": target.owner_id},
+        "movable_records": counts,
+        "warnings": warnings + ["The source pet identity and medical history remain on its archived record; linked visit, vaccination and document history is reassigned."],
+        "automatic_merge": False,
+    }
+
+
+@app.post("/api/reconciliation/{entity_type}/{source_id}/merge")
+def create_entity_merge(
+    entity_type: str,
+    source_id: int,
+    payload: EntityMergeCreate,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if entity_type == "owner":
+        _merge_permission(db, user, "owners.manage")
+        _merge_permission(db, user, "pets.manage")
+    elif entity_type == "pet":
+        _merge_permission(db, user, "pets.manage")
+    else:
+        raise HTTPException(422, "entity_type must be owner or pet")
+
+    fingerprint = hashlib.sha256(json.dumps({
+        "entity_type": entity_type,
+        "source_id": source_id,
+        "target_id": payload.target_id,
+        "reason": payload.reason,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    existing = db.scalar(
+        select(EntityMerge).where(EntityMerge.idempotency_key == payload.idempotency_key)
+    )
+    if existing:
+        if existing.request_fingerprint != fingerprint:
+            raise HTTPException(409, "This idempotency key was already used for a different merge request")
+        return _entity_merge_output(db, existing, duplicate_request=True)
+
+    source, target = _merge_entity_pair(db, entity_type, source_id, payload.target_id, lock=True)
+    if _active_merge_exists(db, entity_type, source_id=source_id):
+        raise HTTPException(409, "The source record has already been merged. Reverse that merge first.")
+    if _active_merge_exists(db, entity_type, target_id=source_id):
+        raise HTTPException(409, "The source record is already the surviving target of another merge. Reverse those merges first.")
+    if _active_merge_exists(db, entity_type, source_id=payload.target_id):
+        raise HTTPException(409, "The selected target was already merged into another record.")
+
+    merge = EntityMerge(
+        entity_type=entity_type,
+        source_id=source_id,
+        target_id=payload.target_id,
+        reason=payload.reason,
+        idempotency_key=payload.idempotency_key,
+        request_fingerprint=fingerprint,
+        source_snapshot=_entity_merge_snapshot(entity_type, source),
+        created_by=user.id,
+    )
+    db.add(merge)
+    db.flush()
+
+    moved_counts: dict[str, int] = {}
+    for table_key in _ENTITY_MERGE_SPECS[entity_type]:
+        model, field_name = _ENTITY_MERGE_TABLES[table_key]
+        field = getattr(model, field_name)
+        if table_key.startswith("profile_photos.") and db.scalar(
+            select(ProfilePhoto.id).where(getattr(ProfilePhoto, field_name) == payload.target_id).limit(1)
+        ):
+            moved_counts[table_key] = 0
+            continue
+        statement = select(model).where(field == source_id).order_by(model.id).with_for_update()
+        if table_key == "pets.owner_id":
+            statement = statement.where(Pet.archived.is_(False))
+        rows = db.scalars(statement).all()
+        moved_counts[table_key] = len(rows)
+        for row in rows:
+            db.add(EntityMergeMove(
+                merge_id=merge.id,
+                table_key=table_key,
+                record_id=row.id,
+                source_entity_id=source_id,
+                target_entity_id=payload.target_id,
+            ))
+            setattr(row, field_name, payload.target_id)
+
+    source.archived = True
+    log_event(
+        db, request, user, "ENTITY_MERGE", entity_type, source_id,
+        old_value={"archived": False},
+        new_value={
+            "merge_id": merge.id, "target_id": payload.target_id,
+            "reason": payload.reason, "moved_record_counts": moved_counts,
+        },
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        existing = db.scalar(
+            select(EntityMerge).where(EntityMerge.idempotency_key == payload.idempotency_key)
+        )
+        if existing and existing.request_fingerprint == fingerprint:
+            return _entity_merge_output(db, existing, duplicate_request=True)
+        raise HTTPException(409, "The merge conflicted with another transaction; no partial reassignment was committed") from exc
+    return _entity_merge_output(db, merge)
+
+
+@app.get("/api/reconciliation/merges")
+def list_entity_merges(
+    entity_type: str | None = None,
+    limit: int = 100,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if limit < 1 or limit > 200:
+        raise HTTPException(422, "limit must be between 1 and 200")
+    if entity_type not in {None, "owner", "pet"}:
+        raise HTTPException(422, "entity_type must be owner or pet")
+    if entity_type is None:
+        _merge_permission(db, user, "owners.view")
+        _merge_permission(db, user, "pets.view")
+    else:
+        _merge_permission(db, user, "owners.view" if entity_type == "owner" else "pets.view")
+    statement = select(EntityMerge).order_by(EntityMerge.created_at.desc(), EntityMerge.id.desc()).limit(limit)
+    if entity_type is not None:
+        statement = statement.where(EntityMerge.entity_type == entity_type)
+    return [_entity_merge_output(db, row) for row in db.scalars(statement).all()]
+
+
+@app.get("/api/reconciliation/merges/{merge_id}")
+def get_entity_merge(
+    merge_id: int,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    merge = db.get(EntityMerge, merge_id)
+    if not merge:
+        raise HTTPException(404, "Merge record not found")
+    _merge_permission(db, user, "owners.view" if merge.entity_type == "owner" else "pets.view")
+    result = _entity_merge_output(db, merge)
+    result["source_snapshot"] = merge.source_snapshot
+    if merge.entity_type == "pet" and (
+        user.is_admin or _has_permission(db, user.id, "medical_history.view")
+    ):
+        source_pet = db.get(Pet, merge.source_id)
+        if source_pet is not None:
+            result["source_medical_history"] = source_pet.medical_history or {}
+    log_event(
+        db, request, user, "VIEW_RECONCILIATION_MERGE", "entity_merge", merge.id,
+        new_value={"entity_type": merge.entity_type, "source_id": merge.source_id, "target_id": merge.target_id},
+    )
+    db.commit()
+    result["moves"] = [
+        {
+            "table_key": row.table_key, "record_id": row.record_id,
+            "source_entity_id": row.source_entity_id, "target_entity_id": row.target_entity_id,
+        }
+        for row in db.scalars(
+            select(EntityMergeMove).where(EntityMergeMove.merge_id == merge.id)
+            .order_by(EntityMergeMove.table_key, EntityMergeMove.record_id)
+        ).all()
+    ]
+    return result
+
+
+@app.post("/api/reconciliation/merges/{merge_id}/reverse")
+def reverse_entity_merge(
+    merge_id: int,
+    payload: EntityMergeReverse,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    merge = db.scalar(
+        select(EntityMerge).where(EntityMerge.id == merge_id).with_for_update()
+    )
+    if not merge:
+        raise HTTPException(404, "Merge record not found")
+    if merge.entity_type == "owner":
+        _merge_permission(db, user, "owners.manage")
+        _merge_permission(db, user, "pets.manage")
+    else:
+        _merge_permission(db, user, "pets.manage")
+
+    fingerprint = hashlib.sha256(json.dumps({
+        "merge_id": merge.id, "reason": payload.reason,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    existing_reversal = db.scalar(
+        select(EntityMergeReversal).where(EntityMergeReversal.idempotency_key == payload.idempotency_key)
+    )
+    if existing_reversal:
+        if existing_reversal.request_fingerprint != fingerprint or existing_reversal.merge_id != merge.id:
+            raise HTTPException(409, "This idempotency key was already used for a different reversal")
+        result = _entity_merge_output(db, merge, duplicate_request=True)
+        result["duplicate_reversal"] = True
+        return result
+    if db.scalar(select(EntityMergeReversal.id).where(EntityMergeReversal.merge_id == merge.id)):
+        raise HTTPException(409, "This merge has already been reversed")
+
+    model = Owner if merge.entity_type == "owner" else Pet
+    entities = db.scalars(
+        select(model).where(model.id.in_([merge.source_id, merge.target_id]))
+        .order_by(model.id).with_for_update()
+    ).all()
+    entity_by_id = {row.id: row for row in entities}
+    source, target = entity_by_id.get(merge.source_id), entity_by_id.get(merge.target_id)
+    if source is None or target is None:
+        raise HTTPException(409, "The original source or target record no longer exists")
+    if not source.archived or target.archived:
+        raise HTTPException(409, "The source must remain archived and the target active before reversal")
+
+    moves = db.scalars(
+        select(EntityMergeMove).where(EntityMergeMove.merge_id == merge.id)
+        .order_by(EntityMergeMove.table_key, EntityMergeMove.record_id).with_for_update()
+    ).all()
+    rows_to_restore = []
+    for move in moves:
+        model_for_move, field_name = _ENTITY_MERGE_TABLES[move.table_key]
+        row = db.scalar(
+            select(model_for_move).where(model_for_move.id == move.record_id).with_for_update()
+        )
+        if row is None or getattr(row, field_name) != merge.target_id:
+            raise HTTPException(
+                409,
+                f"Cannot reverse safely: {move.table_key} record {move.record_id} changed after the merge.",
+            )
+        rows_to_restore.append((row, field_name, move.source_entity_id))
+
+    for row, field_name, original_id in rows_to_restore:
+        setattr(row, field_name, original_id)
+    source.archived = False
+    reversal = EntityMergeReversal(
+        merge_id=merge.id,
+        reason=payload.reason,
+        idempotency_key=payload.idempotency_key,
+        request_fingerprint=fingerprint,
+        reversed_by=user.id,
+    )
+    db.add(reversal)
+    log_event(
+        db, request, user, "ENTITY_MERGE_REVERSED", merge.entity_type, merge.source_id,
+        old_value={"target_id": merge.target_id, "merge_id": merge.id},
+        new_value={"restored_to_source": len(rows_to_restore), "reason": payload.reason},
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        existing_reversal = db.scalar(
+            select(EntityMergeReversal).where(EntityMergeReversal.idempotency_key == payload.idempotency_key)
+        )
+        if existing_reversal and existing_reversal.request_fingerprint == fingerprint:
+            result = _entity_merge_output(db, merge, duplicate_request=True)
+            result["duplicate_reversal"] = True
+            return result
+        raise HTTPException(409, "The reversal conflicted with another transaction; no partial restoration was committed") from exc
+    result = _entity_merge_output(db, merge)
+    result["duplicate_reversal"] = False
+    return result
 
 
 @app.post("/api/visits/{visit_id}/diagnostic-tests")

@@ -6,7 +6,7 @@
 
 ## Current verified evidence (2 January 2027)
 
-- Canonical main commit: `69959412cefa65f498bf03424952ec91437cd2c3`.
+- Application integration SHA tested by run #163: `69959412cefa65f498bf03424952ec91437cd2c3` (later main commits are documentation-only).
 - [Acceptance run #163](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53273409833): all 15 validation jobs and the final V1 automated acceptance gate passed.
 - PRs #18, #19 and #20 are merged. The automated run includes Python 3.12/3.14, coverage, PostgreSQL 17 migration/roles/concurrency, encrypted backup/restore, CodeQL, secret/dependency audits, Windows NSIS install/launch/uninstall and clean first-run provisioning.
 - Windows first-run verified the PostgreSQL 17 service, schema migrations through `0020_entity_reconciliation`, restricted runtime DB role, local HTTPS readiness and service recovery after restart.

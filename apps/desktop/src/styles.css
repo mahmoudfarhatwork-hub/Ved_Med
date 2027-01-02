@@ -188,3 +188,44 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 @media(max-width:650px){.reconciliation-intro{align-items:stretch;flex-direction:column}.reconciliation-tabs button{flex:1}.reconciliation-records{grid-template-columns:1fr}.reconciliation-direction{grid-template-columns:1fr}.reconciliation-arrow{transform:rotate(-90deg)}}
 
 .reconciliation-source-history{margin:12px 0;padding:12px;border:1px solid #e0e9e6;border-radius:9px;background:#f7faf8}.reconciliation-source-history h4{margin:0 0 8px;color:#3e6558;font-size:11px}.reconciliation-source-history pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:6px;background:#fff;padding:10px;color:#40585b;font:10px/1.7 ui-monospace,monospace}
+
+
+/* Local server health monitor */
+.server-health-page .server-health-list{display:grid;gap:0}
+.server-health-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 4px;border-top:1px solid #edf1f1}
+.server-health-row>span{font-size:12px;color:#405d61;font-weight:600}
+.health-pill,.server-health-row strong{display:inline-flex;align-items:center;justify-content:center;border-radius:20px;padding:5px 11px;font-size:10px;font-weight:700}
+.health-good{background:#e8f6ef;color:#26724f}
+.health-warning{background:#fff5e6;color:#946b2e}
+.health-bad{background:#fbeeed;color:#a34d46}
+.server-health-page .notice{margin-top:14px}
+
+/* Dedicated A4 medical report preview */
+.print-preview-toolbar{position:sticky;top:0;z-index:1000;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:12px 18px;background:#173b3b;color:#fff;box-shadow:0 3px 14px rgba(10,35,35,.16)}
+.print-preview-toolbar span{font-size:12px;font-weight:700;margin-inline-end:10px}
+.preview-action{border:1px solid rgba(255,255,255,.38);border-radius:8px;padding:9px 14px;background:transparent;color:#fff;font:inherit;font-size:11px;font-weight:700;cursor:pointer}
+.preview-action.primary-preview{background:#fff;color:#173b3b;border-color:#fff}
+.preview-action:focus-visible{outline:3px solid #f6d36f;outline-offset:3px}
+.medical-print-preview{display:block;min-height:100vh;background:#edf1ef}
+.medical-print-preview .sidebar,.medical-print-preview .topbar,.medical-print-preview .mobile-nav-backdrop{display:none!important}
+.medical-print-preview .main-area{width:100%;margin:0}
+.medical-print-preview .content{max-width:1050px;margin:0 auto;padding:24px 18px}
+.medical-print-preview .page-heading{display:none!important}
+.medical-print-preview .case-layout{display:block}
+.medical-print-preview .pets-panel{display:none!important}
+.medical-print-preview .record-panel{max-width:900px;margin:0 auto;padding:26px;background:#fff;border:1px solid #dfe7e3;box-shadow:0 8px 28px rgba(27,56,49,.08)}
+.medical-print-preview .record-heading .heading-actions{display:none!important}
+.medical-print-preview .print-report-header{display:block!important;direction:rtl;text-align:right;border-bottom:2px solid #315f60;padding-bottom:12px;margin-bottom:16px}
+.medical-print-preview .print-report-header h1{margin:12px 0 6px;font-size:22px}
+.medical-print-preview .print-report-header p,.medical-print-preview .print-clinic-contact{line-height:1.8;overflow-wrap:anywhere}
+.medical-print-preview .medical-card,.medical-print-preview .data-section{direction:rtl;text-align:right}
+.medical-print-preview .record-panel{direction:rtl}
+@media print{
+  .medical-print-preview{display:block!important;min-height:0;background:#fff!important}
+  .medical-print-preview .print-preview-toolbar{display:none!important}
+  .medical-print-preview .main-area{width:100%!important;margin:0!important}
+  .medical-print-preview .content{max-width:none!important;margin:0!important;padding:0!important}
+  .medical-print-preview .record-panel{max-width:none!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important}
+  .medical-print-preview .print-report-header{display:block!important;direction:rtl!important;text-align:right!important}
+  .medical-print-preview .medical-card,.medical-print-preview .fact,.medical-print-preview .record-subsection{break-inside:avoid}
+}

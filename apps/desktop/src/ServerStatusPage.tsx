@@ -16,7 +16,7 @@ function statusLabel(key:HealthKey,value:string):string {
     reachable:'متصلة',
     unavailable:'غير متاحة',
     current:'محدّث',
-    unknown:'غير معروف',
+    unknown:'غير معروف',\n    not_checked:'لم يتم التحقق في بيئة التطوير',
     writable:'قابل للكتابة',
     not_configured:'لم يتم إعدادها',
     available:'متاحة',
@@ -28,7 +28,7 @@ function statusLabel(key:HealthKey,value:string):string {
 
 function statusTone(value:string):string {
   if (['reachable','current','writable','available'].includes(value)) return 'health-good';
-  if (['not_configured','unknown','read_only','same_volume'].includes(value)) return 'health-warning';
+  if (['not_configured','unknown','not_checked','read_only','same_volume'].includes(value)) return 'health-warning';
   return 'health-bad';
 }
 

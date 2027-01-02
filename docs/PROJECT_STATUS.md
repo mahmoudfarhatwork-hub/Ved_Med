@@ -1,6 +1,6 @@
 # Vet_Med — Current Project Status
 
-**Snapshot:** 28 December 2026  
+**Snapshot:** 2 January 2027
 **Canonical repository:** [mahmoudfarhatwork-hub/Ved_Med](https://github.com/mahmoudfarhatwork-hub/Ved_Med)  
 **Source version:** `0.4.21` candidate; not a final release.
 
@@ -28,9 +28,9 @@ All three feature branches now form a continuous stack, with latest parent commi
 
 | PR | Branch → base | Current head | Latest run | Status |
 |---|---|---|---|---|
-| [#18 — clinic onboarding, LAN discovery and server migration](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/18) | `feat/tokenless-first-admin-staff-profiles` → `main` | `d44f1c0ed74517e0b1dd1d581da78b5a46f2155e` | [#52357569889](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357569889) | Draft; **16/16 jobs passed**, including Windows clean first-run. |
-| [#19 — invoice stock returns and safe voids](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/19) | `feat/invoice-stock-returns` → #18 | `1dcde32c5995db2edda4d72cd4aef32966cce7e1` | [#52357647107](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52357647107) | Draft; **16/16 jobs passed**, including Windows clean first-run. |
-| [#20 — reversible owner/pet duplicate reconciliation](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/20) | `feat/owner-pet-reconciliation` → #19 | `44577be9e468198256a5ae6fe54856f66db9570b` | [#52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492) | Draft; pagination/truncation fix and 3,002-record regression test added; exact-head CI is running. Previous head #383f374 passed 16/16. |
+| [#18 — clinic onboarding, LAN discovery and server migration](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/18) | `feat/tokenless-first-admin-staff-profiles` → `main` | `122a1fe0bb289c95cdad363a69e5fd14f5db241f` | [#53138333225](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53138333225) | Open, not draft; V1 acceptance and Windows first-run passed. SonarCloud check cancelled. |
+| [#19 — invoice stock returns and safe voids](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/19) | `feat/invoice-stock-returns` → #18 | `aff1cac1a34b61729d55e567ab48ff711812e883` | [#52366605920](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52366605920) | Open, not draft; V1 acceptance and Windows first-run passed. SonarCloud check cancelled. |
+| [#20 — reversible owner/pet duplicate reconciliation](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/20) | `feat/owner-pet-reconciliation` → #19 | `35c88d26d474b17f692deb9dac4d0d3ab6a57572` | [#52366729342](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52366729342) | Open, not draft; current pagination fix, V1 acceptance and Windows first-run passed. SonarCloud check cancelled. |
 
 ### Exact-head validation
 
@@ -44,7 +44,7 @@ All three feature branches now form a continuous stack, with latest parent commi
 - Full-history secret scanning.
 - Python, npm and Rust dependency audits.
 - Frontend typecheck/build; Windows baseline, PowerShell validation, FlaUI test-project build and npm lockfile checks.
-- On #18 and #19, Windows NSIS build, install/launch/uninstall smoke test and clean first-run provisioning all passed. PR #20's previous head also passed 16/16 including Windows; the current pagination-fix head is being retested in run #52360940492.
+- On the current heads of #18, #19 and #20, Windows NSIS build, install/launch/uninstall smoke test and clean first-run provisioning passed. The #20 pagination fix and 3,002-record regression test are included in its passing exact-head run.
 
 The earlier #18 failures #52355046453 and #52355953418 were on superseded SHAs and exposed two test-fixture issues (invalid UDP port 0 and closing transports after the event loop closed); both were corrected before #18's successful exact-head run. A later manual review found silent candidate truncation in #20; the current fix removes the 3,000-record and first-20 cutoffs, adds offset pagination, and tests a 3,002-owner duplicate group.
 
@@ -52,8 +52,8 @@ The earlier #18 failures #52355046453 and #52355953418 were on superseded SHAs a
 
 - #19 is clean and ahead of #18; it no longer has the old 4-commit divergence.
 - #20 is clean and ahead of #19; it is correctly stacked on the invoice-return branch.
-- PR bodies were refreshed to describe the real bases, exact heads, current runs and remaining acceptance gates.
-- All three remain Draft. No feature PR has been merged to main in this pass.
+- The three PRs retain their stacked bases and current heads; the latest exact-head acceptance runs passed.
+- All three are open, not draft, and unmerged. No feature PR has been merged to `main` in this review.
 
 ## Other open Draft PRs
 
@@ -67,8 +67,7 @@ The earlier #18 failures #52355046453 and #52355953418 were on superseded SHAs a
 ## Integration and V1 software-acceptance gates
 
 **Feature integration into `main`**
-- #18 and #19 have passed 16/16 exact-head CI jobs, including Windows clean first-run.
-- #20's current pagination/truncation fix is under exact-head CI in run [#52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492).
+- #18, #19 and #20 have passing exact-head V1 acceptance runs, including Windows clean first-run; their SonarCloud checks were cancelled.
 - Merge only after the latest exact-head workflow passes, the dependency stack is clean, and there are no unresolved critical/high security findings. Because the PRs are stacked by base branch, merge in reverse dependency order: #20 into #19, then #19 into #18, then #18 into `main`.
 - Merging feature code into `main` does **not** mean Local V1 is software-accepted or ready for deployment.
 

@@ -43,6 +43,7 @@ def _assert_python_tls_client_trusts_server_certificate(
                 with server_context.wrap_socket(connection, server_side=True) as tls_connection:
                     if tls_connection.recv(1) != b"x":
                         raise AssertionError("TLS client did not complete the certificate-verification probe")
+                    tls_connection.unwrap().close()
         except Exception as exc:
             server_errors.append(exc)
 
@@ -52,6 +53,7 @@ def _assert_python_tls_client_trusts_server_certificate(
         with socket.create_connection(listener.getsockname(), timeout=5) as connection:
             with client_context.wrap_socket(connection, server_hostname=server_hostname) as tls_connection:
                 tls_connection.sendall(b"x")
+                tls_connection.unwrap().close()
     finally:
         server_thread.join(timeout=5)
         listener.close()

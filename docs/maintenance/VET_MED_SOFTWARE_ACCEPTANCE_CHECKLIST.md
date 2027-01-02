@@ -1,8 +1,19 @@
 # Vet_Med V1 — Software Acceptance Checklist
 
-**Revision date:** 24 December 2026  
+**Revision date:** 2 January 2027  
 **Purpose:** Verify the software as a Windows desktop/LAN application using reproducible automated checks, clean virtual machines and synthetic data.  
 **Scope:** Software completion and release readiness only. A real clinic, clinic-owner approval and real patient data are not required.
+
+## Current verified evidence (2 January 2027)
+
+- Canonical main commit: `69959412cefa65f498bf03424952ec91437cd2c3`.
+- [Acceptance run #163](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53273409833): all 15 validation jobs and the final V1 automated acceptance gate passed.
+- PRs #18, #19 and #20 are merged. The automated run includes Python 3.12/3.14, coverage, PostgreSQL 17 migration/roles/concurrency, encrypted backup/restore, CodeQL, secret/dependency audits, Windows NSIS install/launch/uninstall and clean first-run provisioning.
+- Windows first-run verified the PostgreSQL 17 service, schema migrations through `0020_entity_reconciliation`, restricted runtime DB role, local HTTPS readiness and service recovery after restart.
+- **Not yet evidenced:** two separate Windows VMs/test PCs communicating over an isolated LAN; full disposable-VM backup failure/rollback scenarios; a full OS reboot and upgrade/repair; broad manual RTL/localization/accessibility review.
+- The temporary `0.4.21` CI installer is unsigned and is not a published production release. The canonical repository has 0 published GitHub Releases and 17 draft/test builds.
+
+The evidence above records automated checks only. It does not waive any unchecked acceptance item below.
 
 ## 1. Source and version integrity
 

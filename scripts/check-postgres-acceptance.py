@@ -35,12 +35,15 @@ from app.models import (
     InvoiceItem,
     InvoiceStockReturn,
     InvoiceStockReturnLine,
+    EntityMerge,
+    EntityMergeMove,
+    EntityMergeReversal,
     User,
     Vaccination,
     Visit,
 )
 
-EXPECTED_REVISIONS = {"0016_login_attempt_ip_index", "0017_login_throttle_indexes", "0018_user_profile_details", "0019_invoice_stock_returns"}
+EXPECTED_REVISIONS = {"0016_login_attempt_ip_index", "0017_login_throttle_indexes", "0018_user_profile_details", "0019_invoice_stock_returns", "0020_entity_reconciliation"}
 
 
 def require(condition: bool, message: str) -> None:
@@ -121,6 +124,7 @@ def main() -> None:
                 "inventory_receipts", "inventory_batches",
                 "stock_movements", "inventory_dispenses", "supplier_returns", "supplier_return_lines", "supplier_credit_settlements", "inventory_unit_conversions",
                 "invoice_stock_returns", "invoice_stock_return_lines",
+                "entity_merges", "entity_merge_moves", "entity_merge_reversals",
             }
             existing_tables = set(
                 connection.execute(
@@ -378,6 +382,35 @@ def main() -> None:
                 reason="PostgreSQL invoice return movement acceptance probe",
                 created_by=user.id,
             )
+            entity_merge = EntityMerge(
+                entity_type="owner",
+                source_id=800001,
+                target_id=800002,
+                reason="PostgreSQL entity reconciliation acceptance probe",
+                idempotency_key=f"PG-MERGE-{suffix}",
+                request_fingerprint=hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+                source_snapshot={"probe": True},
+                created_by=user.id,
+            )
+            session.add(entity_merge)
+            session.flush()
+            entity_merge_move = EntityMergeMove(
+                merge_id=entity_merge.id,
+                table_key="pets.owner_id",
+                record_id=800003,
+                source_entity_id=800001,
+                target_entity_id=800002,
+            )
+            entity_merge_reversal = EntityMergeReversal(
+                merge_id=entity_merge.id,
+                reason="PostgreSQL reversal ledger acceptance probe",
+                idempotency_key=f"PG-MERGE-REV-{suffix}",
+                request_fingerprint=hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+                reversed_by=user.id,
+            )
+            session.add_all([entity_merge_move, entity_merge_reversal])
+            session.flush()
+
             session.add_all([audit_event, cashbook_entry, stock_movement, dispense, invoice_return_movement])
             session.flush()
 
@@ -422,6 +455,18 @@ def main() -> None:
                 session, InvoiceStockReturnLine, invoice_stock_return_line.id, "invoice_stock_return_lines",
                 {"quantity": Decimal("2.000")},
             )
+            rejected += expect_append_only_rejection(
+                session, EntityMerge, entity_merge.id, "entity_merges",
+                {"reason": "tampered"},
+            )
+            rejected += expect_append_only_rejection(
+                session, EntityMergeMove, entity_merge_move.id, "entity_merge_moves",
+                {"target_entity_id": 800004},
+            )
+            rejected += expect_append_only_rejection(
+                session, EntityMergeReversal, entity_merge_reversal.id, "entity_merge_reversals",
+                {"reason": "tampered"},
+            )
             # Deactivation is the only allowed update. The immutable definition
             # cannot be altered, reactivated or deleted after it has been created.
             conversion.is_active = False
@@ -442,12 +487,12 @@ def main() -> None:
             conversion_rejected += expect_conversion_guard_rejection(
                 session, InventoryUnitConversion, conversion.id, None, "DELETE", "cannot be deleted",
             )
-            require(rejected == 20, f"Expected 20 rejected ledger mutations, received {rejected}.")
+            require(rejected == 26, f"Expected 26 rejected ledger mutations, received {rejected}.")
             require(conversion_rejected == 4, f"Expected 4 rejected package-unit definition mutations, received {conversion_rejected}.")
             session.rollback()
 
         print(f"PostgreSQL 17 migration: PASS (Alembic head {revision})")
-        print("PostgreSQL append-only guards: PASS (20 UPDATE/DELETE attempts rejected across 9 protected ledger tables)")
+        print("PostgreSQL append-only guards: PASS (26 UPDATE/DELETE attempts rejected across 12 protected ledger tables)")
         print("PostgreSQL package-unit immutability: PASS (3 definition mutations rejected)")
         print("PostgreSQL acceptance: PASS")
     finally:

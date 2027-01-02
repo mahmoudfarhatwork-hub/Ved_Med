@@ -1006,6 +1006,43 @@ class SupplierCreditSettlementCreate(BaseModel):
         return value
 
 
+class EntityMergeCreate(BaseModel):
+    target_id: int = Field(gt=0)
+    reason: str = Field(min_length=3, max_length=500)
+    idempotency_key: str = Field(min_length=16, max_length=64)
+
+    @field_validator("reason")
+    @classmethod
+    def merge_reason_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("A merge reason is required")
+        return value
+
+    @field_validator("idempotency_key", "reason", mode="before")
+    @classmethod
+    def strip_merge_text(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class EntityMergeReverse(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+    idempotency_key: str = Field(min_length=16, max_length=64)
+
+    @field_validator("reason")
+    @classmethod
+    def reversal_reason_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("A reversal reason is required")
+        return value
+
+    @field_validator("idempotency_key", "reason", mode="before")
+    @classmethod
+    def strip_reversal_text(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
 class FollowUpIn(BaseModel):
     due_at: datetime
     description: str = Field(min_length=1, max_length=10000)

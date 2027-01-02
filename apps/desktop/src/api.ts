@@ -1,4 +1,4 @@
-import type { ClinicProfile, Invoice, InvoiceDetail, InvoiceStockReturn, Owner, Pet, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryUnitConversion, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement } from './types';
+import type { ClinicProfile, EntityMergeDetail, EntityMergePreview, EntityMergeSummary, Invoice, InvoiceDetail, InvoiceStockReturn, Owner, Pet, ReconciliationCandidates, ReconciliationEntityType, User, Visit, StaffUser, PetMedicalReport, PatientTimelineItem, CashbookSnapshot, InventoryItem, InventoryUnitConversion, InventoryBatch, InventoryReceipt, SupplierReturnDocument, StockMovement, BackupsSnapshot, BackupVerifyResult, SupplierCreditSettlement } from './types';
 
 const TOKEN_KEY = 'vetmed.access_token';
 const DEVICE_KEY = 'vetmed.device_id';
@@ -163,6 +163,17 @@ export const api = {
   deleteOwnerPhoto: (id:number) => request<{ok:boolean}>(`/api/owners/${id}/photo`,{method:'DELETE'}),
   uploadOwnerPhoto: (id:number, file:File) => { const form=new FormData(); form.append('file',file); return request<{id:number;sha256:string;size_bytes:number;content_type:string}>(`/api/owners/${id}/photo`,{method:'POST',body:form}); },
   owner: (id: number) => request<{owner: Owner; pet_count: number; pets: Pet[]}>(`/api/owners/${id}`),
+  reconciliationCandidates: (entityType:ReconciliationEntityType, limit=100, offset=0) =>
+    request<ReconciliationCandidates>(`/api/reconciliation/candidates?entity_type=${entityType}&limit=${limit}&offset=${offset}`),
+  previewEntityMerge: (entityType:ReconciliationEntityType, sourceId:number, targetId:number) =>
+    request<EntityMergePreview>(`/api/reconciliation/${entityType}/${sourceId}/preview?target_id=${targetId}`),
+  createEntityMerge: (entityType:ReconciliationEntityType, sourceId:number, body:{target_id:number;reason:string;idempotency_key:string}) =>
+    request<EntityMergeSummary>(`/api/reconciliation/${entityType}/${sourceId}/merge`,{method:'POST',body:JSON.stringify(body)}),
+  entityMerges: (entityType?:ReconciliationEntityType, limit=100) =>
+    request<EntityMergeSummary[]>(`/api/reconciliation/merges?limit=${limit}${entityType ? `&entity_type=${entityType}` : ''}`),
+  entityMerge: (id:number) => request<EntityMergeDetail>(`/api/reconciliation/merges/${id}`),
+  reverseEntityMerge: (id:number, body:{reason:string;idempotency_key:string}) =>
+    request<EntityMergeSummary & {duplicate_reversal?:boolean}>(`/api/reconciliation/merges/${id}/reverse`,{method:'POST',body:JSON.stringify(body)}),
   createPet: (ownerId: number, body: {name: string; species: string; breed?: string; sex?: string; date_of_birth?:string; color?:string; distinguishing_marks?:string; microchip_id?:string; reproductive_status?:string}) => request<Pet>(`/api/owners/${ownerId}/pets`, { method: 'POST', body: JSON.stringify(body) }),
   updatePet: (id:number, body: {name:string; species:string; breed?:string; sex?:string; date_of_birth?:string; color?:string; distinguishing_marks?:string; microchip_id?:string; reproductive_status?:string}) => request<Pet>(`/api/pets/${id}`, {method:'PUT',body:JSON.stringify(body)}),
   archivePet: (id:number) => request<{ok:boolean}>(`/api/pets/${id}/archive`, {method:'POST'}),

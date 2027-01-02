@@ -582,6 +582,69 @@ class InvoiceStockReturnLine(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class EntityMerge(Base):
+    """Immutable record of an owner or pet consolidation operation."""
+    __tablename__ = "entity_merges"
+    __table_args__ = (
+        CheckConstraint("entity_type IN ('owner', 'pet')", name="ck_entity_merges_type"),
+        CheckConstraint("source_id > 0 AND target_id > 0 AND source_id <> target_id", name="ck_entity_merges_distinct_entities"),
+        UniqueConstraint("idempotency_key", name="uq_entity_merges_idempotency_key"),
+        Index("ix_entity_merges_type_source_created", "entity_type", "source_id", "created_at"),
+        Index("ix_entity_merges_type_target_created", "entity_type", "target_id", "created_at"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entity_type: Mapped[str] = mapped_column(String(12), nullable=False)
+    source_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_snapshot: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class EntityMergeMove(Base):
+    """Records one foreign-key reassignment so it can be reversed exactly."""
+    __tablename__ = "entity_merge_moves"
+    __table_args__ = (
+        CheckConstraint(
+            "table_key IN ('pets.owner_id', 'profile_photos.owner_id', 'visits.pet_id', "
+            "'vaccinations.pet_id', 'followups.pet_id', 'hospitalizations.pet_id', "
+            "'attachments.pet_id', 'profile_photos.pet_id')",
+            name="ck_entity_merge_moves_table_key",
+        ),
+        CheckConstraint("record_id > 0 AND source_entity_id > 0 AND target_entity_id > 0", name="ck_entity_merge_moves_positive_ids"),
+        CheckConstraint("source_entity_id <> target_entity_id", name="ck_entity_merge_moves_distinct_entities"),
+        UniqueConstraint("merge_id", "table_key", "record_id", name="uq_entity_merge_moves_record"),
+        Index("ix_entity_merge_moves_merge_id", "merge_id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    merge_id: Mapped[int] = mapped_column(ForeignKey("entity_merges.id", ondelete="RESTRICT"), nullable=False)
+    table_key: Mapped[str] = mapped_column(String(40), nullable=False)
+    record_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_entity_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_entity_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class EntityMergeReversal(Base):
+    """Append-only marker proving that an earlier merge was reversed."""
+    __tablename__ = "entity_merge_reversals"
+    __table_args__ = (
+        UniqueConstraint("merge_id", name="uq_entity_merge_reversals_merge_id"),
+        UniqueConstraint("idempotency_key", name="uq_entity_merge_reversals_idempotency_key"),
+        Index("ix_entity_merge_reversals_created", "created_at"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    merge_id: Mapped[int] = mapped_column(ForeignKey("entity_merges.id", ondelete="RESTRICT"), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    reversed_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class FollowUp(Base):
     __tablename__ = "followups"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

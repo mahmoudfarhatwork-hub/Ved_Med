@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from app.audit import verify_audit_chain
 from app.database import get_db
 from app.main import app
-from app.models import InventoryUnitConversion
+from app.models import InventoryUnitConversion, Owner
 
 
 def test_health(client):
@@ -3835,3 +3835,276 @@ def test_physical_invoice_return_does_not_automatically_refund_money(client, adm
     assert [row["kind"] for row in detail_after["payments"]] == ["payment"]
     assert detail_after["items"][0]["stock_allocations"][0]["returned_quantity"] == "1.000"
 
+
+
+
+
+def test_owner_reconciliation_candidates_cover_large_groups_and_paginate(client, admin_headers):
+    session_factory = client.app.state.test_session_factory
+    with session_factory() as db:
+        owners = [
+            Owner(
+                owner_code=f"PAGE-{index:04d}",
+                full_name=f"Pagination Owner {index:04d}",
+                phone="+201099900001",
+                archived=False,
+            )
+            for index in range(3002)
+        ]
+        db.add_all(owners)
+        db.commit()
+        last_owner_id = owners[-1].id
+
+    first_page = client.get(
+        "/api/reconciliation/candidates?entity_type=owner&limit=100&offset=0",
+        headers=admin_headers,
+    )
+    assert first_page.status_code == 200, first_page.text
+    first_payload = first_page.json()
+    assert first_payload["candidate_count"] == 3001
+    assert len(first_payload["candidates"]) == 100
+    assert first_payload["offset"] == 0
+    assert first_payload["limit"] == 100
+    assert first_payload["has_more"] is True
+    assert last_owner_id not in {
+        row_id
+        for candidate in first_payload["candidates"]
+        for row_id in (candidate["first"]["id"], candidate["second"]["id"])
+    }
+
+    last_page = client.get(
+        "/api/reconciliation/candidates?entity_type=owner&limit=100&offset=3000",
+        headers=admin_headers,
+    )
+    assert last_page.status_code == 200, last_page.text
+    last_payload = last_page.json()
+    assert last_payload["candidate_count"] == 3001
+    assert len(last_payload["candidates"]) == 1
+    assert last_payload["offset"] == 3000
+    assert last_payload["has_more"] is False
+    assert last_owner_id in {
+        last_payload["candidates"][0]["first"]["id"],
+        last_payload["candidates"][0]["second"]["id"],
+    }
+
+
+def test_owner_duplicate_review_merge_preserves_pets_and_can_be_reversed(client, admin_headers):
+    source = client.post(
+        "/api/owners", headers=admin_headers,
+        json={"full_name": "Owner Source Record", "phone": "+201055500123", "email": "source@example.test"},
+    ).json()
+    target = client.post(
+        "/api/owners", headers=admin_headers,
+        json={"full_name": "Owner Surviving Record", "phone": "01055500123", "email": "target@example.test"},
+    ).json()
+    pet = client.post(
+        f"/api/owners/{source['id']}/pets", headers=admin_headers,
+        json={"name": "Milo", "species": "Cat"},
+    ).json()
+    visit = client.post(
+        f"/api/pets/{pet['id']}/visits", headers=admin_headers,
+        json={"chief_complaint": "Preserve clinical history during owner reconciliation"},
+    ).json()
+    invoice = client.post(
+        "/api/finance/invoices", headers=admin_headers,
+        json={
+            "visit_id": visit["id"],
+            "items": [{"description": "Consultation", "quantity": "1.000", "unit_price": "100.00"}],
+            "idempotency_key": "owner-merge-invoice-001",
+        },
+    )
+    assert invoice.status_code == 200, invoice.text
+
+    candidates = client.get(
+        "/api/reconciliation/candidates?entity_type=owner",
+        headers=admin_headers,
+    )
+    assert candidates.status_code == 200, candidates.text
+    matching = [
+        row for row in candidates.json()["candidates"]
+        if {row["first"]["id"], row["second"]["id"]} == {source["id"], target["id"]}
+    ]
+    assert len(matching) == 1
+    assert "same_normalised_phone" in matching[0]["reasons"]
+    assert matching[0]["automatic_merge"] is False
+
+    preview = client.get(
+        f"/api/reconciliation/owner/{source['id']}/preview?target_id={target['id']}",
+        headers=admin_headers,
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["movable_records"]["pets.owner_id"] == 1
+
+    merge_body = {
+        "target_id": target["id"],
+        "reason": "Duplicate owner account confirmed against clinic records",
+        "idempotency_key": "owner-merge-review-001",
+    }
+    merged = client.post(
+        f"/api/reconciliation/owner/{source['id']}/merge",
+        headers=admin_headers,
+        json=merge_body,
+    )
+    assert merged.status_code == 200, merged.text
+    assert merged.json()["moved_record_counts"]["pets.owner_id"] == 1
+    assert merged.json()["reversed"] is False
+
+    replay = client.post(
+        f"/api/reconciliation/owner/{source['id']}/merge",
+        headers=admin_headers,
+        json=merge_body,
+    )
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["duplicate_request"] is True
+    assert replay.json()["id"] == merged.json()["id"]
+
+    pet_after_merge = client.get(f"/api/pets/{pet['id']}", headers=admin_headers)
+    assert pet_after_merge.status_code == 200, pet_after_merge.text
+    assert pet_after_merge.json()["pet"]["owner_id"] == target["id"]
+    target_detail = client.get(f"/api/owners/{target['id']}", headers=admin_headers)
+    assert target_detail.status_code == 200, target_detail.text
+    assert [row["id"] for row in target_detail.json()["pets"]] == [pet["id"]]
+    assert client.get(f"/api/owners/{source['id']}", headers=admin_headers).status_code == 404
+    invoice_detail = client.get(
+        f"/api/finance/invoices/{invoice.json()['id']}", headers=admin_headers
+    )
+    assert invoice_detail.status_code == 200, invoice_detail.text
+    assert invoice_detail.json()["owner_id"] == source["id"]
+    assert invoice_detail.json()["pet_id"] == pet["id"]
+
+    reversed_result = client.post(
+        f"/api/reconciliation/merges/{merged.json()['id']}/reverse",
+        headers=admin_headers,
+        json={
+            "reason": "The clinic confirmed these were separate owner records",
+            "idempotency_key": "owner-merge-reverse-001",
+        },
+    )
+    assert reversed_result.status_code == 200, reversed_result.text
+    assert reversed_result.json()["reversed"] is True
+
+    pet_after_reversal = client.get(f"/api/pets/{pet['id']}", headers=admin_headers)
+    assert pet_after_reversal.status_code == 200, pet_after_reversal.text
+    assert pet_after_reversal.json()["pet"]["owner_id"] == source["id"]
+    assert client.get(f"/api/owners/{source['id']}", headers=admin_headers).status_code == 200
+    history = client.get(
+        f"/api/pets/{pet['id']}/visits", headers=admin_headers
+    )
+    assert history.status_code == 200
+    assert [row["id"] for row in history.json()] == [visit["id"]]
+
+
+def test_pet_duplicate_review_merge_moves_visits_and_reversal_restores_them(client, admin_headers):
+    owner = client.post(
+        "/api/owners", headers=admin_headers,
+        json={"full_name": "Pet Reconciliation Owner", "phone": "+201055500234"},
+    ).json()
+    source = client.post(
+        f"/api/owners/{owner['id']}/pets", headers=admin_headers,
+        json={"name": "Milo", "species": "Cat", "date_of_birth": "2024-01-01"},
+    ).json()
+    target = client.post(
+        f"/api/owners/{owner['id']}/pets", headers=admin_headers,
+        json={"name": "  MILO  ", "species": "cat", "date_of_birth": "2024-01-01"},
+    ).json()
+    assert client.put(
+        f"/api/pets/{source['id']}/medical-history",
+        headers=admin_headers,
+        json={"allergies": ["Preserve this history"], "notes": "Source snapshot remains available"},
+    ).status_code == 200
+    visit = client.post(
+        f"/api/pets/{source['id']}/visits", headers=admin_headers,
+        json={"chief_complaint": "Preserve visit through pet reconciliation"},
+    ).json()
+
+    candidates = client.get(
+        "/api/reconciliation/candidates?entity_type=pet",
+        headers=admin_headers,
+    )
+    assert candidates.status_code == 200, candidates.text
+    matching = [
+        row for row in candidates.json()["candidates"]
+        if {row["first"]["id"], row["second"]["id"]} == {source["id"], target["id"]}
+    ]
+    assert len(matching) == 1
+    assert "same_owner_name_species_and_birth_date" in matching[0]["reasons"]
+    assert matching[0]["automatic_merge"] is False
+
+    preview = client.get(
+        f"/api/reconciliation/pet/{source['id']}/preview?target_id={target['id']}",
+        headers=admin_headers,
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["movable_records"]["visits.pet_id"] == 1
+
+    merged = client.post(
+        f"/api/reconciliation/pet/{source['id']}/merge",
+        headers=admin_headers,
+        json={
+            "target_id": target["id"],
+            "reason": "Duplicate patient record confirmed",
+            "idempotency_key": "pet-merge-review-001",
+        },
+    )
+    assert merged.status_code == 200, merged.text
+    visits_after_merge = client.get(
+        f"/api/pets/{target['id']}/visits", headers=admin_headers
+    )
+    assert visits_after_merge.status_code == 200, visits_after_merge.text
+    assert [row["id"] for row in visits_after_merge.json()] == [visit["id"]]
+    merge_detail = client.get(
+        f"/api/reconciliation/merges/{merged.json()['id']}", headers=admin_headers
+    )
+    assert merge_detail.status_code == 200, merge_detail.text
+    assert merge_detail.json()["source_medical_history"]["allergies"] == ["Preserve this history"]
+    assert client.get(
+        f"/api/pets/{source['id']}", headers=admin_headers
+    ).status_code == 404
+
+    reversed_result = client.post(
+        f"/api/reconciliation/merges/{merged.json()['id']}/reverse",
+        headers=admin_headers,
+        json={
+            "reason": "The records represent different animals",
+            "idempotency_key": "pet-merge-reverse-001",
+        },
+    )
+    assert reversed_result.status_code == 200, reversed_result.text
+    visits_after_reversal = client.get(
+        f"/api/pets/{source['id']}/visits", headers=admin_headers
+    )
+    assert visits_after_reversal.status_code == 200, visits_after_reversal.text
+    assert [row["id"] for row in visits_after_reversal.json()] == [visit["id"]]
+    source_detail = client.get(f"/api/pets/{source['id']}", headers=admin_headers)
+    assert source_detail.status_code == 200, source_detail.text
+    assert source_detail.json()["pet"]["medical_history"]["allergies"] == ["Preserve this history"]
+
+
+def test_pet_merge_rejects_different_owners(client, admin_headers):
+    first_owner = client.post(
+        "/api/owners", headers=admin_headers,
+        json={"full_name": "First Pet Owner", "phone": "+201055500345"},
+    ).json()
+    second_owner = client.post(
+        "/api/owners", headers=admin_headers,
+        json={"full_name": "Second Pet Owner", "phone": "+201055500456"},
+    ).json()
+    source = client.post(
+        f"/api/owners/{first_owner['id']}/pets", headers=admin_headers,
+        json={"name": "Cross Owner Pet", "species": "Dog"},
+    ).json()
+    target = client.post(
+        f"/api/owners/{second_owner['id']}/pets", headers=admin_headers,
+        json={"name": "Cross Owner Pet", "species": "Dog"},
+    ).json()
+
+    rejected = client.post(
+        f"/api/reconciliation/pet/{source['id']}/merge",
+        headers=admin_headers,
+        json={
+            "target_id": target["id"],
+            "reason": "This must not cross owners",
+            "idempotency_key": "pet-cross-owner-merge",
+        },
+    )
+    assert rejected.status_code == 409

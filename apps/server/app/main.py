@@ -43,6 +43,7 @@ from .config import (
 from .database import Base, SQLITE_VISIT_ANESTHESIA_GUARD, engine, get_db
 from .models import (
     AnesthesiaObservation, AnesthesiaRecord, Attachment, AuthSession, AuditEvent, CashbookEntry,
+    EntityMerge, EntityMergeMove, EntityMergeReversal,
     Diagnosis, DiagnosticTest, Expense, FollowUp, Hospitalization, InventoryAdjustment, InventoryBatch,
     InvoiceStockReturn, InvoiceStockReturnLine,
     InventoryItem, InventoryDispense, InventoryReceipt, InventoryUnitConversion, SupplierCreditSettlement, SupplierReturn, SupplierReturnLine, StockMovement, ClinicProfile, Invoice, InvoiceItem, LoginAttempt,
@@ -52,7 +53,7 @@ from .models import (
 from .schemas import (
     AnesthesiaObservationIn, AnesthesiaRecordCreateIn, AnesthesiaRecordIn, AnesthesiaRecordOut, BootstrapIn, ClinicProfileUpdate, DiagnosisIn, DiagnosticTestIn, DischargeIn, FollowUpIn, HospitalizationIn,
     BackupPassphraseIn, ExpenseCreate, InventoryAdjustmentCreate, InventoryItemCreate, InventoryItemUpdate, InventoryUnitConversionCreate, InventoryReceiptCreate, InventoryReceiptPay, InventoryStocktake, SupplierCreditSettlementCreate, SupplierReturnCreate,
-    InvoiceCreate, InvoiceStockReturnCreate, ChangePasswordIn, LoginIn, MedicalHistoryIn, OpeningBalanceCreate, OwnerCreate, OwnerOut, PaymentIn, PetCreate,
+    InvoiceCreate, InvoiceStockReturnCreate, EntityMergeCreate, EntityMergeReverse, ChangePasswordIn, LoginIn, MedicalHistoryIn, OpeningBalanceCreate, OwnerCreate, OwnerOut, PaymentIn, PetCreate,
     PetOut, PermissionIn, PrescriptionIn, ProcedureIn, RefundIn, UserCreate, UserOut,
     VaccinationIn, VisitCreate, VisitOut, VitalIn,
 )
@@ -3613,6 +3614,566 @@ def archive_pet(pet_id: int, request: Request, user: User = Depends(require_perm
     log_event(db, request, user, "ARCHIVE", "pet", pet.id, old_value=False, new_value=True)
     db.commit()
     return {"ok": True}
+
+
+
+
+_ENTITY_MERGE_TABLES = {
+    "pets.owner_id": (Pet, "owner_id"),
+    "profile_photos.owner_id": (ProfilePhoto, "owner_id"),
+    "visits.pet_id": (Visit, "pet_id"),
+    "vaccinations.pet_id": (Vaccination, "pet_id"),
+    "followups.pet_id": (FollowUp, "pet_id"),
+    "hospitalizations.pet_id": (Hospitalization, "pet_id"),
+    "attachments.pet_id": (Attachment, "pet_id"),
+    "profile_photos.pet_id": (ProfilePhoto, "pet_id"),
+}
+_ENTITY_MERGE_SPECS = {
+    "owner": ("pets.owner_id", "profile_photos.owner_id"),
+    "pet": (
+        "visits.pet_id", "vaccinations.pet_id", "followups.pet_id",
+        "hospitalizations.pet_id", "attachments.pet_id", "profile_photos.pet_id",
+    ),
+}
+
+
+def _merge_permission(db: Session, user: User, permission_key: str) -> None:
+    if not user.is_admin and not _has_permission(db, user.id, permission_key):
+        raise HTTPException(403, f"{permission_key} permission is required")
+
+
+def _merge_entity_pair(db: Session, entity_type: str, source_id: int, target_id: int, *, lock: bool = False):
+    if entity_type not in {"owner", "pet"}:
+        raise HTTPException(422, "entity_type must be owner or pet")
+    if source_id == target_id:
+        raise HTTPException(422, "Source and target records must be different")
+    model = Owner if entity_type == "owner" else Pet
+    statement = select(model).where(model.id.in_([source_id, target_id])).order_by(model.id)
+    if lock:
+        statement = statement.with_for_update()
+    rows = db.scalars(statement).all()
+    by_id = {row.id: row for row in rows}
+    source, target = by_id.get(source_id), by_id.get(target_id)
+    if source is None or target is None:
+        raise HTTPException(404, f"{entity_type.title()} record not found")
+    if source.archived or target.archived:
+        raise HTTPException(409, "Archived records cannot be merged; restore them first")
+    if entity_type == "pet" and source.owner_id != target.owner_id:
+        raise HTTPException(409, "Pets must have the same owner. Merge the owner records first if appropriate.")
+    return source, target
+
+
+def _entity_merge_snapshot(entity_type: str, row) -> dict:
+    if entity_type == "owner":
+        return {
+            "id": row.id, "owner_code": row.owner_code, "full_name": row.full_name,
+            "phone": row.phone, "email": row.email, "address": row.address,
+            "notes": row.notes, "archived": row.archived,
+        }
+    return {
+        "id": row.id, "pet_code": row.pet_code, "owner_id": row.owner_id,
+        "name": row.name, "species": row.species, "breed": row.breed,
+        "sex": row.sex, "date_of_birth": row.date_of_birth.isoformat() if row.date_of_birth else None,
+        "color": row.color, "distinguishing_marks": row.distinguishing_marks,
+        "microchip_id": row.microchip_id, "reproductive_status": row.reproductive_status,
+        "archived": row.archived,
+    }
+
+
+def _active_merge_exists(
+    db: Session, entity_type: str, *, source_id: int | None = None, target_id: int | None = None
+) -> bool:
+    statement = (
+        select(EntityMerge.id)
+        .outerjoin(EntityMergeReversal, EntityMergeReversal.merge_id == EntityMerge.id)
+        .where(EntityMerge.entity_type == entity_type, EntityMergeReversal.id.is_(None))
+    )
+    if source_id is not None:
+        statement = statement.where(EntityMerge.source_id == source_id)
+    if target_id is not None:
+        statement = statement.where(EntityMerge.target_id == target_id)
+    return db.scalar(statement.limit(1)) is not None
+
+
+def _entity_merge_output(db: Session, merge: EntityMerge, *, duplicate_request: bool = False) -> dict:
+    moves = db.scalars(
+        select(EntityMergeMove)
+        .where(EntityMergeMove.merge_id == merge.id)
+        .order_by(EntityMergeMove.table_key, EntityMergeMove.record_id)
+    ).all()
+    counts: dict[str, int] = {}
+    for move in moves:
+        counts[move.table_key] = counts.get(move.table_key, 0) + 1
+    reversal = db.scalar(
+        select(EntityMergeReversal).where(EntityMergeReversal.merge_id == merge.id)
+    )
+    return {
+        "id": merge.id,
+        "entity_type": merge.entity_type,
+        "source_id": merge.source_id,
+        "target_id": merge.target_id,
+        "reason": merge.reason,
+        "created_at": merge.created_at,
+        "created_by": merge.created_by,
+        "reversed": reversal is not None,
+        "reversal": ({
+            "reason": reversal.reason,
+            "created_at": reversal.created_at,
+            "reversed_by": reversal.reversed_by,
+        } if reversal else None),
+        "moved_record_count": len(moves),
+        "moved_record_counts": counts,
+        "duplicate_request": duplicate_request,
+    }
+
+
+def _normalise_phone_for_match(value: str | None) -> str:
+    digits = re.sub(r"\D", "", value or "")
+    if digits.startswith("0020"):
+        digits = "0" + digits[4:]
+    elif digits.startswith("20") and len(digits) == 12:
+        digits = "0" + digits[2:]
+    elif digits.startswith("00"):
+        digits = digits[2:]
+    return digits if len(digits) >= 8 else ""
+
+
+def _candidate_pairs(groups: dict[str, list], reason: str, candidate_map: dict[tuple[int, int], set[str]]) -> None:
+    """Suggest bounded pairs while ensuring every record in a match group is represented.
+
+    Small groups get the full pair set for easier review. Large groups use
+    adjacent pairs in stable ID order: this keeps work linear rather than
+    quadratic and, unlike the old first-20 cap, does not silently omit later
+    records from duplicate review.
+    """
+    for records in groups.values():
+        ordered = sorted(records, key=lambda row: row.id)
+        if len(ordered) < 2:
+            continue
+        if len(ordered) <= 20:
+            for index, left in enumerate(ordered):
+                for right in ordered[index + 1:]:
+                    candidate_map.setdefault((left.id, right.id), set()).add(reason)
+        else:
+            for left, right in zip(ordered, ordered[1:]):
+                candidate_map.setdefault((left.id, right.id), set()).add(reason)
+
+
+@app.get("/api/reconciliation/candidates")
+def reconciliation_candidates(
+    entity_type: str = "owner",
+    limit: int = 100,
+    offset: int = 0,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if limit < 1 or limit > 200:
+        raise HTTPException(422, "limit must be between 1 and 200")
+    if offset < 0:
+        raise HTTPException(422, "offset must be zero or greater")
+
+    if entity_type == "owner":
+        _merge_permission(db, user, "owners.view")
+        records = db.scalars(
+            select(Owner).where(Owner.archived.is_(False)).order_by(Owner.id)
+        ).all()
+        phone_groups: dict[str, list[Owner]] = {}
+        email_groups: dict[str, list[Owner]] = {}
+        for row in records:
+            phone = _normalise_phone_for_match(row.phone)
+            if phone:
+                phone_groups.setdefault(phone, []).append(row)
+            email = (row.email or "").strip().casefold()
+            if email:
+                email_groups.setdefault(email, []).append(row)
+        candidates: dict[tuple[int, int], set[str]] = {}
+        _candidate_pairs(phone_groups, "same_normalised_phone", candidates)
+        _candidate_pairs(email_groups, "same_email", candidates)
+        by_id = {row.id: row for row in records}
+        ordered_candidates = sorted(candidates.items())
+        total_count = len(ordered_candidates)
+        result = []
+        for (left_id, right_id), reasons in ordered_candidates[offset:offset + limit]:
+            left, right = by_id[left_id], by_id[right_id]
+            result.append({
+                "first": {
+                    "id": left.id, "owner_code": left.owner_code,
+                    "full_name": left.full_name, "phone": left.phone, "email": left.email,
+                },
+                "second": {
+                    "id": right.id, "owner_code": right.owner_code,
+                    "full_name": right.full_name, "phone": right.phone, "email": right.email,
+                },
+                "reasons": sorted(reasons),
+                "automatic_merge": False,
+            })
+        return {
+            "entity_type": "owner", "candidate_count": total_count,
+            "candidates": result, "offset": offset, "limit": limit,
+            "has_more": offset + len(result) < total_count,
+        }
+
+    if entity_type == "pet":
+        _merge_permission(db, user, "pets.view")
+        records = db.scalars(
+            select(Pet).where(Pet.archived.is_(False)).order_by(Pet.id)
+        ).all()
+        chip_groups: dict[str, list[Pet]] = {}
+        composite_groups: dict[str, list[Pet]] = {}
+        for row in records:
+            chip = re.sub(r"[^A-Z0-9]", "", (row.microchip_id or "").upper())
+            if len(chip) >= 4:
+                chip_groups.setdefault(chip, []).append(row)
+            if row.date_of_birth is not None:
+                name = re.sub(r"\s+", " ", row.name).strip().casefold()
+                species = re.sub(r"\s+", " ", row.species).strip().casefold()
+                if name and species:
+                    key = f"{row.owner_id}|{name}|{species}|{row.date_of_birth.isoformat()}"
+                    composite_groups.setdefault(key, []).append(row)
+        candidates: dict[tuple[int, int], set[str]] = {}
+        _candidate_pairs(chip_groups, "same_normalised_microchip", candidates)
+        _candidate_pairs(composite_groups, "same_owner_name_species_and_birth_date", candidates)
+        by_id = {row.id: row for row in records}
+        ordered_candidates = sorted(candidates.items())
+        total_count = len(ordered_candidates)
+        result = []
+        for (left_id, right_id), reasons in ordered_candidates[offset:offset + limit]:
+            left, right = by_id[left_id], by_id[right_id]
+            result.append({
+                "first": {
+                    "id": left.id, "pet_code": left.pet_code, "name": left.name,
+                    "species": left.species, "date_of_birth": left.date_of_birth,
+                    "microchip_id": left.microchip_id, "owner_id": left.owner_id,
+                },
+                "second": {
+                    "id": right.id, "pet_code": right.pet_code, "name": right.name,
+                    "species": right.species, "date_of_birth": right.date_of_birth,
+                    "microchip_id": right.microchip_id, "owner_id": right.owner_id,
+                },
+                "reasons": sorted(reasons),
+                "automatic_merge": False,
+                "requires_same_owner": left.owner_id != right.owner_id,
+            })
+        return {
+            "entity_type": "pet", "candidate_count": total_count,
+            "candidates": result, "offset": offset, "limit": limit,
+            "has_more": offset + len(result) < total_count,
+        }
+
+    raise HTTPException(422, "entity_type must be owner or pet")
+
+
+@app.get("/api/reconciliation/{entity_type}/{source_id}/preview")
+def preview_entity_merge(
+    entity_type: str,
+    source_id: int,
+    target_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if entity_type == "owner":
+        _merge_permission(db, user, "owners.view")
+        _merge_permission(db, user, "pets.view")
+    elif entity_type == "pet":
+        _merge_permission(db, user, "pets.view")
+    else:
+        raise HTTPException(422, "entity_type must be owner or pet")
+
+    source, target = _merge_entity_pair(db, entity_type, source_id, target_id)
+    counts: dict[str, int] = {}
+    warnings: list[str] = []
+    for table_key in _ENTITY_MERGE_SPECS[entity_type]:
+        model, field_name = _ENTITY_MERGE_TABLES[table_key]
+        field = getattr(model, field_name)
+        statement = select(func.count()).select_from(model).where(field == source_id)
+        if table_key == "pets.owner_id":
+            statement = statement.where(Pet.archived.is_(False))
+        if table_key.startswith("profile_photos.") and db.scalar(
+            select(ProfilePhoto.id).where(getattr(ProfilePhoto, field_name) == target_id).limit(1)
+        ):
+            counts[table_key] = 0
+            warnings.append("The target already has a profile photo; the source photo will remain on the archived record.")
+        else:
+            counts[table_key] = int(db.scalar(statement) or 0)
+
+    if entity_type == "owner":
+        invoices_retained = int(
+            db.scalar(select(func.count()).select_from(Invoice).where(Invoice.owner_id == source_id)) or 0
+        )
+        if invoices_retained:
+            warnings.append("Historical invoices stay linked to their original owner record; invoice ownership is not rewritten.")
+        return {
+            "entity_type": entity_type,
+            "source": {"id": source.id, "code": source.owner_code, "name": source.full_name, "phone": source.phone},
+            "target": {"id": target.id, "code": target.owner_code, "name": target.full_name, "phone": target.phone},
+            "movable_records": counts,
+            "invoices_retained_on_source": invoices_retained,
+            "warnings": warnings,
+            "automatic_merge": False,
+        }
+
+    return {
+        "entity_type": entity_type,
+        "source": {"id": source.id, "code": source.pet_code, "name": source.name, "species": source.species, "owner_id": source.owner_id},
+        "target": {"id": target.id, "code": target.pet_code, "name": target.name, "species": target.species, "owner_id": target.owner_id},
+        "movable_records": counts,
+        "warnings": warnings + ["The source pet identity and medical history remain on its archived record; linked visit, vaccination and document history is reassigned."],
+        "automatic_merge": False,
+    }
+
+
+@app.post("/api/reconciliation/{entity_type}/{source_id}/merge")
+def create_entity_merge(
+    entity_type: str,
+    source_id: int,
+    payload: EntityMergeCreate,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if entity_type == "owner":
+        _merge_permission(db, user, "owners.manage")
+        _merge_permission(db, user, "pets.manage")
+    elif entity_type == "pet":
+        _merge_permission(db, user, "pets.manage")
+    else:
+        raise HTTPException(422, "entity_type must be owner or pet")
+
+    fingerprint = hashlib.sha256(json.dumps({
+        "entity_type": entity_type,
+        "source_id": source_id,
+        "target_id": payload.target_id,
+        "reason": payload.reason,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    existing = db.scalar(
+        select(EntityMerge).where(EntityMerge.idempotency_key == payload.idempotency_key)
+    )
+    if existing:
+        if existing.request_fingerprint != fingerprint:
+            raise HTTPException(409, "This idempotency key was already used for a different merge request")
+        return _entity_merge_output(db, existing, duplicate_request=True)
+
+    source, target = _merge_entity_pair(db, entity_type, source_id, payload.target_id, lock=True)
+    if _active_merge_exists(db, entity_type, source_id=source_id):
+        raise HTTPException(409, "The source record has already been merged. Reverse that merge first.")
+    if _active_merge_exists(db, entity_type, target_id=source_id):
+        raise HTTPException(409, "The source record is already the surviving target of another merge. Reverse those merges first.")
+    if _active_merge_exists(db, entity_type, source_id=payload.target_id):
+        raise HTTPException(409, "The selected target was already merged into another record.")
+
+    merge = EntityMerge(
+        entity_type=entity_type,
+        source_id=source_id,
+        target_id=payload.target_id,
+        reason=payload.reason,
+        idempotency_key=payload.idempotency_key,
+        request_fingerprint=fingerprint,
+        source_snapshot=_entity_merge_snapshot(entity_type, source),
+        created_by=user.id,
+    )
+    db.add(merge)
+    db.flush()
+
+    moved_counts: dict[str, int] = {}
+    for table_key in _ENTITY_MERGE_SPECS[entity_type]:
+        model, field_name = _ENTITY_MERGE_TABLES[table_key]
+        field = getattr(model, field_name)
+        if table_key.startswith("profile_photos.") and db.scalar(
+            select(ProfilePhoto.id).where(getattr(ProfilePhoto, field_name) == payload.target_id).limit(1)
+        ):
+            moved_counts[table_key] = 0
+            continue
+        statement = select(model).where(field == source_id).order_by(model.id).with_for_update()
+        if table_key == "pets.owner_id":
+            statement = statement.where(Pet.archived.is_(False))
+        rows = db.scalars(statement).all()
+        moved_counts[table_key] = len(rows)
+        for row in rows:
+            db.add(EntityMergeMove(
+                merge_id=merge.id,
+                table_key=table_key,
+                record_id=row.id,
+                source_entity_id=source_id,
+                target_entity_id=payload.target_id,
+            ))
+            setattr(row, field_name, payload.target_id)
+
+    source.archived = True
+    log_event(
+        db, request, user, "ENTITY_MERGE", entity_type, source_id,
+        old_value={"archived": False},
+        new_value={
+            "merge_id": merge.id, "target_id": payload.target_id,
+            "reason": payload.reason, "moved_record_counts": moved_counts,
+        },
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        existing = db.scalar(
+            select(EntityMerge).where(EntityMerge.idempotency_key == payload.idempotency_key)
+        )
+        if existing and existing.request_fingerprint == fingerprint:
+            return _entity_merge_output(db, existing, duplicate_request=True)
+        raise HTTPException(409, "The merge conflicted with another transaction; no partial reassignment was committed") from exc
+    return _entity_merge_output(db, merge)
+
+
+@app.get("/api/reconciliation/merges")
+def list_entity_merges(
+    entity_type: str | None = None,
+    limit: int = 100,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if limit < 1 or limit > 200:
+        raise HTTPException(422, "limit must be between 1 and 200")
+    if entity_type not in {None, "owner", "pet"}:
+        raise HTTPException(422, "entity_type must be owner or pet")
+    if entity_type is None:
+        _merge_permission(db, user, "owners.view")
+        _merge_permission(db, user, "pets.view")
+    else:
+        _merge_permission(db, user, "owners.view" if entity_type == "owner" else "pets.view")
+    statement = select(EntityMerge).order_by(EntityMerge.created_at.desc(), EntityMerge.id.desc()).limit(limit)
+    if entity_type is not None:
+        statement = statement.where(EntityMerge.entity_type == entity_type)
+    return [_entity_merge_output(db, row) for row in db.scalars(statement).all()]
+
+
+@app.get("/api/reconciliation/merges/{merge_id}")
+def get_entity_merge(
+    merge_id: int,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    merge = db.get(EntityMerge, merge_id)
+    if not merge:
+        raise HTTPException(404, "Merge record not found")
+    _merge_permission(db, user, "owners.view" if merge.entity_type == "owner" else "pets.view")
+    result = _entity_merge_output(db, merge)
+    result["source_snapshot"] = merge.source_snapshot
+    if merge.entity_type == "pet" and (
+        user.is_admin or _has_permission(db, user.id, "medical_history.view")
+    ):
+        source_pet = db.get(Pet, merge.source_id)
+        if source_pet is not None:
+            result["source_medical_history"] = source_pet.medical_history or {}
+    log_event(
+        db, request, user, "VIEW_RECONCILIATION_MERGE", "entity_merge", merge.id,
+        new_value={"entity_type": merge.entity_type, "source_id": merge.source_id, "target_id": merge.target_id},
+    )
+    db.commit()
+    result["moves"] = [
+        {
+            "table_key": row.table_key, "record_id": row.record_id,
+            "source_entity_id": row.source_entity_id, "target_entity_id": row.target_entity_id,
+        }
+        for row in db.scalars(
+            select(EntityMergeMove).where(EntityMergeMove.merge_id == merge.id)
+            .order_by(EntityMergeMove.table_key, EntityMergeMove.record_id)
+        ).all()
+    ]
+    return result
+
+
+@app.post("/api/reconciliation/merges/{merge_id}/reverse")
+def reverse_entity_merge(
+    merge_id: int,
+    payload: EntityMergeReverse,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    merge = db.scalar(
+        select(EntityMerge).where(EntityMerge.id == merge_id).with_for_update()
+    )
+    if not merge:
+        raise HTTPException(404, "Merge record not found")
+    if merge.entity_type == "owner":
+        _merge_permission(db, user, "owners.manage")
+        _merge_permission(db, user, "pets.manage")
+    else:
+        _merge_permission(db, user, "pets.manage")
+
+    fingerprint = hashlib.sha256(json.dumps({
+        "merge_id": merge.id, "reason": payload.reason,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    existing_reversal = db.scalar(
+        select(EntityMergeReversal).where(EntityMergeReversal.idempotency_key == payload.idempotency_key)
+    )
+    if existing_reversal:
+        if existing_reversal.request_fingerprint != fingerprint or existing_reversal.merge_id != merge.id:
+            raise HTTPException(409, "This idempotency key was already used for a different reversal")
+        result = _entity_merge_output(db, merge, duplicate_request=True)
+        result["duplicate_reversal"] = True
+        return result
+    if db.scalar(select(EntityMergeReversal.id).where(EntityMergeReversal.merge_id == merge.id)):
+        raise HTTPException(409, "This merge has already been reversed")
+
+    model = Owner if merge.entity_type == "owner" else Pet
+    entities = db.scalars(
+        select(model).where(model.id.in_([merge.source_id, merge.target_id]))
+        .order_by(model.id).with_for_update()
+    ).all()
+    entity_by_id = {row.id: row for row in entities}
+    source, target = entity_by_id.get(merge.source_id), entity_by_id.get(merge.target_id)
+    if source is None or target is None:
+        raise HTTPException(409, "The original source or target record no longer exists")
+    if not source.archived or target.archived:
+        raise HTTPException(409, "The source must remain archived and the target active before reversal")
+
+    moves = db.scalars(
+        select(EntityMergeMove).where(EntityMergeMove.merge_id == merge.id)
+        .order_by(EntityMergeMove.table_key, EntityMergeMove.record_id).with_for_update()
+    ).all()
+    rows_to_restore = []
+    for move in moves:
+        model_for_move, field_name = _ENTITY_MERGE_TABLES[move.table_key]
+        row = db.scalar(
+            select(model_for_move).where(model_for_move.id == move.record_id).with_for_update()
+        )
+        if row is None or getattr(row, field_name) != merge.target_id:
+            raise HTTPException(
+                409,
+                f"Cannot reverse safely: {move.table_key} record {move.record_id} changed after the merge.",
+            )
+        rows_to_restore.append((row, field_name, move.source_entity_id))
+
+    for row, field_name, original_id in rows_to_restore:
+        setattr(row, field_name, original_id)
+    source.archived = False
+    reversal = EntityMergeReversal(
+        merge_id=merge.id,
+        reason=payload.reason,
+        idempotency_key=payload.idempotency_key,
+        request_fingerprint=fingerprint,
+        reversed_by=user.id,
+    )
+    db.add(reversal)
+    log_event(
+        db, request, user, "ENTITY_MERGE_REVERSED", merge.entity_type, merge.source_id,
+        old_value={"target_id": merge.target_id, "merge_id": merge.id},
+        new_value={"restored_to_source": len(rows_to_restore), "reason": payload.reason},
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        existing_reversal = db.scalar(
+            select(EntityMergeReversal).where(EntityMergeReversal.idempotency_key == payload.idempotency_key)
+        )
+        if existing_reversal and existing_reversal.request_fingerprint == fingerprint:
+            result = _entity_merge_output(db, merge, duplicate_request=True)
+            result["duplicate_reversal"] = True
+            return result
+        raise HTTPException(409, "The reversal conflicted with another transaction; no partial restoration was committed") from exc
+    result = _entity_merge_output(db, merge)
+    result["duplicate_reversal"] = False
+    return result
 
 
 @app.post("/api/visits/{visit_id}/diagnostic-tests")

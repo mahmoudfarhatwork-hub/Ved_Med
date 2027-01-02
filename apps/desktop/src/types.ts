@@ -268,3 +268,67 @@ export type PatientTimelineItem = {
   code?: string;
   status?: string;
 };
+
+
+export type ReconciliationEntityType = 'owner' | 'pet';
+export type ReconciliationRecord = {
+  id: number;
+  owner_code?: string;
+  pet_code?: string;
+  full_name?: string;
+  name?: string;
+  phone?: string | null;
+  email?: string | null;
+  species?: string;
+  date_of_birth?: string | null;
+  microchip_id?: string | null;
+  owner_id?: number;
+};
+export type ReconciliationCandidate = {
+  first: ReconciliationRecord;
+  second: ReconciliationRecord;
+  reasons: string[];
+  automatic_merge: false;
+  requires_same_owner?: boolean;
+};
+export type ReconciliationCandidates = {
+  entity_type: ReconciliationEntityType;
+  candidate_count: number;
+  candidates: ReconciliationCandidate[];
+  offset: number;
+  limit: number;
+  has_more: boolean;
+};
+export type EntityMergePreview = {
+  entity_type: ReconciliationEntityType;
+  source: ReconciliationRecord;
+  target: ReconciliationRecord;
+  movable_records: Record<string, number>;
+  invoices_retained_on_source?: number;
+  warnings: string[];
+  automatic_merge: false;
+};
+export type EntityMergeSummary = {
+  id: number;
+  entity_type: ReconciliationEntityType;
+  source_id: number;
+  target_id: number;
+  reason: string;
+  created_at: string;
+  created_by: number;
+  reversed: boolean;
+  reversal: {reason:string;created_at:string;reversed_by:number} | null;
+  moved_record_count: number;
+  moved_record_counts: Record<string, number>;
+  duplicate_request: boolean;
+};
+export type EntityMergeDetail = EntityMergeSummary & {
+  source_snapshot: Record<string, unknown>;
+  source_medical_history?: Record<string, unknown>;
+  moves: Array<{
+    table_key: string;
+    record_id: number;
+    source_entity_id: number;
+    target_entity_id: number;
+  }>;
+};

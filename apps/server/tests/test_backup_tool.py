@@ -526,15 +526,18 @@ def test_interrupted_restore_rolls_back_database_and_attachments(tmp_path, monke
     original_atomic_copy = backup_tool._atomic_restore_copy
     calls = 0
 
-    def fail_first_database_replace(source: Path, target: Path) -> None:
+    def fail_after_database_replace(source: Path, target: Path) -> None:
         nonlocal calls
         calls += 1
-        if calls == 1:
-            raise OSError("simulated power loss during database replacement")
         original_atomic_copy(source, target)
+        if calls == 1:
+            # Simulate the process stopping after the replacement was committed
+            # but before the restore workflow could complete its next step.
+            assert _read_value(database) == "snapshot-state"
+            raise OSError("simulated interruption after database replacement")
 
-    monkeypatch.setattr(backup_tool, "_atomic_restore_copy", fail_first_database_replace)
-    with pytest.raises(OSError, match="simulated power loss"):
+    monkeypatch.setattr(backup_tool, "_atomic_restore_copy", fail_after_database_replace)
+    with pytest.raises(OSError, match="simulated interruption after database replacement"):
         restore_backup(backup, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE, confirm=True)
 
     assert calls == 2  # failed restore attempt, then successful rollback replacement
@@ -663,3 +666,34 @@ def test_backup_retention_preserves_files_changed_after_verification(tmp_path):
     assert result["rejected"] == [backups[0]]
     assert all(path.exists() for path in backups)
     assert backups[0].read_bytes().endswith(b"changed")
+
+
+def test_backup_retention_does_not_delete_when_required_audit_callback_fails(tmp_path):
+    database = tmp_path / "clinic.sqlite"
+    _set_value(database, "snapshot")
+    data_dir = tmp_path / "data"
+    (data_dir / "uploads").mkdir(parents=True)
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    staging = tmp_path / "protected-staging"
+    backups = [
+        create_backup(destination, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
+        for _ in range(2)
+    ]
+    base_time = 1_700_000_200
+    for index, backup in enumerate(backups):
+        os.utime(backup, (base_time + index, base_time + index))
+
+    def fail_required_audit(path: Path) -> None:
+        raise RuntimeError("required audit write failed")
+
+    with pytest.raises(RuntimeError, match="required audit write failed"):
+        backup_tool.prune_backups(
+            destination,
+            f"sqlite:///{database.as_posix()}",
+            PASSPHRASE,
+            keep=1,
+            staging_root=staging,
+            before_delete=fail_required_audit,
+        )
+    assert all(path.is_file() for path in backups)

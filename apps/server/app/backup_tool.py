@@ -746,7 +746,7 @@ def prune_backups(
     removed: list[Path] = []
 
     with coordinated_backup_lock(database_url):
-        candidates: list[tuple[Path, os.stat_result]] = []
+        candidates: list[tuple[Path, os.stat_result, datetime]] = []
         for candidate in backup_root.iterdir():
             if not candidate.name.startswith("VetMed_") or not candidate.name.endswith(".vmbak"):
                 continue
@@ -762,10 +762,12 @@ def prune_backups(
             except OSError:
                 rejected.append(candidate)
                 continue
-            candidates.append((candidate, snapshot))
-        candidates.sort(key=lambda item: (item[1].st_mtime_ns, item[0].name), reverse=True)
+            candidates.append((candidate, snapshot, timestamp))
+        # Use the immutable timestamp encoded in the canonical backup filename,
+        # not the mutable filesystem mtime, to decide which copies are newest.
+        candidates.sort(key=lambda item: (item[2], item[0].name), reverse=True)
 
-        for candidate, initial_snapshot in candidates:
+        for candidate, initial_snapshot, _timestamp in candidates:
             if candidate.is_symlink() or not candidate.is_file():
                 rejected.append(candidate)
                 continue

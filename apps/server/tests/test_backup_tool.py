@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sqlite3
 import tarfile
 import tempfile
@@ -346,6 +347,9 @@ def test_backup_plaintext_staging_is_created_under_protected_data_directory(tmp_
 def test_sqlite_restore_recovers_database_and_uploads(tmp_path):
     database = tmp_path / "clinic.sqlite"
     _set_value(database, "before-restore")
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE audit_probe (event TEXT NOT NULL)")
+        connection.execute("INSERT INTO audit_probe(event) VALUES ('audit-before-backup')")
     data_dir = tmp_path / "data"
     uploads = data_dir / "uploads"
     uploads.mkdir(parents=True)
@@ -355,12 +359,17 @@ def test_sqlite_restore_recovers_database_and_uploads(tmp_path):
 
     backup = create_backup(destination, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
     _set_value(database, "after-change")
+    with sqlite3.connect(database) as connection:
+        connection.execute("DELETE FROM audit_probe")
+        connection.execute("INSERT INTO audit_probe(event) VALUES ('audit-after-backup')")
     (uploads / "patient.txt").write_text("corrupted attachment", encoding="utf-8")
     (uploads / "new-file.txt").write_text("not in backup", encoding="utf-8")
 
     restore_backup(backup, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE, confirm=True)
 
     assert _read_value(database) == "before-restore"
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT event FROM audit_probe").fetchone()[0] == "audit-before-backup"
     assert (uploads / "patient.txt").read_text(encoding="utf-8") == "original attachment"
     assert not (uploads / "new-file.txt").exists()
 
@@ -456,3 +465,198 @@ def test_backup_extractor_rejects_path_traversal(tmp_path):
     with pytest.raises(ValueError, match="Unsafe path"):
         _extract_verified_tar(archive_path, tmp_path / "extracted")
     assert not (tmp_path / "escape.txt").exists()
+
+
+def test_restore_rejects_wrong_key_corrupt_and_truncated_files_without_touching_live_state(tmp_path):
+    database = tmp_path / "clinic.sqlite"
+    _set_value(database, "backup-state")
+    data_dir = tmp_path / "data"
+    uploads = data_dir / "uploads"
+    uploads.mkdir(parents=True)
+    (uploads / "patient.txt").write_text("backup attachment", encoding="utf-8")
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    backup = create_backup(destination, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
+
+    _set_value(database, "live-state")
+    (uploads / "patient.txt").write_text("live attachment", encoding="utf-8")
+    (uploads / "live-only.txt").write_text("must survive failed restores", encoding="utf-8")
+
+    with pytest.raises(InvalidTag):
+        restore_backup(backup, f"sqlite:///{database.as_posix()}", data_dir, "Wrong-Backup-Passphrase-2026", confirm=True)
+    assert _read_value(database) == "live-state"
+    assert (uploads / "patient.txt").read_text(encoding="utf-8") == "live attachment"
+    assert (uploads / "live-only.txt").read_text(encoding="utf-8") == "must survive failed restores"
+
+    original = backup.read_bytes()
+    corrupt = destination / "VetMed_20270101_000000_000001.vmbak"
+    damaged = bytearray(original)
+    damaged[75] ^= 0x40
+    corrupt.write_bytes(damaged)
+    with pytest.raises(InvalidTag):
+        restore_backup(corrupt, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE, confirm=True)
+    assert _read_value(database) == "live-state"
+    assert (uploads / "patient.txt").read_text(encoding="utf-8") == "live attachment"
+    assert (uploads / "live-only.txt").read_text(encoding="utf-8") == "must survive failed restores"
+
+    truncated = destination / "VetMed_20270101_000000_000002.vmbak"
+    truncated.write_bytes(original[:-9])
+    with pytest.raises((InvalidTag, ValueError)):
+        restore_backup(truncated, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE, confirm=True)
+    assert _read_value(database) == "live-state"
+    assert (uploads / "patient.txt").read_text(encoding="utf-8") == "live attachment"
+    assert (uploads / "live-only.txt").read_text(encoding="utf-8") == "must survive failed restores"
+
+
+def test_interrupted_restore_rolls_back_database_and_attachments(tmp_path, monkeypatch):
+    database = tmp_path / "clinic.sqlite"
+    _set_value(database, "snapshot-state")
+    data_dir = tmp_path / "data"
+    uploads = data_dir / "uploads"
+    uploads.mkdir(parents=True)
+    (uploads / "patient.txt").write_text("snapshot attachment", encoding="utf-8")
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    backup = create_backup(destination, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
+
+    _set_value(database, "live-state-before-interrupted-restore")
+    (uploads / "patient.txt").write_text("live attachment before interrupted restore", encoding="utf-8")
+    (uploads / "live-only.txt").write_text("preserve this file", encoding="utf-8")
+
+    original_atomic_copy = backup_tool._atomic_restore_copy
+    calls = 0
+
+    def fail_first_database_replace(source: Path, target: Path) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("simulated power loss during database replacement")
+        original_atomic_copy(source, target)
+
+    monkeypatch.setattr(backup_tool, "_atomic_restore_copy", fail_first_database_replace)
+    with pytest.raises(OSError, match="simulated power loss"):
+        restore_backup(backup, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE, confirm=True)
+
+    assert calls == 2  # failed restore attempt, then successful rollback replacement
+    assert _read_value(database) == "live-state-before-interrupted-restore"
+    assert (uploads / "patient.txt").read_text(encoding="utf-8") == "live attachment before interrupted restore"
+    assert (uploads / "live-only.txt").read_text(encoding="utf-8") == "preserve this file"
+
+
+def test_backup_retention_deletes_only_verified_old_copies_and_preserves_corrupt_files(tmp_path):
+    database = tmp_path / "clinic.sqlite"
+    _set_value(database, "snapshot")
+    data_dir = tmp_path / "data"
+    (data_dir / "uploads").mkdir(parents=True)
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    staging = tmp_path / "protected-staging"
+
+    backups = [
+        create_backup(destination, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
+        for _ in range(3)
+    ]
+    base_time = 1_700_000_000
+    for index, backup in enumerate(backups):
+        os.utime(backup, (base_time + index, base_time + index))
+
+    corrupt = destination / "VetMed_20270101_000000_000009.vmbak"
+    corrupt.write_bytes(backups[0].read_bytes()[:70])
+    os.utime(corrupt, (base_time + 10, base_time + 10))
+
+    result = backup_tool.prune_backups(
+        destination,
+        f"sqlite:///{database.as_posix()}",
+        PASSPHRASE,
+        keep=1,
+        staging_root=staging,
+    )
+
+    assert result["removed"] == backups[:2]
+    assert result["retained"] == [backups[2]]
+    assert result["rejected"] == [corrupt]
+    assert not backups[0].exists() and not backups[1].exists()
+    assert backups[2].is_file()
+    assert corrupt.is_file()
+    assert list(destination.glob(".vetmed-prune-verify-*")) == []
+
+
+def test_backup_retention_never_deletes_last_verified_backup_and_rejects_bad_configuration(tmp_path):
+    database = tmp_path / "clinic.sqlite"
+    _set_value(database, "snapshot")
+    data_dir = tmp_path / "data"
+    (data_dir / "uploads").mkdir(parents=True)
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    staging = tmp_path / "protected-staging"
+    backup = create_backup(destination, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
+
+    with pytest.raises(ValueError, match="at least one"):
+        backup_tool.prune_backups(destination, f"sqlite:///{database.as_posix()}", PASSPHRASE, keep=0, staging_root=staging)
+    with pytest.raises(ValueError, match="outside the backup destination"):
+        backup_tool.prune_backups(destination, f"sqlite:///{database.as_posix()}", PASSPHRASE, keep=1, staging_root=destination)
+
+    result = backup_tool.prune_backups(
+        destination,
+        f"sqlite:///{database.as_posix()}",
+        PASSPHRASE,
+        keep=1,
+        staging_root=staging,
+    )
+    assert result["removed"] == []
+    assert result["retained"] == [backup]
+    assert backup.is_file()
+
+
+def test_backup_retention_refuses_to_prune_when_no_copy_verifies(tmp_path):
+    database = tmp_path / "clinic.sqlite"
+    _set_value(database, "snapshot")
+    data_dir = tmp_path / "data"
+    (data_dir / "uploads").mkdir(parents=True)
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    staging = tmp_path / "protected-staging"
+    backup = destination / "VetMed_20270101_000000_000003.vmbak"
+    backup.write_bytes(b"not an encrypted backup")
+
+    with pytest.raises(RuntimeError, match="No verified backups"):
+        backup_tool.prune_backups(
+            destination,
+            f"sqlite:///{database.as_posix()}",
+            PASSPHRASE,
+            keep=1,
+            staging_root=staging,
+        )
+    assert backup.is_file()
+    assert backup.read_bytes() == b"not an encrypted backup"
+
+
+def test_backup_retention_preserves_files_changed_after_verification(tmp_path):
+    database = tmp_path / "clinic.sqlite"
+    _set_value(database, "snapshot")
+    data_dir = tmp_path / "data"
+    (data_dir / "uploads").mkdir(parents=True)
+    destination = tmp_path / "backups"
+    destination.mkdir()
+    staging = tmp_path / "protected-staging"
+    backups = [
+        create_backup(destination, f"sqlite:///{database.as_posix()}", data_dir, PASSPHRASE)
+        for _ in range(2)
+    ]
+    base_time = 1_700_000_100
+    for index, backup in enumerate(backups):
+        os.utime(backup, (base_time + index, base_time + index))
+
+    def mutate_after_verify(path: Path) -> None:
+        path.write_bytes(path.read_bytes() + b"changed")
+
+    with pytest.raises(OSError):
+        backup_tool.prune_backups(
+            destination,
+            f"sqlite:///{database.as_posix()}",
+            PASSPHRASE,
+            keep=1,
+            staging_root=staging,
+            before_delete=mutate_after_verify,
+        )
+    assert all(path.exists() for path in backups)

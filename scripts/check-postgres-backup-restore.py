@@ -356,6 +356,7 @@ def main() -> None:
 
         # All pre-mutation failures must leave the currently live PostgreSQL
         # database and attachment directory untouched.
+        engine.dispose()
         try:
             restore_backup(
                 backup_path,
@@ -368,6 +369,8 @@ def main() -> None:
             pass
         else:
             raise RuntimeError("A restore with an incorrect passphrase was accepted.")
+        finally:
+            engine.dispose()
         assert_pre_restore_state("wrong passphrase")
 
         damaged_backup = root / f"corrupted-{suffix}.vmbak"
@@ -375,22 +378,28 @@ def main() -> None:
         require(len(damaged_bytes) > 128, "Encrypted backup is too small for corruption testing.")
         damaged_bytes[75] ^= 0x40
         damaged_backup.write_bytes(damaged_bytes)
+        engine.dispose()
         try:
             restore_backup(damaged_backup, database_url, data_dir, PASSPHRASE, confirm=True)
         except (InvalidTag, ValueError, EOFError):
             pass
         else:
             raise RuntimeError("A corrupted PostgreSQL backup was accepted.")
+        finally:
+            engine.dispose()
         assert_pre_restore_state("corrupted backup")
 
         truncated_backup = root / f"truncated-{suffix}.vmbak"
         truncated_backup.write_bytes(backup_path.read_bytes()[:-12])
+        engine.dispose()
         try:
             restore_backup(truncated_backup, database_url, data_dir, PASSPHRASE, confirm=True)
         except (InvalidTag, ValueError, EOFError):
             pass
         else:
             raise RuntimeError("A truncated PostgreSQL backup was accepted.")
+        finally:
+            engine.dispose()
         assert_pre_restore_state("truncated backup")
 
         # Simulate an interruption immediately after pg_restore has replaced the

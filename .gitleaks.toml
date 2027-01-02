@@ -14,7 +14,7 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "Deterministic non-secret stock return idempotency keys in API test fixtures"
+description = "Deterministic non-secret stock return idempotency keys used only in API test fixtures"
 regexTarget = "line"
 paths = ['''apps/server/tests/test_api\.py''']
 regexes = [

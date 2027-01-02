@@ -648,6 +648,53 @@ class RefundIn(BaseModel):
         return value
 
 
+class InvoiceStockReturnLineIn(BaseModel):
+    invoice_item_id: int = Field(ge=1)
+    batch_id: int = Field(ge=1)
+    quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
+    disposition: str = "restock"
+
+    @field_validator("disposition")
+    @classmethod
+    def valid_stock_return_disposition(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in {"restock", "quarantine", "discard"}:
+            raise ValueError("Unsupported stock return disposition")
+        return value
+
+
+class InvoiceStockReturnCreate(BaseModel):
+    action: str = "return"
+    reason: str = Field(min_length=3, max_length=500)
+    idempotency_key: str = Field(min_length=16, max_length=64)
+    lines: list[InvoiceStockReturnLineIn] = Field(default_factory=list, max_length=200)
+
+    @field_validator("action")
+    @classmethod
+    def valid_stock_return_action(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in {"return", "void"}:
+            raise ValueError("Unsupported invoice stock return action")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def stock_return_reason_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("A stock return reason is required")
+        return value
+
+    @model_validator(mode="after")
+    def validate_stock_return_lines(self):
+        if self.action == "return" and not self.lines:
+            raise ValueError("At least one returned stock line is required")
+        keys = [(line.invoice_item_id, line.batch_id) for line in self.lines]
+        if len(keys) != len(set(keys)):
+            raise ValueError("Each invoice item and original batch may appear only once per return")
+        return self
+
+
 EXPENSE_CATEGORIES = {
     "rent", "utilities", "salaries", "medicines", "equipment",
     "maintenance", "marketing", "transport", "taxes", "other",
@@ -957,6 +1004,43 @@ class SupplierCreditSettlementCreate(BaseModel):
         if value is not None and value.tzinfo is None:
             raise ValueError("received_at must include a timezone")
         return value
+
+
+class EntityMergeCreate(BaseModel):
+    target_id: int = Field(gt=0)
+    reason: str = Field(min_length=3, max_length=500)
+    idempotency_key: str = Field(min_length=16, max_length=64)
+
+    @field_validator("reason")
+    @classmethod
+    def merge_reason_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("A merge reason is required")
+        return value
+
+    @field_validator("idempotency_key", "reason", mode="before")
+    @classmethod
+    def strip_merge_text(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class EntityMergeReverse(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+    idempotency_key: str = Field(min_length=16, max_length=64)
+
+    @field_validator("reason")
+    @classmethod
+    def reversal_reason_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("A reversal reason is required")
+        return value
+
+    @field_validator("idempotency_key", "reason", mode="before")
+    @classmethod
+    def strip_reversal_text(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class FollowUpIn(BaseModel):

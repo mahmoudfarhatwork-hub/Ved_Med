@@ -11,8 +11,9 @@ import ClinicalRecordsPanel from './ClinicalRecordsPanel';
 import ClinicSettingsPage from './ClinicSettingsPage';
 import ServerMigrationPage from './ServerMigrationPage';
 import PatientTimeline from './PatientTimeline';
+import ReconciliationPage from './ReconciliationPage';
 
-type Section = 'overview' | 'owners' | 'cases' | 'audit' | 'users' | 'finance' | 'inventory' | 'backups' | 'settings' | 'migration';
+type Section = 'overview' | 'owners' | 'cases' | 'reconciliation' | 'audit' | 'users' | 'finance' | 'inventory' | 'backups' | 'settings' | 'migration';
 
 function ErrorNotice({ children }: {children: ReactNode}) {
   return <div className="notice error" role="alert">{children}</div>;
@@ -720,6 +721,7 @@ export default function App() {
         <button type="button" className={section === 'overview' ? 'nav active' : 'nav'} onClick={() => navigate('overview')}><span>▦</span> نظرة عامة</button>
         {can('owners.view') && <button type="button" className={section === 'owners' ? 'nav active' : 'nav'} onClick={() => {navigate('owners'); setSelectedOwner(null); setSelectedPet(null);}}><span>♧</span> أصحاب الحيوانات</button>}
         {can('pets.view') && can('owners.view') && <button type="button" className={section === 'cases' ? 'nav active' : 'nav'} onClick={() => navigate('cases')}><span>▤</span> الملفات الطبية</button>}
+        {can('owners.view') && can('pets.view') && <button type="button" className={section === 'reconciliation' ? 'nav active' : 'nav'} onClick={() => navigate('reconciliation')}><span>⇄</span> مراجعة التكرارات</button>}
         {canViewAudit && <button type="button" className={section === 'audit' ? 'nav active' : 'nav'} onClick={() => navigate('audit')}><span>◷</span> سجل التدقيق</button>}
         {can('users.view') && <button type="button" className={section === 'users' ? 'nav active' : 'nav'} onClick={() => navigate('users')}><span>♙</span> المستخدمون والصلاحيات</button>}
         {can('finance.view') && <button type="button" className={section === 'finance' ? 'nav active' : 'nav'} onClick={() => navigate('finance')}><span>💰</span> المالية</button>}
@@ -776,8 +778,9 @@ export default function App() {
           <ClinicalEntryPanel pet={selectedPet} visits={visits} report={medicalReport} permissions={permissions} isAdmin={user.is_admin} onChanged={async () => { if (user.is_admin || permissions.includes('reports.view')) { const report = await api.petMedicalReport(selectedPet.id); setMedicalReport(report); setVisits(report.visits || []); } else if (permissions.includes('visits.view')) { setVisits(await api.visits(selectedPet.id)); } setTimelineRefresh(v => v + 1); }}/>
           </> : <EmptyState label="اختر حيوانًا من القائمة لعرض تاريخه الطبي."/>}</section></div>}
         </>}
+        {section === 'reconciliation' && <><div className="page-heading"><div><p className="eyebrow">DATA QUALITY & RECOVERY</p><h1>مراجعة السجلات المتكررة</h1><p className="muted">اكشف التطابقات، عاين أثر الدمج، واحتفظ بإمكانية التراجع.</p></div></div><ReconciliationPage canManageOwners={can('owners.manage')} canManagePets={can('pets.manage')}/></>}
         {section === 'users' && <><div className="page-heading"><div><p className="eyebrow">TEAM & PERMISSIONS</p><h1>المستخدمون والصلاحيات</h1><p className="muted">تحكم في كل صلاحية بصورة مستقلة لكل مستخدم.</p></div></div><UsersPage isAdmin={user.is_admin} isPrimaryAdmin={user.is_primary_admin} canViewPermissions={user.is_admin || permissions.includes('permissions.view')}/></>}
-        {section === 'finance' && <><div className="page-heading"><div><p className="eyebrow">FINANCIAL CONTROL</p><h1>المالية</h1><p className="muted">الفواتير والمدفوعات والمصروفات ودفتر حركة الخزينة.</p></div></div><FinancePage canCreate={can('finance.create')} canPay={can('finance.create')} canRefund={can('finance.manage')} canPrint={can('finance.print')} canCreateExpense={can('expenses.create')} canSetOpeningBalance={can('finance.manage')} canViewInventory={can('inventory.view')} clinicProfile={clinicProfile}/></>}
+        {section === 'finance' && <><div className="page-heading"><div><p className="eyebrow">FINANCIAL CONTROL</p><h1>المالية</h1><p className="muted">الفواتير والمدفوعات والمصروفات ودفتر حركة الخزينة.</p></div></div><FinancePage canCreate={can('finance.create')} canPay={can('finance.create')} canRefund={can('finance.manage')} canPrint={can('finance.print')} canCreateExpense={can('expenses.create')} canSetOpeningBalance={can('finance.manage')} canViewInventory={can('inventory.view')} canManageInventory={can('inventory.manage')} clinicProfile={clinicProfile}/></>}
         {section === 'inventory' && <InventoryPage canCreate={can('inventory.create')} canManage={can('inventory.manage')} canPay={can('finance.create')} canViewFinance={can('finance.view')}/>}
         {section === 'backups' && <BackupPage canCreate={can('backups.create')} canVerify={can('backups.verify')}/>}
         {section === 'settings' && <><div className="page-heading"><div><p className="eyebrow">CLINIC CONFIGURATION</p><h1>إعدادات العيادة</h1><p className="muted">بيانات الهوية التي تظهر في التقارير والإيصالات.</p></div></div><ClinicSettingsPage onSaved={setClinicProfile}/></>}

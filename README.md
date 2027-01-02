@@ -8,7 +8,7 @@ Vet med is built around a longitudinal medical record for every animal, linked t
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist.
 
-> **Release status (28 December 2026):** `0.4.21` is a candidate, not a published release. The canonical repository has no published GitHub Releases; its 17 releases are draft/test builds. Historical `v0.4.20` belongs to the source repository and has not been migrated. PR #18 and #19 each passed 16/16 exact-head CI jobs, including Windows first-run. PR #20 received an additional fix for silent duplicate-candidate truncation and pagination; its new exact-head run [#52360940492](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/52360940492) is running. See [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) for exact heads, run links and the isolated two-Windows-VM software-acceptance gate. Real clinic sign-off is not a software-completion requirement.
+> **Release status (2 January 2027):** PRs #18, #19 and #20 are merged into `main` at `69959412cefa65f498bf03424952ec91437cd2c3`. The exact main commit passed all 15 validation jobs plus the V1 automated acceptance gate in [run #163](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53273409833), including Windows NSIS build, install/launch/uninstall and clean first-run provisioning. The repository still has zero published GitHub Releases and 17 draft/test builds. Version `0.4.21` remains an unsigned candidate, not a production release. See [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) for the remaining two-PC LAN, restore/recovery, lifecycle and release gates. Real-clinic sign-off is not a software-completion requirement.
 
 ## What is implemented
 
@@ -16,8 +16,8 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 
 - FastAPI + SQLAlchemy + Alembic; PostgreSQL is mandatory in production mode. SQLite is development/test only.
 - Thirty-six application relational tables covering users, permissions, sessions, owners, pets, visits, vitals, diagnoses, prescriptions, vaccinations, diagnostic tests, procedures, anesthesia records/observations, hospitalization, follow-ups, attachments/photos, clinic identity, invoices/items/payments, expenses, the EGP cashbook, inventory items/receipts/batches/adjustments, supplier returns/lines/credit settlements, stock movements/dispenses and audit events.
-- Authentication is username + password only. There is no public self-registration, phone/email sign-in, phone OTP or Google sign-in. The first administrator is bootstrapped on loopback with a one-time token; the administrator provisions all staff accounts.
-- Initial administrator bootstrap restricted to loopback and protected by a one-time token.
+- Authentication is username + password only. There is no public self-registration, phone/email sign-in, phone OTP or Google sign-in. In the installed Local V1 flow, the first administrator creates the initial account from the desktop app on the server PC; this uses a loopback-only API endpoint that is available only while the users table is empty and requires no bootstrap/activation token. The administrator then creates staff accounts.
+- Initial-administrator creation is restricted to loopback, serialized to prevent duplicate first accounts, and audited. Remote LAN clients cannot query or invoke the bootstrap flow.
 - Argon2id password hashing, hashed opaque bearer sessions, session expiry/logout/revocation, login throttling and admin password reset.
 - Per-user `module.action` permissions checked on the API. Finance is a separate protected module. Medical report fields are omitted unless the matching view permission is present.
 - Owner/pet create, search, view, update and archive routes. Owner, pet and staff profile photos support permission-checked upload, download and deletion. Photo upload validates decoded image bytes, enforces size/dimension limits, re-encodes to strip unnecessary metadata, stores SHA-256, and supports audited replacement/deletion.
@@ -44,9 +44,9 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 
 ## Remaining software work
 
-The current pipeline and exact blockers are maintained in [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). The immediate dependency order is PR #18 (clinic onboarding/LAN/migration), then PR #19 (invoice stock returns/safe voids), then PR #20 (reversible owner/pet reconciliation). They are open Drafts; do not treat historical CI runs as acceptance of their current heads.
+The current integration and remaining acceptance gates are maintained in [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). PRs #18, #19 and #20 are merged. The exact main commit passed the complete automated acceptance workflow, including the Windows NSIS build and clean first-run provisioning.
 
-After those branches are accepted, remaining Local V1 work is consent/emergency workflows, clinic-branded A4/PDF documents, server/backup operations UX, Arabic/English accessibility/localization, and final security/Windows lifecycle/recovery validation. V1 is not released: the canonical repository has no published release, and the current installer candidate is unsigned.
+Local V1 is not yet declared fully software-accepted or production-ready. Remaining checks include a two-disposable-Windows-VM isolated-LAN test, broader separate-DB restore/failure-recovery testing, full OS reboot and upgrade/repair checks, and manual UI/localization/accessibility review. Product work still includes consent/emergency workflows, clinic-branded A4/PDF documents and server/backup operator UX. Version `0.4.21` remains unsigned and unpublished; zero production GitHub Releases exist.
 
 Cloud backup, R2/Supabase integration, Local/Cloud synchronization and Android remain separate V2 scope. Species-specific clinical decision support/reference content is outside the agreed scope.
 
@@ -78,7 +78,7 @@ Vet_med/
 ### Client PCs / build workstation
 
 - Windows 10/11 64-bit and Microsoft Edge WebView2 Runtime.
-- Node.js 22.x + npm 10.x are required by the current frontend build scripts; the complete frontend build remains unverified until the CI/Windows build passes.
+- Node.js 22.x + npm 10.x are required by the current frontend build scripts; the frontend and Windows NSIS build passed on main in acceptance run #163.
 - Rust stable with the `x86_64-pc-windows-msvc` target + Microsoft C++ Build Tools (MSVC) for Tauri Windows packaging.
 - Clinic root CA public certificate installed in the Windows `LocalMachine\\Root` trust store by the elevated machine installer; this applies to every Windows account on the PC.
 
@@ -93,7 +93,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 
 The script uses winget to install missing Node.js 22, Rust and the Microsoft C++ Build Tools workload, checks/installs the Microsoft WebView2 Runtime when needed, prepares the MSVC environment, installs/checks frontend dependencies, runs TypeScript + Vite, then builds the Tauri NSIS installer and writes a SHA-256 release manifest. Internet access is required for prerequisite/package downloads unless the dependencies are already installed; use `-Registry` for an approved npm mirror. The output is under `apps\desktop\src-tauri\target\release\bundle\nsis`.
 
-The Local V1 source candidate changes the installer flow: on the first/main clinic PC, the NSIS post-install hook can start the elevated first-run setup that installs the dedicated PostgreSQL 17 service and local API; on an employee PC, it launches the clinic-join flow using the server-generated join ZIP. The build script creates the installer; deployment happens when the installer is run. The canonical repository is `mahmoudfarhatwork-hub/Ved_Med`, and its GitHub Actions workflows validate the exact heads of the stacked feature PRs. The historical source repository `veterinarydev-png/Ved_Med` is retained only as provenance for earlier commits/releases; it is not the current CI destination. A local build or draft installer is not proof of production readiness. A local build or draft installer is not proof of production readiness.
+The Local V1 installer flow is device-aware: on the first/main clinic PC, the NSIS post-install hook can start the elevated first-run setup that installs the dedicated PostgreSQL 17 service and local API; on an employee PC, it launches the clinic-join flow using the server-generated join ZIP. After the server is ready, the first administrator creates the initial account in the desktop app on that server PC through the loopback-only, tokenless bootstrap endpoint. The build script creates the installer; deployment happens when the installer is run. The canonical repository is `mahmoudfarhatwork-hub/Ved_Med`; the historical source repository `veterinarydev-png/Ved_Med` is retained only as provenance for earlier commits/releases. The exact main commit passed the full automated acceptance workflow, but a temporary CI installer is not a signed or published production release.
 
 ## Run backend tests
 
@@ -114,7 +114,7 @@ Or after preparing `.venv`, run `scripts/run-tests.ps1`.
 1. Run `scripts/start-dev.ps1` in one PowerShell window. It starts a loopback-only API with a development SQLite database.
 2. Run `scripts/start-desktop-dev.ps1` in a second window.
 3. Open the local Vite URL shown in the terminal (normally `http://127.0.0.1:1420`).
-4. Use **إعداد المدير لأول مرة** and paste the one-time manager token displayed in the elevated PowerShell window after the installed local server becomes ready. If you need to display it again on the installed host, run `C:\\ProgramData\\VetMed\\scripts\\show-bootstrap-token.ps1` from an elevated PowerShell window. Development mode uses `apps/server/data/bootstrap.token` and the source-tree helper `scripts/show-bootstrap-token.ps1`.
+4. Use **إعداد المدير لأول مرة** in the desktop app while it is connected to the loopback development API. Enter the initial administrator details requested by the form. The current bootstrap API is loopback-only and permits creation only while the users table is empty; no one-time bootstrap token is required.
 5. This mode is only for development. Do not share the SQLite database with other PCs or use it for live clinic records.
 
 ## Prepare the local PostgreSQL server

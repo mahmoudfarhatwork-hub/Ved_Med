@@ -376,7 +376,9 @@ def health_diagnostics():
             if APP_ENV == "production":
                 server_root = Path(__file__).resolve().parents[1]
                 assert_database_schema_current(db.connection(), server_root)
-            schema_status = "current"
+                schema_status = "current"
+            else:
+                schema_status = "not_checked"
     except Exception:
         pass
 
@@ -397,7 +399,11 @@ def health_diagnostics():
         else:
             backup_status = "available"
 
-    ready = database_status == "reachable" and schema_status == "current" and storage_status == "writable"
+    ready = (
+        database_status == "reachable"
+        and schema_status in {"current", "not_checked"}
+        and storage_status == "writable"
+    )
     return {
         "status": "ready" if ready else "degraded",
         "service": "vetmed-api",

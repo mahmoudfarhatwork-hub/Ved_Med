@@ -5,6 +5,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -746,12 +747,19 @@ def prune_backups(
     removed: list[Path] = []
 
     with coordinated_backup_lock(database_url):
-        candidates = sorted(
-            backup_root.glob("VetMed_*.vmbak"),
-            key=lambda item: (item.stat(follow_symlinks=False).st_mtime_ns, item.name),
-            reverse=True,
-        )
-        for candidate in candidates:
+        candidates: list[tuple[Path, os.stat_result]] = []
+        for candidate in backup_root.iterdir():
+            if not re.fullmatch(r"VetMed_\\d{8}_\\d{6}_\\d{6}\\.vmbak", candidate.name):
+                continue
+            try:
+                snapshot = candidate.stat(follow_symlinks=False)
+            except OSError:
+                rejected.append(candidate)
+                continue
+            candidates.append((candidate, snapshot))
+        candidates.sort(key=lambda item: (item[1].st_mtime_ns, item[0].name), reverse=True)
+
+        for candidate, initial_snapshot in candidates:
             if candidate.is_symlink() or not candidate.is_file():
                 rejected.append(candidate)
                 continue
@@ -760,6 +768,14 @@ def prune_backups(
                     rejected.append(candidate)
                     continue
                 snapshot = candidate.stat(follow_symlinks=False)
+                if (
+                    snapshot.st_dev != initial_snapshot.st_dev
+                    or snapshot.st_ino != initial_snapshot.st_ino
+                    or snapshot.st_size != initial_snapshot.st_size
+                    or snapshot.st_mtime_ns != initial_snapshot.st_mtime_ns
+                ):
+                    rejected.append(candidate)
+                    continue
                 digest = sha256(candidate)
                 with tempfile.TemporaryDirectory(
                     prefix="vetmed-prune-verify-",

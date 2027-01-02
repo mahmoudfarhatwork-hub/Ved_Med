@@ -11,7 +11,7 @@
 - PRs #18, #19 and #20 are merged. The automated run includes Python 3.12/3.14, coverage, PostgreSQL 17 migration/roles/concurrency, encrypted backup/restore, CodeQL, secret/dependency audits, Windows NSIS install/launch/uninstall and clean first-run provisioning.
 - Windows first-run verified the PostgreSQL 17 service, schema migrations through `0020_entity_reconciliation`, restricted runtime DB role, local HTTPS readiness and service recovery after restart.
 - **Not yet evidenced:** two separate Windows VMs/test PCs communicating over an isolated LAN; full disposable-VM backup failure/rollback scenarios; a full OS reboot and upgrade/repair; broad manual RTL/localization/accessibility review.
-- The temporary `0.4.21` CI installer is unsigned and is not a published production release. The canonical repository has 0 published GitHub Releases and 17 draft/test builds.
+- The previous temporary `0.4.21` CI installer is unsigned and is not a published production release; a `0.5.0` installer must be built and revalidated after the version-alignment change. The canonical repository has 0 published GitHub Releases and 17 draft/test builds.
 
 The evidence above records automated checks only. It does not waive any unchecked acceptance item below.
 

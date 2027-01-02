@@ -363,6 +363,53 @@ def health():
     return {"status": "ok", "service": "vetmed-api", "version": app.version}
 
 
+@app.get("/health/diagnostics")
+def health_diagnostics():
+    """Return safe component-level status without exposing paths or connection details."""
+    session_factory = getattr(app.state, "test_session_factory", SessionLocal)
+    database_status = "unavailable"
+    schema_status = "unknown"
+    try:
+        with session_factory() as db:
+            db.execute(sql_text("SELECT 1"))
+            database_status = "reachable"
+            if APP_ENV == "production":
+                server_root = Path(__file__).resolve().parents[1]
+                assert_database_schema_current(db.connection(), server_root)
+            schema_status = "current"
+    except Exception:
+        pass
+
+    uploads = DATA_DIR / "uploads"
+    storage_status = "writable" if uploads.is_dir() and os.access(uploads, os.W_OK) else "unavailable"
+
+    backup_status = "not_configured"
+    if BACKUP_DIR_CONFIGURED:
+        if not BACKUP_DIR.is_dir() or not os.access(BACKUP_DIR, os.R_OK):
+            backup_status = "unavailable"
+        elif not os.access(BACKUP_DIR, os.W_OK):
+            backup_status = "read_only"
+        elif APP_ENV == "production":
+            try:
+                backup_status = "available" if os.stat(BACKUP_DIR).st_dev != os.stat(DATA_DIR).st_dev else "same_volume"
+            except OSError:
+                backup_status = "unavailable"
+        else:
+            backup_status = "available"
+
+    ready = database_status == "reachable" and schema_status == "current" and storage_status == "writable"
+    return {
+        "status": "ready" if ready else "degraded",
+        "service": "vetmed-api",
+        "version": app.version,
+        "database": database_status,
+        "schema": schema_status,
+        "storage": storage_status,
+        "backup_destination": backup_status,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 @app.get("/health/ready")
 def readiness():
     """Readiness probe: verify the configured database and local file store."""

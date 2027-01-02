@@ -796,6 +796,27 @@ def prune_backups(
         if not verified:
             raise RuntimeError("No verified backups found; retention did not delete any files")
 
+        # Re-verify every copy that the policy intends to retain immediately
+        # before deletion starts. If a "keeper" changed, abort without pruning.
+        for candidate, snapshot, digest in verified[:keep]:
+            current = candidate.stat(follow_symlinks=False)
+            if (
+                candidate.is_symlink()
+                or not candidate.is_file()
+                or candidate.resolve(strict=True).parent != backup_root
+                or current.st_dev != snapshot.st_dev
+                or current.st_ino != snapshot.st_ino
+                or current.st_size != snapshot.st_size
+                or current.st_mtime_ns != snapshot.st_mtime_ns
+                or sha256(candidate) != digest
+            ):
+                raise RuntimeError("A backup selected for retention changed during verification; no old backups were pruned")
+            with tempfile.TemporaryDirectory(
+                prefix="vetmed-prune-keeper-",
+                dir=resolved_stage,
+            ) as temporary:
+                decrypt_backup(candidate, passphrase, Path(temporary))
+
         for candidate, snapshot, digest in verified[keep:]:
             try:
                 current = candidate.stat(follow_symlinks=False)
@@ -835,7 +856,13 @@ def prune_backups(
         raise RuntimeError("Backup retention safety check failed: no verified backup would remain")
     return {"removed": removed, "retained": retained, "rejected": rejected}
 
-def record_backup_audit(action: str, path: Path, status_text: str = "success") -> None:
+def record_backup_audit(
+    action: str,
+    path: Path,
+    status_text: str = "success",
+    *,
+    required: bool = False,
+) -> None:
     db = SessionLocal()
     try:
         append_audit(db, actor=None, action=action, entity_type="backup", entity_id=path.name,
@@ -843,8 +870,10 @@ def record_backup_audit(action: str, path: Path, status_text: str = "success") -
                                 "sha256": sha256(path) if path.exists() and path.is_file() else None},
                      device_id="SERVER-BACKUP-TOOL", ip_address="127.0.0.1")
         db.commit()
-    except Exception:
+    except Exception as exc:
         db.rollback()
+        if required:
+            raise RuntimeError("Required backup-retention audit event could not be committed; the candidate was not deleted.") from exc
         print("WARNING: Backup completed, but the backup audit event could not be written to the configured database.")
     finally:
         db.close()
@@ -887,7 +916,7 @@ def main() -> None:
             first,
             keep=args.keep,
             staging_root=DATA_DIR,
-            before_delete=lambda item: record_backup_audit("BACKUP_PRUNE", item, status_text="verified-and-pruned"),
+            before_delete=lambda item: record_backup_audit("BACKUP_PRUNE", item, status_text="verified-and-pruned", required=True),
         )
         print(
             f"Retention complete. Removed: {len(result['removed'])}; "

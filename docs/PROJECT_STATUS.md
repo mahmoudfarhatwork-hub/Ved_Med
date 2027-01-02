@@ -3,7 +3,7 @@
 **Snapshot:** 2 January 2027  
 **Canonical repository:** [mahmoudfarhatwork-hub/Ved_Med](https://github.com/mahmoudfarhatwork-hub/Ved_Med)  
 **Application integration SHA validated by run #163:** `69959412cefa65f498bf03424952ec91437cd2c3`  
-**Source version:** `0.4.21` candidate; not a production release.
+**Source version:** `0.5.0` proposed release; version alignment is pending CI validation on this branch.
 
 > This file is the current status source of truth. Historical PR snapshots and earlier status documents must not override this record.
 
@@ -39,7 +39,7 @@ The earlier exact-head validation of the combined PR stack also passed in [run #
 ## Release and installer state
 
 - The canonical repository currently has **0 published GitHub Releases** and **17 draft/test-build releases**. A green CI run does not publish a production release.
-- `0.4.21` remains a candidate. The historical `v0.4.20` release belongs to the source repository and has not been migrated here.
+- The proposed `0.5.0` version bump is awaiting CI on the release branch. The last built installer remains the previous `0.4.21` artifact; the historical `v0.4.20` release belongs to the source repository and has not been migrated here.
 - Run #163 produced the temporary Actions artifact `vet-med-v1-installer-163`, containing `Vet med_0.4.21_x64-setup.exe` and `Vet-med-release-manifest.txt`. The artifact expires **9 January 2027**.
 - Installer SHA-256 from its manifest: `FAF3FF05E01DDE29C83D395B635E0AD09595A544F8FE6198A33AF47A13071D27`.
 - **Authenticode signing is not configured.** SHA-256 verifies file integrity, not publisher identity. Do not treat the temporary CI artifact as a signed or published production installer.

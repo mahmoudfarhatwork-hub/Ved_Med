@@ -6,6 +6,7 @@ import os
 import sqlite3
 import tarfile
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -31,14 +32,15 @@ PASSPHRASE = "VetMed-Backup-Restore-Test-2026"
 
 
 def _set_value(database: Path, value: str) -> None:
-    with sqlite3.connect(database) as connection:
-        connection.execute("CREATE TABLE IF NOT EXISTS recovery_probe (value TEXT NOT NULL)")
-        connection.execute("DELETE FROM recovery_probe")
-        connection.execute("INSERT INTO recovery_probe(value) VALUES (?)", (value,))
+    with closing(sqlite3.connect(database)) as connection:
+        with connection:
+            connection.execute("CREATE TABLE IF NOT EXISTS recovery_probe (value TEXT NOT NULL)")
+            connection.execute("DELETE FROM recovery_probe")
+            connection.execute("INSERT INTO recovery_probe(value) VALUES (?)", (value,))
 
 
 def _read_value(database: Path) -> str:
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection:
         return connection.execute("SELECT value FROM recovery_probe").fetchone()[0]
 
 
@@ -442,7 +444,7 @@ def test_failed_rollback_preserves_encrypted_recovery_snapshot(tmp_path, monkeyp
         assert manifest["format"] == "VetMedBackup"
         assert info["purpose"] == "pre-restore-rollback"
         assert info["database_file"] == "database.sqlite"
-        with sqlite3.connect(Path(temporary) / "payload" / info["database_file"]) as restored:
+        with closing(sqlite3.connect(Path(temporary) / "payload" / info["database_file"])) as restored:
             assert restored.execute("SELECT value FROM recovery_probe").fetchone()[0] == "after-change"
         assert (Path(temporary) / "payload" / "uploads" / "patient.txt").read_text(encoding="utf-8") == "changed attachment"
 

@@ -2,7 +2,7 @@
 
 **Snapshot:** 2 January 2027  
 **Canonical repository:** `mahmoudfarhatwork-hub/Ved_Med`  
-**Current main:** `69959412cefa65f498bf03424952ec91437cd2c3`  
+**Application integration SHA validated by run #163:** `69959412cefa65f498bf03424952ec91437cd2c3`  
 **Source version:** `0.4.21` candidate; not a published production release.
 
 ## Automated acceptance result
@@ -11,7 +11,7 @@
 
 [Run #163 — main branch](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53273409833)
 
-The exact main commit `69959412cefa65f498bf03424952ec91437cd2c3` passed all 15 validation jobs and the final V1 automated acceptance gate. There were no failed jobs.
+The exact application integration commit `69959412cefa65f498bf03424952ec91437cd2c3` passed all 15 validation jobs and the final V1 automated acceptance gate. There were no failed jobs. Subsequent main-branch commits only refreshed documentation; no application source changed.
 
 Passed areas include:
 - Backend regressions/migrations on Python 3.12 and 3.14; Python branch coverage.

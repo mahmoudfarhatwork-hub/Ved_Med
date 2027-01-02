@@ -68,3 +68,33 @@ def test_health_diagnostics_keeps_api_online_and_reports_database_failure(client
     assert payload["schema"] == "unknown"
     assert payload["storage"] == "writable"
     assert "private database connection detail" not in response.text
+
+
+def test_health_diagnostics_checks_schema_in_production_and_degrades_on_mismatch(client, monkeypatch, tmp_path):
+    uploads = tmp_path / "clinic-data" / "uploads"
+    uploads.mkdir(parents=True)
+    monkeypatch.setattr(main, "DATA_DIR", tmp_path / "clinic-data")
+    monkeypatch.setattr(main, "BACKUP_DIR_CONFIGURED", False)
+    monkeypatch.setattr(main, "APP_ENV", "production")
+    calls = []
+
+    def schema_ok(connection, server_root):
+        calls.append(server_root)
+
+    monkeypatch.setattr(main, "assert_database_schema_current", schema_ok)
+    healthy = client.get("/health/diagnostics")
+    assert healthy.status_code == 200
+    assert healthy.json()["status"] == "ready"
+    assert healthy.json()["schema"] == "current"
+    assert len(calls) == 1
+
+    def schema_outdated(connection, server_root):
+        raise RuntimeError("private migration mismatch detail")
+
+    monkeypatch.setattr(main, "assert_database_schema_current", schema_outdated)
+    degraded = client.get("/health/diagnostics")
+    assert degraded.status_code == 200
+    assert degraded.json()["status"] == "degraded"
+    assert degraded.json()["database"] == "reachable"
+    assert degraded.json()["schema"] == "unknown"
+    assert "private migration mismatch detail" not in degraded.text

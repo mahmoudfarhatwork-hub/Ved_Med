@@ -2,7 +2,7 @@
 
 **Snapshot:** 2 January 2027  
 **Canonical repository:** [mahmoudfarhatwork-hub/Ved_Med](https://github.com/mahmoudfarhatwork-hub/Ved_Med)  
-**Current main:** `69959412cefa65f498bf03424952ec91437cd2c3`  
+**Application integration SHA validated by run #163:** `69959412cefa65f498bf03424952ec91437cd2c3`  
 **Source version:** `0.4.21` candidate; not a production release.
 
 > This file is the current status source of truth. Historical PR snapshots and earlier status documents must not override this record.
@@ -17,7 +17,7 @@
 | [#19 — invoice stock returns and safe voids](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/19) | Append-only physical returns, guarded voids and stock accounting | `bb28924b9efe2f9bf950083b53c80983b34f5b6d` | Merged into #18 |
 | [#18 — clinic onboarding, LAN discovery and server migration](https://github.com/mahmoudfarhatwork-hub/Ved_Med/pull/18) | First-admin/staff setup, private-LAN discovery and guarded server migration | `69959412cefa65f498bf03424952ec91437cd2c3` | Merged into `main` |
 
-All three PRs are closed and merged. The current main branch contains the complete integrated feature stack.
+All three PRs are closed and merged. The current main branch contains the complete integrated feature stack. Later commits refreshed documentation only; no application source code changed after the tested application SHA.
 
 ## Automated acceptance on main
 

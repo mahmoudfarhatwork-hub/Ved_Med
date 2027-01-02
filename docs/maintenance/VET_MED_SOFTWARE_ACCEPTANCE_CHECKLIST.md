@@ -7,10 +7,13 @@
 ## Current verified evidence (2 January 2027)
 
 - Application integration SHA tested by run #163: `69959412cefa65f498bf03424952ec91437cd2c3` (later main commits are documentation-only).
-- [Acceptance run #163](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53273409833): all 15 validation jobs and the final V1 automated acceptance gate passed.
+- [Acceptance run #163](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53273409833): the previously merged `0.4.21` application stack passed 16/16 jobs.
+- [Acceptance run #165](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53275795981): the `0.5.0` version-aligned candidate passed 16/16 jobs, including a fresh Windows Server 2022 NSIS build/install/launch/uninstall/first-run and installer artifact upload. This does not establish Windows 10/11 lifecycle behavior or two-computer LAN acceptance.
 - PRs #18, #19 and #20 are merged. The automated run includes Python 3.12/3.14, coverage, PostgreSQL 17 migration/roles/concurrency, encrypted backup/restore, CodeQL, secret/dependency audits, Windows NSIS install/launch/uninstall and clean first-run provisioning.
 - Windows first-run verified the PostgreSQL 17 service, schema migrations through `0020_entity_reconciliation`, restricted runtime DB role, local HTTPS readiness and service recovery after restart.
-- **Not yet evidenced:** two separate Windows VMs/test PCs communicating over an isolated LAN; full disposable-VM backup failure/rollback scenarios; a full OS reboot and upgrade/repair; broad manual RTL/localization/accessibility review.
+- **Still not evidenced on separate machines/OS installations:** two Windows PCs/VMs communicating over an isolated LAN; Windows 10 and Windows 11 native client lifecycle; full OS reboot and upgrade/repair preserving database/media; broad manual RTL/localization/accessibility review.
+- The current `run-shared-clinic-lan.py` test uses two authenticated TestClient sessions inside one Python process. It is useful API/data-sharing coverage, but it is not a network test between two machines.
+- A dedicated `/health/diagnostics` endpoint and desktop status screen, plus medical/invoice A4 print previews, are being added on the current release branch. Re-run CI and manually review the built screens before checking them off.
 - The previous temporary `0.4.21` CI installer is unsigned and is not a published production release; a `0.5.0` installer must be built and revalidated after the version-alignment change. The canonical repository has 0 published GitHub Releases and 17 draft/test builds.
 
 The evidence above records automated checks only. It does not waive any unchecked acceptance item below.
@@ -44,8 +47,11 @@ The evidence above records automated checks only. It does not waive any unchecke
 - [ ] Create encrypted PostgreSQL backup using the supported workflow.
 - [ ] Verify backup integrity and manifest before restore.
 - [ ] Restore into a separate disposable database/VM.
+- [ ] Confirm that audit rows/events from the snapshot remain present and the audit-chain verification result is valid after restore.
 - [ ] Verify records, attachment files, audit history and references after restore.
-- [ ] Test truncated, corrupted, wrong-key and interrupted restore cases.
+- [ ] Test truncated, corrupted, wrong-key and interrupted restore cases; verify the existing database and attachments remain unchanged for pre-mutation failures.
+- [ ] Force a restore failure after attachment replacement begins; verify automatic rollback restores the pre-attempt database and file set.
+- [ ] Run retention pruning with multiple verified copies and corrupt copies; confirm only old verified backups are deleted and the last verified copy is never removed.
 - [ ] Confirm rollback leaves the original data usable after a failed restore.
 - [ ] Verify backup retention and bounded cleanup do not delete the only valid backup.
 
@@ -61,6 +67,8 @@ The evidence above records automated checks only. It does not waive any unchecke
 - [ ] Test upgrade/repair without losing user data.
 - [ ] Test uninstall and confirm the documented data-retention behavior.
 - [ ] Test restart and recovery after terminating the desktop process or local service.
+- [ ] Test a full Windows 10 and Windows 11 OS reboot, not just an API/service restart.
+- [ ] Test upgrade and Repair from a prior installer version on both supported Windows client versions while preserving database, uploads, certificates and settings.
 - [ ] Verify installer and release artifacts, checksums, manifest and signing status.
 
 **Pass condition:** clean install, first run, normal operation, restart, upgrade/repair and uninstall behave predictably without data loss.
@@ -71,11 +79,13 @@ Use two disposable Windows VMs or test machines on an isolated private network; 
 
 - [ ] Configure one test server and one test client.
 - [ ] Join the client through the documented onboarding flow.
-- [ ] Verify HTTPS trust and reject invalid/untrusted certificates.
+- [ ] Verify HTTPS trust and reject invalid/untrusted certificates from the separate client machine.
+- [ ] Run UDP discovery from the client adapter and complete the interactive join flow; confirm the fingerprint code and that only the public CA certificate is transferred.
 - [ ] Verify separate test accounts and role boundaries from both clients.
 - [ ] Create/update synthetic records from both clients.
 - [ ] Run simultaneous inventory and financial updates.
 - [ ] Disconnect/reconnect the client and restart the server.
+- [ ] Restart the server OS while the client is connected; verify client reconnection, API/database readiness and no duplicate/lost/partially committed records.
 - [ ] Confirm no duplicate, lost or partially committed transactions.
 
 **Pass condition:** two clients can use the same test environment safely through interruption and recovery.
@@ -87,7 +97,10 @@ Use two disposable Windows VMs or test machines on an isolated private network; 
 - [ ] Verify English LTR behavior where localization is implemented.
 - [ ] Test keyboard navigation, focus visibility, labels, contrast and reduced-motion behavior.
 - [ ] Test loading, empty, success, validation, permission-denied and network-error states.
-- [ ] Check layout at the minimum supported window size and common display scaling levels.
+- [ ] Review the server status page for API, database/schema, file-store and backup-target states, including degraded/unavailable conditions.
+- [ ] Verify dedicated medical-report and invoice print previews, A4 page layout, Arabic RTL shaping, and isolation of Latin identifiers/phone numbers.
+- [ ] Check layout at the minimum supported window size and common display scaling levels (100%, 125%, 150%, 200%) and common resolutions.
+- [ ] Test keyboard-only operation, visible focus, accessible names/roles, contrast and Windows Narrator or NVDA on all primary screens.
 - [ ] Verify dangerous/destructive actions require clear confirmation and provide recoverable feedback.
 - [ ] Check for clipped text, overlapping controls, inconsistent spacing and unusable tables/forms.
 

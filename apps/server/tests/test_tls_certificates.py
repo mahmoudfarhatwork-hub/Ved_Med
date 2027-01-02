@@ -24,11 +24,13 @@ def _assert_python_tls_client_trusts_server_certificate(
     """Exercise CA-chain validation for either the clinic DNS name or its LAN IP."""
     root_certificate = cert_dir / "vetmed-root-ca.crt.pem"
     server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_context.minimum_version = ssl.TLSVersion.TLSv1_2
     server_context.load_cert_chain(
         certfile=str(cert_dir / "vetmed-server.crt.pem"),
         keyfile=str(cert_dir / "vetmed-server.key.pem"),
     )
     client_context = ssl.create_default_context(cafile=str(root_certificate))
+    client_context.minimum_version = ssl.TLSVersion.TLSv1_2
 
     listener = socket.socket()
     listener.settimeout(5)
@@ -43,6 +45,7 @@ def _assert_python_tls_client_trusts_server_certificate(
                 with server_context.wrap_socket(connection, server_side=True) as tls_connection:
                     if tls_connection.recv(1) != b"x":
                         raise AssertionError("TLS client did not complete the certificate-verification probe")
+                    tls_connection.unwrap().close()
         except Exception as exc:
             server_errors.append(exc)
 
@@ -52,12 +55,59 @@ def _assert_python_tls_client_trusts_server_certificate(
         with socket.create_connection(listener.getsockname(), timeout=5) as connection:
             with client_context.wrap_socket(connection, server_hostname=server_hostname) as tls_connection:
                 tls_connection.sendall(b"x")
+                tls_connection.unwrap().close()
     finally:
         server_thread.join(timeout=5)
         listener.close()
 
     assert not server_thread.is_alive(), "TLS verification server thread did not finish"
     assert not server_errors, f"TLS verification server failed: {server_errors!r}"
+
+
+def test_python_tls_client_rejects_server_signed_by_untrusted_root(tmp_path: Path):
+    trusted_dir = tmp_path / "trusted"
+    untrusted_dir = tmp_path / "untrusted"
+    trusted_dir.mkdir()
+    untrusted_dir.mkdir()
+    create_certificates(trusted_dir, "vetmed.local", "192.168.1.10")
+    create_certificates(untrusted_dir, "vetmed.local", "192.168.1.10")
+
+    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_context.minimum_version = ssl.TLSVersion.TLSv1_2
+    server_context.load_cert_chain(
+        certfile=str(trusted_dir / "vetmed-server.crt.pem"),
+        keyfile=str(trusted_dir / "vetmed-server.key.pem"),
+    )
+    client_context = ssl.create_default_context(cafile=str(untrusted_dir / "vetmed-root-ca.crt.pem"))
+    client_context.minimum_version = ssl.TLSVersion.TLSv1_2
+
+    listener = socket.socket()
+    listener.settimeout(5)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    server_errors: list[Exception] = []
+
+    def serve_one_client() -> None:
+        try:
+            connection, _ = listener.accept()
+            with connection:
+                with server_context.wrap_socket(connection, server_side=True) as tls_connection:
+                    tls_connection.recv(1)
+        except Exception as exc:
+            server_errors.append(exc)
+
+    server_thread = threading.Thread(target=serve_one_client, daemon=True)
+    server_thread.start()
+    try:
+        with socket.create_connection(listener.getsockname(), timeout=5) as connection:
+            with pytest.raises(ssl.SSLCertVerificationError):
+                client_context.wrap_socket(connection, server_hostname="vetmed.local")
+    finally:
+        server_thread.join(timeout=5)
+        listener.close()
+
+    assert not server_thread.is_alive(), "TLS rejection server thread did not finish"
+    assert server_errors, "The server should observe the failed client handshake."
 
 
 def _replace_root_with_legacy_certificate_without_subject_key_identifier(cert_dir: Path) -> None:
@@ -131,6 +181,7 @@ def test_server_certificate_renewal_preserves_ca_and_updates_leaf_san(tmp_path: 
         ec.ECDSA(renewed_leaf.signature_hash_algorithm),
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(
         certfile=str(cert_dir / "vetmed-server.crt.pem"),
         keyfile=str(cert_dir / "vetmed-server.key.pem"),

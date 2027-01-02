@@ -11,6 +11,9 @@ import tempfile
 import uuid
 import secrets
 from pathlib import Path
+
+import psycopg
+from psycopg import sql as pg_sql
 from decimal import Decimal
 from datetime import datetime, timezone
 
@@ -18,7 +21,11 @@ SERVER_SOURCE = Path(__file__).resolve().parents[1] / "apps" / "server"
 sys.path.insert(0, str(SERVER_SOURCE))
 
 from cryptography.exceptions import InvalidTag
-from sqlalchemy import select, text
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
+
+import app.backup_tool as backup_tool_module
 
 from app.audit import append_audit, verify_audit_chain
 from app.backup_tool import create_backup, decrypt_backup, restore_backup
@@ -328,10 +335,110 @@ def main() -> None:
             late_cashbook_id = late_cashbook_entry.id
 
         attachment_path.write_bytes(b"corrupted after backup")
-        (uploads / f"late-{suffix}.txt").write_text("must not survive restore", encoding="utf-8")
+        late_upload_path = uploads / f"late-{suffix}.txt"
+        late_upload_path.write_text("must not survive restore", encoding="utf-8")
+
+        def assert_pre_restore_state(label: str) -> None:
+            with SessionLocal() as db:
+                changed_owner = db.scalar(select(Owner).where(Owner.owner_code == owner_code))
+                deleted_visit = db.scalar(select(Visit).where(Visit.visit_code == visit_code))
+                late_owner = db.scalar(select(Owner).where(Owner.owner_code == after_snapshot_owner_code))
+                changed_return = db.get(SupplierReturn, supplier_return_id)
+                late_settlement = db.get(SupplierCreditSettlement, late_settlement_id)
+                late_cashbook = db.get(CashbookEntry, late_cashbook_id)
+                require(changed_owner is not None and changed_owner.full_name == "Changed After Backup", f"{label}: live owner state changed.")
+                require(deleted_visit is None, f"{label}: deleted visit was unexpectedly restored.")
+                require(late_owner is not None, f"{label}: post-snapshot owner was unexpectedly removed.")
+                require(changed_return is not None and changed_return.status == "settled", f"{label}: live supplier settlement state changed.")
+                require(late_settlement is not None and late_cashbook is not None, f"{label}: post-snapshot settlement/cashbook rows were changed.")
+            require(attachment_path.read_bytes() == b"corrupted after backup", f"{label}: live attachment bytes changed.")
+            require(late_upload_path.read_text(encoding="utf-8") == "must not survive restore", f"{label}: post-snapshot upload was removed.")
+
+        # All pre-mutation failures must leave the currently live PostgreSQL
+        # database and attachment directory untouched.
+        engine.dispose()
+        try:
+            restore_backup(
+                backup_path,
+                database_url,
+                data_dir,
+                "Wrong-PostgreSQL-Passphrase-2026",
+                confirm=True,
+            )
+        except InvalidTag:
+            pass
+        else:
+            raise RuntimeError("A restore with an incorrect passphrase was accepted.")
+        finally:
+            engine.dispose()
+        assert_pre_restore_state("wrong passphrase")
+
+        damaged_backup = root / f"corrupted-{suffix}.vmbak"
+        damaged_bytes = bytearray(backup_path.read_bytes())
+        require(len(damaged_bytes) > 128, "Encrypted backup is too small for corruption testing.")
+        damaged_bytes[75] ^= 0x40
+        damaged_backup.write_bytes(damaged_bytes)
+        engine.dispose()
+        try:
+            restore_backup(damaged_backup, database_url, data_dir, PASSPHRASE, confirm=True)
+        except (InvalidTag, ValueError, EOFError):
+            pass
+        else:
+            raise RuntimeError("A corrupted PostgreSQL backup was accepted.")
+        finally:
+            engine.dispose()
+        assert_pre_restore_state("corrupted backup")
+
+        truncated_backup = root / f"truncated-{suffix}.vmbak"
+        truncated_backup.write_bytes(backup_path.read_bytes()[:-12])
+        engine.dispose()
+        try:
+            restore_backup(truncated_backup, database_url, data_dir, PASSPHRASE, confirm=True)
+        except (InvalidTag, ValueError, EOFError):
+            pass
+        else:
+            raise RuntimeError("A truncated PostgreSQL backup was accepted.")
+        finally:
+            engine.dispose()
+        assert_pre_restore_state("truncated backup")
+
+        # Simulate an interruption immediately after pg_restore has replaced the
+        # live database, then verify that the restore handler restores both the
+        # pre-attempt database dump and the pre-attempt attachment directory.
+        engine.dispose()
+        original_pg_run = backup_tool_module.subprocess.run
+        interrupted = False
+
+        def interrupt_after_live_database_restore(command, *args, **kwargs):
+            nonlocal interrupted
+            result = original_pg_run(command, *args, **kwargs)
+            command_parts = [str(part) for part in command]
+            executable = Path(command_parts[0]).name.lower() if command_parts else ""
+            if executable == "pg_restore" and "--clean" in command_parts and not interrupted:
+                interrupted = True
+                raise subprocess.CalledProcessError(
+                    86,
+                    command,
+                    stderr="simulated interruption after PostgreSQL restore completed",
+                )
+            return result
+
+        backup_tool_module.subprocess.run = interrupt_after_live_database_restore
+        try:
+            try:
+                restore_backup(backup_path, database_url, data_dir, PASSPHRASE, confirm=True)
+            except subprocess.CalledProcessError as error:
+                require(error.returncode == 86, f"Unexpected restore interruption code: {error.returncode}.")
+            else:
+                raise RuntimeError("The simulated PostgreSQL restore interruption did not occur.")
+        finally:
+            backup_tool_module.subprocess.run = original_pg_run
+            engine.dispose()
+        require(interrupted, "The PostgreSQL restore interruption hook was not reached.")
+        assert_pre_restore_state("interrupted PostgreSQL restore rollback")
 
         # The API is not running in this disposable CI job. Dispose SQLAlchemy's
-        # pooled connections before the destructive maintenance restore.
+        # pooled connections before the successful maintenance restore.
         engine.dispose()
         restore_backup(backup_path, database_url, data_dir, PASSPHRASE, confirm=True)
         engine.dispose()
@@ -406,7 +513,74 @@ def main() -> None:
         )
         require(backup_path.is_file(), "The original encrypted backup was removed during restore.")
 
+        # Restore the same encrypted snapshot into a brand-new PostgreSQL 17
+        # database and a distinct attachment directory. This is a separate
+        # disposable database, not merely a second session to the source DB.
+        parsed_database_url = make_url(database_url)
+        restore_database_name = f"vetmed_restore_{suffix}"
+        admin_database_url = parsed_database_url.set(
+            drivername="postgresql",
+            database="postgres",
+        ).render_as_string(hide_password=False)
+        target_database_url = parsed_database_url.set(
+            database=restore_database_name,
+        ).render_as_string(hide_password=False)
+        target_data_dir = root / "separate-restore-data"
+        target_engine = None
+        database_created = False
+        try:
+            with psycopg.connect(admin_database_url, autocommit=True) as admin_connection:
+                admin_connection.execute(
+                    pg_sql.SQL("CREATE DATABASE {}").format(pg_sql.Identifier(restore_database_name))
+                )
+            database_created = True
+
+            restore_backup(
+                backup_path,
+                target_database_url,
+                target_data_dir,
+                PASSPHRASE,
+                confirm=True,
+            )
+            target_engine = create_engine(target_database_url, pool_pre_ping=True)
+            TargetSession = sessionmaker(bind=target_engine, autoflush=False, expire_on_commit=False)
+            with TargetSession() as db:
+                target_owner = db.scalar(select(Owner).where(Owner.owner_code == owner_code))
+                target_pet = db.scalar(select(Pet).where(Pet.pet_code == pet_code))
+                target_visit = db.scalar(select(Visit).where(Visit.visit_code == visit_code))
+                target_attachment = db.scalar(
+                    select(Attachment).where(Attachment.stored_name == attachment_name)
+                )
+                target_probe_event = db.scalar(
+                    select(AuditEvent).where(AuditEvent.action == "POSTGRES_BACKUP_RESTORE_PROBE")
+                )
+                target_revision = db.execute(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
+                target_valid, target_first_invalid = verify_audit_chain(db)
+                require(target_revision in EXPECTED_REVISIONS, f"Separate restore has an unexpected Alembic revision: {target_revision!r}.")
+                require(target_owner is not None and target_owner.full_name == original_owner_name, "Separate database restore missed the original owner.")
+                require(target_pet is not None and target_pet.id == pet_id, "Separate database restore missed the patient.")
+                require(target_visit is not None and target_visit.id == visit_id, "Separate database restore missed the clinical visit.")
+                require(target_attachment is not None, "Separate database restore missed attachment metadata.")
+                require(target_probe_event is not None, "Separate database restore missed its audit event.")
+                require(target_valid, f"Separate database audit chain failed at event {target_first_invalid}.")
+            target_attachment_path = target_data_dir / "uploads" / attachment_name
+            require(
+                target_attachment_path.is_file() and target_attachment_path.read_bytes() == original_attachment,
+                "Separate database restore did not reproduce attachment bytes exactly.",
+            )
+        finally:
+            if target_engine is not None:
+                target_engine.dispose()
+            if database_created:
+                with psycopg.connect(admin_database_url, autocommit=True) as admin_connection:
+                    admin_connection.execute(
+                        pg_sql.SQL("DROP DATABASE {} WITH (FORCE)").format(pg_sql.Identifier(restore_database_name))
+                    )
+
     print("PostgreSQL 17 encrypted backup creation: PASS")
+    print("Wrong passphrase, corrupted archive and truncated archive leave live DB/files unchanged: PASS")
+    print("Interrupted PostgreSQL pg_restore rolls back DB and attachments: PASS")
+    print("PostgreSQL 17 restore into a separate disposable database + data directory: PASS")
     print("VMBK02 manifest + SHA-256 verification: PASS")
     print("Wrong-passphrase rejection: PASS")
     print("PostgreSQL 17 database restore: PASS")

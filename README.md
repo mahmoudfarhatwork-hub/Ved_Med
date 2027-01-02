@@ -1,6 +1,6 @@
 # Vet med — Veterinary Clinic Management System
 
-**Source version:** `0.5.0` proposed release (version-alignment PR pending CI)  
+**Source version:** `0.5.0` CI-verified candidate  
 **Target:** Windows desktop clients + one local clinic API + one central PostgreSQL database  
 **Network model:** Multi-device LAN; ordinary clinic operation does not require Internet.
 
@@ -8,7 +8,7 @@ Vet med is built around a longitudinal medical record for every animal, linked t
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patient-workflow diagrams, [`docs/UI_INTERACTION_AUDIT.md`](docs/UI_INTERACTION_AUDIT.md) for visible actions and permission gates, and [`docs/CLINIC_TRIAL_AR.md`](docs/CLINIC_TRIAL_AR.md) for the Arabic server/client deployment and clinic acceptance checklist.
 
-> **Release status (2 January 2027):** PRs #18, #19 and #20 are merged into `main`; application integration SHA `69959412cefa65f498bf03424952ec91437cd2c3` passed all 15 validation jobs plus the V1 automated acceptance gate in [run #163](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53273409833), including Windows NSIS build, install/launch/uninstall and clean first-run provisioning. The repository still has zero published GitHub Releases and 17 draft/test builds. The `0.5.0` version alignment is pending CI; the last verified installer is the older unsigned `0.4.21` build, not a `0.5.0` installer. See [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) for the remaining two-PC LAN, restore/recovery, lifecycle and release gates. Real-clinic sign-off is not a software-completion requirement.
+ > **Release status (2 January 2027):** PRs #18–#20 are merged and PR #21 aligned all package/API metadata to `0.5.0`. [Workflow #165](https://github.com/mahmoudfarhatwork-hub/Ved_Med/actions/runs/53275795981) passed 16/16 jobs, including Windows Server 2022 installer build/install/launch/uninstall/first-run, and produced a temporary unsigned `0.5.0` installer candidate. The repository still has zero published GitHub Releases and 17 draft/test builds. Two-machine LAN, native Windows 10/11 lifecycle, manual UI/accessibility and recovery drills remain open. Follow-up changes to backup retention, server diagnostics and A4 print previews are pending review/CI. See [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). Real-clinic sign-off is not a software-completion requirement.
 
 ## What is implemented
 
@@ -40,13 +40,13 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system, module and patien
 - Clinical entry panel provides forms for medical history, vitals, diagnoses, prescriptions, diagnostics, procedures, anesthesia and an initial monitoring observation, vaccinations, follow-ups, hospitalization and attachments when the user has create/edit permissions. With inventory permissions, medication prescriptions may dispense using FEFO, and vaccine administrations may dispense one complete dose from a single FEFO batch; the actual lot and expiry are copied into the vaccination record. Clinical record management also supports anesthesia record edit/archive deletion under granular permissions.
 - The 0.4.13 desktop interface adds a permission-aware patient timeline, follow-up refresh after clinical writes, add/edit/delete actions for anesthesia monitoring observations, audit refresh and hash-chain verification, and an accessible animated mobile navigation drawer with reduced-motion support.
 - WhatsApp opens a conversation only; the application does not send messages automatically.
-- Print invokes the browser/WebView print dialog and is audit-logged. Dedicated clinic-branded A4 PDF templates are still pending.
+- Medical-report and invoice print-preview screens support A4-oriented layout and Arabic RTL rules; printing still uses the Windows/WebView print dialog to save to PDF or select a printer. Clinic-specific template refinement and visual acceptance remain pending.
 
 ## Remaining software work
 
 The current integration and remaining acceptance gates are maintained in [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). PRs #18, #19 and #20 are merged. The exact main commit passed the complete automated acceptance workflow, including the Windows NSIS build and clean first-run provisioning.
 
-Local V1 is not yet declared fully software-accepted or production-ready. Remaining checks include a two-disposable-Windows-VM isolated-LAN test, broader separate-DB restore/failure-recovery testing, full OS reboot and upgrade/repair checks, and manual UI/localization/accessibility review. Product work still includes consent/emergency workflows, clinic-branded A4/PDF documents and server/backup operator UX. The previous `0.4.21` installer is unsigned and unpublished; `0.5.0` has not yet been built or published. Zero production GitHub Releases exist.
+Local V1 is not yet declared fully software-accepted or production-ready. Remaining checks include a two-disposable-Windows-VM isolated-LAN test, broader separate-DB restore/failure-recovery testing, full OS reboot and upgrade/repair checks, and manual UI/localization/accessibility review. Product work still includes consent/emergency workflows and broader accessibility/localization polish. Backup retention, server diagnostics and print-preview additions are on the final-acceptance follow-up branch pending CI. The `0.5.0` CI candidate is unsigned and unpublished. Zero production GitHub Releases exist.
 
 Cloud backup, R2/Supabase integration, Local/Cloud synchronization and Android remain separate V2 scope. Species-specific clinical decision support/reference content is outside the agreed scope.
 
